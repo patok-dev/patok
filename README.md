@@ -180,6 +180,8 @@ patok tasks list
 `add` appends a task at the end with a generated id (`T<N>.1`) and prints it.
 `list` prints every task, id first.
 
+IDs may carry an `R` prefix, used for tasks that fix review findings. Every command accepts such an ID, and renumbering keeps the prefix. `add` keeps a `T` or `R` ID that already starts the text, and otherwise generates `T<N>.1`.
+
 `remove` and `edit` work on pending tasks only; `edit` keeps the id.
 
 `move`, `indent` and `outdent` reorganise pending tasks. `move` swaps the task

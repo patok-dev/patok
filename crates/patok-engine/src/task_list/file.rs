@@ -155,14 +155,19 @@ pub fn append_line(path: &Path, line: &str) -> io::Result<String> {
     Ok(chunk)
 }
 
-/// The next unused `T` number for an injected line (T77.1): one past the
-/// highest major number of a well-formed `T`-prefixed task line in `file`,
+/// `R` tasks (review findings) share their group's numbering with `T` tasks.
+fn is_numbered_origin(origin: Option<char>) -> bool {
+    matches!(origin, Some('T' | 'R'))
+}
+
+/// The next unused `T` or `R` number for an injected line (T77.1): one past the
+/// highest major number of a well-formed `T`- or `R`-prefixed task line in `file`,
 /// or 1 when the file has none. Completed and pending lines count alike;
 /// `H`-, `D`- and bare-numbered and malformed lines are ignored.
 pub fn next_task_number(file: &str) -> usize {
     task::parse(file)
         .iter()
-        .filter(|t| !t.is_malformed() && t.origin == Some('T'))
+        .filter(|t| !t.is_malformed() && is_numbered_origin(t.origin))
         .filter_map(|t| {
             t.id[1..]
                 .split_once('.')
@@ -172,7 +177,7 @@ pub fn next_task_number(file: &str) -> usize {
         .map_or(1, |highest| highest + 1)
 }
 
-/// The last task group of a task file (T1.1): the well-formed `T` tasks
+/// The last task group of a task file (T1.1): the well-formed `T` and `R` tasks
 /// sharing the highest major number, in file order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LastGroup {
@@ -187,14 +192,14 @@ pub struct LastGroup {
 }
 
 /// Summarizes the last group of `file` (T1.1): the group with the highest
-/// major number of a well-formed `T`-prefixed task line, the same number
+/// major number of a well-formed `T`- or `R`-prefixed task line, the same number
 /// [`next_task_number`] counts past. `None` when `file` has no well-formed
-/// `T` task. `H`-, `D`-, bare-numbered and malformed lines are ignored, as
+/// `T` or `R` task. `H`-, `D`- and bare-numbered and malformed lines are ignored, as
 /// in [`next_task_number`].
 pub fn last_group(file: &str) -> Option<LastGroup> {
     let numbered: Vec<(usize, usize, Task)> = task::parse(file)
         .into_iter()
-        .filter(|t| !t.is_malformed() && t.origin == Some('T'))
+        .filter(|t| !t.is_malformed() && is_numbered_origin(t.origin))
         .filter_map(|t| t_id_numbers(&t.id).map(|(major, minor)| (major, minor, t)))
         .collect();
     let number = numbered.iter().map(|(major, _, _)| *major).max()?;
@@ -221,9 +226,9 @@ fn t_id_numbers(id: &str) -> Option<(usize, usize)> {
 /// Normalizes the add dialog's confirmed plain-add input (T77.1) into a
 /// well-formed unchecked task line: the trimmed text gains the
 /// `- [ ] ` checkbox when it does not already start with it, and a fresh
-/// `T<N>.1: ` id -- with `N` from [`next_task_number`] over `file` -- when
+/// `T<N>.1: ` or `R<N>.1: ` id -- with `N` from [`next_task_number`] over `file` -- when
 /// the checkbox-stripped remainder does not already start with a
-/// well-formed `T`-prefixed id. A text that already carries both is
+/// well-formed `T`- or `R`-prefixed id. A text that already carries both is
 /// returned with only the whitespace trimming, and a text with other text
 /// before them is treated as a plain description and gains a fresh id.
 /// Never reads or writes the file; the caller reads it under the
@@ -234,7 +239,7 @@ pub fn normalize_injected(text: &str, file: &str) -> String {
         Some((_, rest)) => rest,
         None => trimmed,
     };
-    let has_id = split_id(rest).is_some_and(|(_, origin, _)| origin == Some('T'));
+    let has_id = split_id(rest).is_some_and(|(_, origin, _)| is_numbered_origin(origin));
     if has_id {
         return format!("{UNCHECKED}{rest}");
     }
@@ -1147,7 +1152,7 @@ pub fn outdent_task(
 /// A well-formed numbered task line: where its id digits sit and what they say.
 struct Numbered {
     done: bool,
-    /// Byte range of the `major.minor` digits inside the line; a letter prefix (`T`, `H`, `D`)
+    /// Byte range of the `major.minor` digits inside the line; a letter prefix (`T`, `H`, `D` or `R`)
     /// lies before `start` and is kept as found.
     start: usize,
     end: usize,
@@ -3203,5 +3208,113 @@ mod tests {
             [("T1.1", "a"), ("T2.1", "b"), ("T3.1", "c"), ("T3.2", "d")]
         );
         assert_eq!(indented(&text, "T2.1", None), pair(TWO_GROUPS, "T1.2"));
+    }
+
+    #[test]
+    fn last_group_with_r_tasks() {
+        let file = "- [x] T3.4: a\n- [ ] R3.5: b\n";
+        let group = last_group(file).unwrap();
+        assert_eq!(group.number, 3);
+        let ids: Vec<&str> = group.tasks.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["T3.4", "R3.5"]);
+        let done: Vec<bool> = group.tasks.iter().map(|t| t.done).collect();
+        assert_eq!(done, [true, false]);
+        assert_eq!(group.highest_minor, 5);
+        assert_eq!(group.pending, 1);
+    }
+
+    #[test]
+    fn next_task_number_with_r_tasks_in_d_group() {
+        let file = "- [ ] D5.1: x\n- [ ] R5.2: y\n";
+        assert_eq!(next_task_number(file), 6);
+    }
+
+    #[test]
+    fn normalize_injected_keeps_r_id() {
+        let file = "- [ ] T3.4: a\n";
+        assert_eq!(normalize_injected("R3.5: fix", file), "- [ ] R3.5: fix");
+    }
+
+    #[test]
+    fn validate_append_with_r_tasks_fails() {
+        let before = "- [x] T3.1: a\n- [ ] R3.2: b\n";
+        let err = validate_append_ids(before, &format!("{before}- [ ] R3.3: c\n")).unwrap_err();
+        assert!(err.contains("T-prefixed"), "{err}");
+    }
+
+    #[test]
+    fn cleanup_keeps_r_tasks_in_group() {
+        let text = "- [x] T1.1: a\n- [ ] R1.2: b\n- [x] T2.1: c\n";
+        assert_eq!(cleanup_text(text), None);
+    }
+
+    #[test]
+    fn write_progress_preserves_r_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("TASKS.md");
+        std::fs::write(&path, "# T\n- [ ] R3.5: fix\n").unwrap();
+        let tasks = load(&path).unwrap();
+        assert!(write_progress(&path, &tasks[0], "[RP.BA]", false).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "# T\n- [ ] R3.5: [RP.BA] fix\n"
+        );
+        assert!(write_progress(&path, &tasks[0], "[RP.BA!]", true).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "# T\n- [x] R3.5: [RP.BA!] fix\n"
+        );
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn edit_task_preserves_r_id() {
+        assert_eq!(
+            edit_task("- [ ] R3.5: old\n", "R3.5", "new", None),
+            Ok("- [ ] R3.5: new\n".to_string())
+        );
+    }
+
+    #[test]
+    fn remove_text_removes_r_line_and_renumbers() {
+        let text = "- [ ] T1.1: a\n- [ ] R1.2: b\n- [ ] T1.3: c\n";
+        assert_eq!(
+            remove_text(text, "R1.2", None).unwrap(),
+            "- [ ] T1.1: a\n- [ ] T1.2: c\n"
+        );
+    }
+
+    #[test]
+    fn find_pending_finds_r_tasks() {
+        let text = "- [ ] T1.1: a\n- [ ] R1.2: b\n- [x] T1.3: c\n";
+        assert_eq!(find_pending(text, "R1.2", None), Ok(1));
+    }
+
+    #[test]
+    fn move_task_preserves_r_prefix() {
+        let text = "- [ ] T1.1: a\n- [ ] R1.2: b\n";
+        let result = move_task(text, "R1.2", MoveDirection::Up, None).unwrap();
+        assert_eq!(result.id, "R1.1");
+        assert!(result.text.contains("- [ ] R1.1: b"));
+        assert!(result.text.contains("- [ ] T1.2: a"));
+    }
+
+    #[test]
+    fn indent_task_preserves_r_prefix() {
+        let text = "## P1\n- [ ] T1.1: a\n## P2\n- [ ] R2.2: d\n";
+        let result = indent_task(text, "R2.2", None).unwrap();
+        assert_eq!(result.id, "R1.2");
+        assert!(result.text.contains("- [ ] R1.2: d"));
+    }
+
+    #[test]
+    fn outdent_task_preserves_r_prefix() {
+        let text = "## P1\n- [ ] T1.1: a\n- [ ] R1.2: b\n## P2\n- [ ] T2.1: c\n";
+        let result = outdent_task(text, "R1.2", None).unwrap();
+        assert_eq!(result.id, "R2.1");
+        assert!(result.text.contains("- [ ] T1.1: a"));
+        assert!(result.text.contains("- [ ] R2.1: b"));
+        assert!(result.text.contains("## P2"));
+        assert!(result.text.contains("- [ ] T3.1: c"));
     }
 }

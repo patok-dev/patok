@@ -301,3 +301,79 @@ fn tasks_move_rejects_an_invalid_direction() {
         text
     );
 }
+
+#[test]
+fn tasks_with_r_prefix_work_end_to_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = "## P1\n- [ ] T1.1: a\n- [ ] R1.2: b\n## P2\n- [ ] T2.1: c\n- [ ] R2.2: d\n";
+
+    // Test list command
+    std::fs::write(dir.path().join("TASKS.md"), fixture).unwrap();
+    let out = run_tasks(dir.path(), &["tasks", "list"]);
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("T1.1 a"));
+    assert!(stdout.contains("R1.2 b"));
+    assert!(stdout.contains("T2.1 c"));
+    assert!(stdout.contains("R2.2 d"));
+
+    // Test move R1.2 up
+    std::fs::write(dir.path().join("TASKS.md"), fixture).unwrap();
+    let out = run_tasks(dir.path(), &["tasks", "move", "R1.2", "up"]);
+    assert!(out.status.success());
+    let content = std::fs::read_to_string(dir.path().join("TASKS.md")).unwrap();
+    assert!(content.contains("R1.1: b"));
+    assert!(content.contains("T1.2: a"));
+    assert!(content.contains("## P2"));
+    assert!(content.contains("T2.1: c"));
+    assert!(content.contains("R2.2: d"));
+
+    // Test indent R2.2
+    std::fs::write(dir.path().join("TASKS.md"), fixture).unwrap();
+    let out = run_tasks(dir.path(), &["tasks", "indent", "R2.2"]);
+    assert!(out.status.success());
+    let content = std::fs::read_to_string(dir.path().join("TASKS.md")).unwrap();
+    assert!(content.contains("## P1"));
+    assert!(content.contains("T1.1: a"));
+    assert!(content.contains("R1.2: b"));
+    assert!(content.contains("R1.3: d"));
+    assert!(content.contains("## P2"));
+    assert!(content.contains("T2.1: c"));
+
+    // Test outdent R1.2
+    std::fs::write(dir.path().join("TASKS.md"), fixture).unwrap();
+    let out = run_tasks(dir.path(), &["tasks", "outdent", "R1.2"]);
+    assert!(out.status.success());
+    let content = std::fs::read_to_string(dir.path().join("TASKS.md")).unwrap();
+    assert!(content.contains("## P1"));
+    assert!(content.contains("T1.1: a"));
+    assert!(content.contains("R2.1: b"));
+    assert!(content.contains("## P2"));
+    assert!(content.contains("T3.1: c"));
+    assert!(content.contains("R3.2: d"));
+
+    // Test edit R1.2
+    std::fs::write(dir.path().join("TASKS.md"), fixture).unwrap();
+    let out = run_tasks(dir.path(), &["tasks", "edit", "R1.2", "new"]);
+    assert!(out.status.success());
+    let content = std::fs::read_to_string(dir.path().join("TASKS.md")).unwrap();
+    assert!(content.contains("R1.2: new"));
+
+    // Test remove R1.2
+    std::fs::write(dir.path().join("TASKS.md"), fixture).unwrap();
+    let out = run_tasks(dir.path(), &["tasks", "remove", "R1.2"]);
+    assert!(out.status.success());
+    let content = std::fs::read_to_string(dir.path().join("TASKS.md")).unwrap();
+    assert!(!content.contains("R1.2"));
+    assert!(content.contains("T1.1: a"));
+    assert!(content.contains("## P2"));
+    assert!(content.contains("T2.1: c"));
+    assert!(content.contains("R2.2: d"));
+
+    // Test add R task
+    std::fs::write(dir.path().join("TASKS.md"), fixture).unwrap();
+    let out = run_tasks(dir.path(), &["tasks", "add", "R2.3: e"]);
+    assert!(out.status.success());
+    let content = std::fs::read_to_string(dir.path().join("TASKS.md")).unwrap();
+    assert!(content.contains("- [ ] R2.3: e"));
+}
