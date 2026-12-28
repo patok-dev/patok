@@ -193,6 +193,14 @@ impl EngineApi for Service {
                 self.engine
                     .discover_models(patok_wire::discover_models_from_proto(&discover)),
             ),
+            // Profile management: select, add, rename or delete a profile.
+            // The action is parsed from the wire format and applied to the engine.
+            Some(command_request::Action::Profile(profile_cmd)) => {
+                match patok_wire::profile_from_proto(&profile_cmd) {
+                    Some(action) => outcome(self.engine.apply_profile_action(action)),
+                    None => rejected("empty profile command".into()),
+                }
+            }
             Some(_) => rejected("this command is not supported yet".into()),
             None => return Err(Status::invalid_argument("empty command")),
         };

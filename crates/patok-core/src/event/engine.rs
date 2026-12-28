@@ -134,6 +134,17 @@ pub enum EngineEvent {
         #[serde(default)]
         overrides: BTreeMap<String, String>,
     },
+    /// The profile list or active profile changed: emitted when profiles are
+    /// added, renamed, deleted, or the active profile is selected. Replayed
+    /// with recent events so a reattaching shell sees the current profile state.
+    ProfilesChanged {
+        /// All profile names, sorted.
+        #[serde(default)]
+        profiles: Vec<String>,
+        /// The currently active profile name, or `None` for the default profile.
+        #[serde(default)]
+        active: Option<String>,
+    },
     Notice {
         level: NoticeLevel,
         text: String,
@@ -158,6 +169,7 @@ impl EngineEvent {
             Self::PipelineChanged { .. } => "pipeline_changed",
             Self::ModelCatalogChanged { .. } => "model_catalog_changed",
             Self::OverridesChanged { .. } => "overrides_changed",
+            Self::ProfilesChanged { .. } => "profiles_changed",
             Self::Notice { .. } => "notice",
         }
     }
@@ -235,6 +247,12 @@ pub struct Snapshot {
     /// (e.g., "config.local.toml", "patok.config.toml", or an environment variable name).
     #[serde(default)]
     pub overrides: BTreeMap<String, String>,
+    /// All profile names defined across config files, sorted. Empty if no profiles exist.
+    #[serde(default)]
+    pub profiles: Vec<String>,
+    /// The currently active profile name, or `None` for the default profile.
+    #[serde(default)]
+    pub profile: Option<String>,
     /// The pipeline rail: the enabled stage tiles in order
     /// plus the three standalone tiles, as the engine computed it at attach time.
     #[serde(default)]
@@ -474,5 +492,57 @@ mod tests {
                 "{json}"
             );
         }
+    }
+
+    #[test]
+    fn profiles_changed_round_trips_with_kind() {
+        let event = EngineEvent::ProfilesChanged {
+            profiles: vec!["alpha".into(), "beta".into()],
+            active: Some("beta".into()),
+        };
+        assert_eq!(event.kind(), "profiles_changed");
+        assert_eq!(
+            EngineEvent::from_payload(&event.to_payload()).unwrap(),
+            event
+        );
+    }
+
+    #[test]
+    fn profiles_changed_with_empty_list_round_trips() {
+        let event = EngineEvent::ProfilesChanged {
+            profiles: vec![],
+            active: None,
+        };
+        assert_eq!(event.kind(), "profiles_changed");
+        assert_eq!(
+            EngineEvent::from_payload(&event.to_payload()).unwrap(),
+            event
+        );
+    }
+
+    #[test]
+    fn snapshot_round_trips_with_profile_fields() {
+        let snapshot = Snapshot {
+            project_dir: "/p".into(),
+            phase: Phase::Startup,
+            tasks: vec![],
+            current_task: None,
+            planning: false,
+            discovering: false,
+            provider: "claude".into(),
+            model: String::new(),
+            settings: [("run_mode".to_string(), SettingValue::Str("sprint".into()))]
+                .into_iter()
+                .collect(),
+            overrides: BTreeMap::new(),
+            profiles: vec!["alpha".into(), "beta".into()],
+            profile: Some("beta".into()),
+            pipeline: PipelineState::today(),
+            model_catalog: vec![],
+            recent: vec![],
+        };
+        let decoded = Snapshot::from_state(&snapshot.to_state()).unwrap();
+        assert_eq!(decoded.profiles, snapshot.profiles);
+        assert_eq!(decoded.profile, snapshot.profile);
     }
 }

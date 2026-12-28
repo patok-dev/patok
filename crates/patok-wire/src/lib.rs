@@ -650,6 +650,57 @@ pub fn discover_models_from_proto(command: &DiscoverModels) -> &str {
     command.provider.trim()
 }
 
+use patok_proto::{ProfileCommand, RenameProfile};
+
+/// The `ProfileCommand` for the given action, the shell direction.
+pub fn profile_to_proto(action: patok_core::settings::ProfileAction) -> Option<command_request::Action> {
+    use patok_core::settings::ProfileAction::*;
+    match action {
+        Select(profile) => Some(command_request::Action::Profile(ProfileCommand {
+            action: Some(patok_proto::profile_command::Action::Select(
+                profile.unwrap_or_default(),
+            )),
+        })),
+        Add(name) => Some(command_request::Action::Profile(ProfileCommand {
+            action: Some(patok_proto::profile_command::Action::Add(name)),
+        })),
+        Rename { from, to } => Some(command_request::Action::Profile(ProfileCommand {
+            action: Some(patok_proto::profile_command::Action::Rename(RenameProfile {
+                from,
+                to,
+            })),
+        })),
+        Delete(name) => Some(command_request::Action::Profile(ProfileCommand {
+            action: Some(patok_proto::profile_command::Action::Delete(name)),
+        })),
+    }
+}
+
+/// The `ProfileAction` a `ProfileCommand` carries, the engine direction.
+/// Returns `None` for an empty oneof (no action set).
+pub fn profile_from_proto(command: &ProfileCommand) -> Option<patok_core::settings::ProfileAction> {
+    use patok_core::settings::ProfileAction::*;
+    match &command.action {
+        Some(patok_proto::profile_command::Action::Select(s)) => {
+            let name = s.trim().to_string();
+            Some(Select(if name.is_empty() || name.eq_ignore_ascii_case("default") {
+                None
+            } else {
+                Some(name)
+            }))
+        }
+        Some(patok_proto::profile_command::Action::Add(s)) => Some(Add(s.trim().to_string())),
+        Some(patok_proto::profile_command::Action::Rename(r)) => Some(Rename {
+            from: r.from.trim().to_string(),
+            to: r.to.trim().to_string(),
+        }),
+        Some(patok_proto::profile_command::Action::Delete(s)) => {
+            Some(Delete(s.trim().to_string()))
+        }
+        None => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -735,6 +786,78 @@ mod tests {
             assert_eq!(discover_models_from_proto(&command), slug);
         }
     }
+
+    #[test]
+    fn profile_command_round_trips_the_wire() {
+        use patok_core::settings::ProfileAction::*;
+
+        // Select with a profile name
+        let action = Select(Some("alpha".to_string()));
+        let wire = profile_to_proto(action.clone()).unwrap();
+        let request = CommandRequest { action: Some(wire) };
+        let decoded = CommandRequest::decode(request.encode_to_vec().as_slice()).unwrap();
+        let Some(command_request::Action::Profile(command)) = decoded.action else {
+            panic!("not a Profile action");
+        };
+        let from_proto = profile_from_proto(&command).unwrap();
+        assert_eq!(action, from_proto);
+
+        // Select with default (None)
+        let action = Select(None);
+        let wire = profile_to_proto(action.clone()).unwrap();
+        let request = CommandRequest { action: Some(wire) };
+        let decoded = CommandRequest::decode(request.encode_to_vec().as_slice()).unwrap();
+        let Some(command_request::Action::Profile(command)) = decoded.action else {
+            panic!("not a Profile action");
+        };
+        let from_proto = profile_from_proto(&command).unwrap();
+        // Select(None) becomes Select(Some("")) in proto, which becomes Select(None) when parsed back
+        match (action, from_proto) {
+            (Select(None), Select(None)) => {}
+            _ => panic!("Select(None) did not round-trip correctly"),
+        }
+
+        // Add
+        let action = Add("beta".to_string());
+        let wire = profile_to_proto(action.clone()).unwrap();
+        let request = CommandRequest { action: Some(wire) };
+        let decoded = CommandRequest::decode(request.encode_to_vec().as_slice()).unwrap();
+        let Some(command_request::Action::Profile(command)) = decoded.action else {
+            panic!("not a Profile action");
+        };
+        let from_proto = profile_from_proto(&command).unwrap();
+        assert_eq!(action, from_proto);
+
+        // Rename
+        let action = Rename {
+            from: "old".to_string(),
+            to: "new".to_string(),
+        };
+        let wire = profile_to_proto(action.clone()).unwrap();
+        let request = CommandRequest { action: Some(wire) };
+        let decoded = CommandRequest::decode(request.encode_to_vec().as_slice()).unwrap();
+        let Some(command_request::Action::Profile(command)) = decoded.action else {
+            panic!("not a Profile action");
+        };
+        let from_proto = profile_from_proto(&command).unwrap();
+        assert_eq!(action, from_proto);
+
+        // Delete
+        let action = Delete("gamma".to_string());
+        let wire = profile_to_proto(action.clone()).unwrap();
+        let request = CommandRequest { action: Some(wire) };
+        let decoded = CommandRequest::decode(request.encode_to_vec().as_slice()).unwrap();
+        let Some(command_request::Action::Profile(command)) = decoded.action else {
+            panic!("not a Profile action");
+        };
+        let from_proto = profile_from_proto(&command).unwrap();
+        assert_eq!(action, from_proto);
+
+        // Empty oneof returns None
+        let command = ProfileCommand { action: None };
+        assert!(profile_from_proto(&command).is_none());
+    }
+
     use patok_proto::{RoleModel, RoleProvider};
 
     fn maps_to(change: Change, key: &str, value: SettingValue) {

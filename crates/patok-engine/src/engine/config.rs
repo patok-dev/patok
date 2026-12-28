@@ -158,6 +158,8 @@ impl Engine {
             provider_name: name,
             model: None,
             overrides: BTreeMap::new(),
+            profiles: vec![],
+            dirty: false,
         };
         Self::build(config, Ok(provider), central, None, DaemonEnv::default())
     }
@@ -201,6 +203,8 @@ impl Engine {
             provider_name: name.clone(),
             model,
             overrides: loaded.overrides,
+            profiles: loaded.profiles.keys().cloned().collect(),
+            dirty: false,
         };
         // An unrecognized provider value refuses runs.
         // The startup resolution is kept for error reporting; every unit of work

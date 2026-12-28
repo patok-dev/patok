@@ -3,10 +3,12 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use patok_config::{
-    ApplyTiming, DaemonSettings, SettingValue, daemon_apply_timing, daemon_changed_fields,
-    daemon_field_value, load_daemon, set_daemon_field,
+    ApplyTiming, DaemonSettings, SettingValue, create_daemon_profile, daemon_apply_timing,
+    daemon_changed_fields, daemon_field_value, delete_daemon_profile, load_daemon,
+    rename_daemon_profile, select_daemon_profile, set_daemon_field,
 };
 use patok_core::event::EngineEvent;
+use patok_core::settings::validate_profile_name;
 use patok_providers::ProviderKind;
 use tokio_util::sync::CancellationToken;
 
@@ -140,6 +142,176 @@ impl Engine {
         Ok(timing)
     }
 
+    /// Applies a profile management action: select, add, rename or delete.
+    /// Rules:
+    /// - Reject if the daemon layer has a `profile` override (overrides contain "profile")
+    /// - Reject if overlay is dirty (has unsaved changes)
+    /// - For add: create a new profile with the current profile's effective settings
+    /// - For rename/delete: reject if the profile is defined in an override file
+    /// - Selecting a non-existent profile is accepted (the config will warn on reload)
+    pub fn apply_profile_action(&self, action: patok_core::settings::ProfileAction) -> Result<(), String> {
+        use patok_core::settings::ProfileAction::*;
+
+        let central = self.central();
+        
+        // Reject if overlay has dirty changes
+        if central.dirty {
+            return Err("Save or discard the drafted changes first".to_string());
+        }
+
+        // Reject if profile is overridden
+        if central.overrides.contains_key("profile") {
+            return Err(format!(
+                "profile is set by \"{}\" and cannot be changed",
+                central.overrides.get("profile").map(|s| s.as_str()).unwrap_or("override")
+            ));
+        }
+
+        // Load fresh daemon config to get current state
+        let loaded = load_daemon(
+            &self.inner.config.config_files,
+            &self.inner.config.project_dir,
+            &self.inner.config.data_dir,
+            &self.inner.env,
+        );
+
+        match action {
+            Select(profile_name) => {
+                // Validate the profile name if provided
+                if let Some(ref name) = profile_name {
+                    let trimmed = name.trim();
+                    if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("default") {
+                        // Check if the profile exists
+                        if !loaded.profiles.contains_key(trimmed) {
+                            return Err(format!("profile \"{}\" does not exist", trimmed));
+                        }
+                    }
+                }
+                // Set the profile field
+                select_daemon_profile(
+                    &self.inner.config.config_files,
+                    profile_name.as_deref(),
+                )
+                .map_err(|error| error.message)?;
+            }
+            Add(name) => {
+                // Validate the profile name
+                let existing_profiles: Vec<String> = loaded.profiles.keys().cloned().collect();
+                let validated_name = validate_profile_name(&name, &existing_profiles)
+                    .map_err(|e| e)?;
+
+                // Get the current profile's keys and values
+                // If there's an active profile, use its keys; otherwise use default_keys
+                let source_settings = if let Some(ref active_profile) = loaded.settings.profile {
+                    // Get the profile's settings from the loaded config
+                    // We need to extract the profile keys from the merged settings
+                    let mut profile_entries = Vec::new();
+                    for key in &loaded.default_keys {
+                        if let Some(value) = daemon_field_value(&loaded.settings, key) {
+                            profile_entries.push((key.as_str(), value));
+                        }
+                    }
+                    // Also add any keys the active profile sets
+                    if let Some(profile_info) = loaded.profiles.get(active_profile) {
+                        for key in &profile_info.keys {
+                            if let Some(value) = daemon_field_value(&loaded.settings, key) {
+                                // Only add if not already present
+                                if !profile_entries.iter().any(|(k, _)| *k == key.as_str()) {
+                                    profile_entries.push((key.as_str(), value));
+                                }
+                            }
+                        }
+                    }
+                    profile_entries
+                } else {
+                    // Use default_keys
+                    let mut default_entries = Vec::new();
+                    for key in &loaded.default_keys {
+                        if let Some(value) = daemon_field_value(&loaded.settings, key) {
+                            default_entries.push((key.as_str(), value));
+                        }
+                    }
+                    default_entries
+                };
+
+                // Create the new profile
+                create_daemon_profile(
+                    &self.inner.config.config_files,
+                    &validated_name,
+                    &source_settings,
+                )
+                .map_err(|error| error.message)?;
+            }
+            Rename { from, to } => {
+                // Validate the new name
+                let existing_profiles: Vec<String> = loaded.profiles.keys().cloned().collect();
+                let validated_to = validate_profile_name(&to, &existing_profiles)
+                    .map_err(|e| e)?;
+
+                // Check if the profile exists
+                let trimmed_from = from.trim();
+                if !loaded.profiles.contains_key(trimmed_from) {
+                    return Err(format!("profile \"{}\" does not exist", trimmed_from));
+                }
+
+                // Check if the profile is defined in an override file
+                if let Some(profile_info) = loaded.profiles.get(trimmed_from) {
+                    if !profile_info.override_files.is_empty() {
+                        return Err(format!(
+                            "profile \"{}\" is defined in {} and cannot be renamed",
+                            trimmed_from,
+                            profile_info.override_files.join(", ")
+                        ));
+                    }
+                }
+
+                rename_daemon_profile(
+                    &self.inner.config.config_files,
+                    &from,
+                    &validated_to,
+                )
+                .map_err(|error| error.message)?;
+            }
+            Delete(name) => {
+                let trimmed = name.trim();
+                
+                // Check if the profile exists
+                if !loaded.profiles.contains_key(trimmed) {
+                    return Err(format!("profile \"{}\" does not exist", trimmed));
+                }
+
+                // Check if the profile is defined in an override file
+                if let Some(profile_info) = loaded.profiles.get(trimmed) {
+                    if !profile_info.override_files.is_empty() {
+                        return Err(format!(
+                            "profile \"{}\" is defined in {} and cannot be deleted",
+                            trimmed,
+                            profile_info.override_files.join(", ")
+                        ));
+                    }
+                }
+
+                // Check if this is the active profile
+                if let Some(ref active) = loaded.settings.profile {
+                    if active.trim() == trimmed {
+                        // Delete will also clear the profile selection
+                        // This is allowed per the plan
+                    }
+                }
+
+                delete_daemon_profile(
+                    &self.inner.config.config_files,
+                    &name,
+                )
+                .map_err(|error| error.message)?;
+            }
+        }
+
+        // Reload config after any change
+        self.reload_config();
+        Ok(())
+    }
+
     /// Re-merges the config files and the environment into the central settings and
     /// swaps the result in: the same merge and normalization as at startup, field by
     /// field, with the same fallback warnings. Used after the engine persists a change
@@ -151,7 +323,12 @@ impl Engine {
             &self.inner.config.data_dir,
             &self.inner.env,
         );
-        self.swap_settings(loaded.settings, loaded.overrides, &loaded.warnings);
+        self.swap_settings(
+            loaded.settings,
+            loaded.overrides,
+            loaded.profiles.keys().cloned().collect(),
+            &loaded.warnings,
+        );
     }
 
     /// Swaps `new` in as the central settings: logs the reload `warnings`, refreshes the
@@ -164,15 +341,17 @@ impl Engine {
         &self,
         new: DaemonSettings,
         overrides: BTreeMap<String, String>,
+        profiles: Vec<String>,
         warnings: &[String],
     ) {
         for warning in warnings {
             tracing::warn!("{warning}");
         }
-        let (changed, overrides_changed, assigned) = {
+        let (changed, overrides_changed, assigned, profiles_changed, active_profile) = {
             let mut central = self.central();
             let old_settings = std::mem::replace(&mut central.settings, new.clone());
             let old_overrides = std::mem::replace(&mut central.overrides, overrides.clone());
+            let old_profiles = std::mem::replace(&mut central.profiles, profiles.clone());
             if self.inner.resolver.is_some() {
                 central.provider_name = new.builder_provider.to_string();
                 central.model = new.builder_model.clone().filter(|m| !m.is_empty());
@@ -181,6 +360,8 @@ impl Engine {
                 daemon_changed_fields(&old_settings, &new),
                 old_overrides != overrides,
                 newly_assigned_kinds(&old_settings, &new),
+                old_profiles != profiles,
+                new.profile.clone(),
             )
         };
         let mut state = self.state();
@@ -194,7 +375,17 @@ impl Engine {
         // the next build-loop start.
         // Emit OverridesChanged first if the override map changed
         if overrides_changed {
-            self.emit_locked(&mut state, EngineEvent::OverridesChanged { overrides });
+            self.emit_locked(&mut state, EngineEvent::OverridesChanged { overrides: overrides.clone() });
+        }
+        // Emit ProfilesChanged if profiles or active profile changed
+        if profiles_changed {
+            self.emit_locked(
+                &mut state,
+                EngineEvent::ProfilesChanged {
+                    profiles: profiles.clone(),
+                    active: active_profile.clone(),
+                },
+            );
         }
         let run_mode_changed = changed.iter().any(|field| field == "run_mode");
         for field in changed {

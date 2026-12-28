@@ -96,6 +96,10 @@ pub(crate) struct Central {
     pub(crate) model: Option<String>,
     /// Override sources: maps daemon field keys to their source names.
     pub(crate) overrides: BTreeMap<String, String>,
+    /// All profile names defined across config files.
+    pub(crate) profiles: Vec<String>,
+    /// Whether the overlay has unsaved (dirty) changes.
+    pub(crate) dirty: bool,
 }
 
 /// Resolves a provider kind at the start of each unit of work.

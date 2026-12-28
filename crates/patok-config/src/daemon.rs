@@ -24,6 +24,15 @@ use patok_core::settings::{AgentEntry, EnumSpelling, SettingValue, config_enum};
 
 use patok_core::pipeline::Stage;
 
+/// Information about a profile: which keys it sets and which files override it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProfileInfo {
+    /// The profile keys this profile sets (subset of PROFILE_KEYS).
+    pub keys: Vec<String>,
+    /// The config files that define this profile (overriding files only).
+    pub override_files: Vec<String>,
+}
+
 /// One extra agent for a role: a provider and an optional model.
 /// The model is `None` for the provider's default; empty string is stored
 /// as `None` (both mean the same).
@@ -1505,6 +1514,10 @@ pub struct DaemonConfig {
     /// config, maps the key to the source name (e.g., "config.local.toml",
     /// "patok.config.toml", or an environment variable name).
     pub overrides: BTreeMap<String, String>,
+    /// All profiles defined across config files, mapped by name to their info.
+    pub profiles: BTreeMap<String, ProfileInfo>,
+    /// The keys set in the default profile (top-level [daemon] before active profile merge).
+    pub default_keys: Vec<String>,
 }
 
 /// Parses a `[daemon.profiles]` table from a config file.
@@ -1718,6 +1731,15 @@ pub fn load_daemon(
         top_level_layers.push((source.clone(), layer));
     }
 
+    // Track override source for the profile field itself before consuming top_level_layers
+    for (source, layer) in &top_level_layers {
+        if layer.profile.is_some() {
+            if let Some(source_str) = source {
+                overrides.insert("profile".to_string(), source_str.clone());
+            }
+        }
+    }
+
     // Merge top-level layers (without profiles)
     for (source, layer) in top_level_layers {
         if let Some(source) = source {
@@ -1729,6 +1751,9 @@ pub fn load_daemon(
         }
         merged = merge(merged, layer);
     }
+    
+    // Save the merged top-level layer before profile application for default_keys
+    let merged_before_profile = merged.clone();
 
     // Merge profiles by name across all files
     // For each profile, merge its layers from all files (lowest to highest)
@@ -1858,6 +1883,45 @@ pub fn load_daemon(
         }
     }
 
+    // Build profile information: for each profile, collect which keys it sets and which files define it
+    let mut profiles_map: BTreeMap<String, ProfileInfo> = BTreeMap::new();
+    for (profile_name, profile_parts) in &all_profiles {
+        let mut keys = Vec::new();
+        let mut override_files = Vec::new();
+        
+        // Merge the profile layers and collect keys
+        let mut profile_merged = DaemonLayer::default();
+        for (source, layer) in profile_parts {
+            // Collect override files (non-None sources)
+            if let Some(file) = source {
+                if !override_files.contains(file) {
+                    override_files.push(file.clone());
+                }
+            }
+            profile_merged = merge(profile_merged, layer.clone());
+        }
+        
+        // Collect which keys this profile sets
+        for &key in &PROFILE_KEYS {
+            if layer_sets(&profile_merged, key) {
+                keys.push(key.to_string());
+            }
+        }
+        
+        profiles_map.insert(profile_name.clone(), ProfileInfo {
+            keys,
+            override_files,
+        });
+    }
+
+    // Build default_keys: keys set in the top-level merged layer before profile application
+    let mut default_keys = Vec::new();
+    for &key in &PROFILE_KEYS {
+        if layer_sets(&merged_before_profile, key) {
+            default_keys.push(key.to_string());
+        }
+    }
+
     // Apply model selection warnings and dedup - these must run AFTER profile resolution
     model_selection_warnings(&settings, &mut warnings);
     dedup_extra_agents(&mut settings, &mut warnings);
@@ -1867,6 +1931,8 @@ pub fn load_daemon(
         warnings,
         errors,
         overrides,
+        profiles: profiles_map,
+        default_keys,
     }
 }
 

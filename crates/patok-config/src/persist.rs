@@ -604,12 +604,378 @@ fn write_profile_field(
     } else {
         // Remove the key
         profile_table.remove(name);
-        // If the profile table is now empty, remove it
-        if profile_table.is_empty() {
-            profiles_table.remove(profile);
-            // If profiles table is now empty, remove it too
-            if profiles_table.is_empty() {
-                daemon_table.remove("profiles");
+        // Keep empty profile tables: a user-created profile must not vanish on a field unset
+    }
+
+    let edited = doc.to_string();
+    let edited = keep_line_endings(&text, edited);
+
+    // Write atomically
+    let target = std::fs::canonicalize(file_path).unwrap_or_else(|_| file_path.to_path_buf());
+    write_atomic(&target, &edited)
+        .map_err(|e| PersistError::new(format!("cannot write {}: {e}", file_path.display())))
+}
+
+/// Selects a daemon profile by setting the `profile` field in the user-wide config.
+/// `None` means use the default profile (removes the key if present).
+pub fn select_daemon_profile(
+    files: &ConfigFiles,
+    profile: Option<&str>,
+) -> Result<(), PersistError> {
+    let file_path = files.user_global.as_deref().ok_or_else(|| {
+        PersistError::new(
+            "cannot resolve the user config file: neither XDG_CONFIG_HOME nor HOME is set",
+        )
+    })?;
+    let text = match std::fs::read_to_string(file_path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => {
+            return Err(PersistError::new(format!(
+                "cannot read {}: {e}",
+                file_path.display()
+            )));
+        }
+    };
+
+    let doc = ImDocument::parse(&text)
+        .map_err(|e| PersistError::new(e.to_string().trim_end().to_string()))?;
+    let mut doc = doc.into_mut();
+
+    // Ensure daemon table exists
+    let daemon_table = doc
+        .entry("daemon")
+        .or_insert_with(|| Item::Table(Table::new()));
+    if !daemon_table.is_table() {
+        return Err(PersistError::new("daemon must be a table"));
+    }
+    let daemon_table = daemon_table.as_table_mut().unwrap();
+
+    // Set or remove the profile key
+    if let Some(profile_name) = profile {
+        // Trim the profile name
+        let trimmed = profile_name.trim();
+        if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("default") {
+            daemon_table.insert("profile", Item::Value(Value::from(trimmed.to_string())));
+        } else {
+            // default or empty - remove the key
+            daemon_table.remove("profile");
+        }
+    } else {
+        // None means default profile - remove the key
+        daemon_table.remove("profile");
+    }
+
+    // Clean up: if daemon table is now empty, remove it
+    if daemon_table.is_empty() {
+        doc.remove("daemon");
+    }
+
+    let edited = doc.to_string();
+    let edited = keep_line_endings(&text, edited);
+
+    // Write atomically
+    let target = std::fs::canonicalize(file_path).unwrap_or_else(|_| file_path.to_path_buf());
+    write_atomic(&target, &edited)
+        .map_err(|e| PersistError::new(format!("cannot write {}: {e}", file_path.display())))
+}
+
+/// Creates a new daemon profile with the given name and settings.
+/// The profile table is created even when empty, and `profile` is set to the new name.
+pub fn create_daemon_profile(
+    files: &ConfigFiles,
+    name: &str,
+    entries: &[(&str, SettingValue)],
+) -> Result<(), PersistError> {
+    // Validate the profile name
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") {
+        return Err(PersistError::new(
+            "profile name cannot be empty or 'default'",
+        ));
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(PersistError::new(
+            "profile name cannot contain control characters",
+        ));
+    }
+
+    let file_path = files.user_global.as_deref().ok_or_else(|| {
+        PersistError::new(
+            "cannot resolve the user config file: neither XDG_CONFIG_HOME nor HOME is set",
+        )
+    })?;
+    let text = match std::fs::read_to_string(file_path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => {
+            return Err(PersistError::new(format!(
+                "cannot read {}: {e}",
+                file_path.display()
+            )));
+        }
+    };
+
+    let doc = ImDocument::parse(&text)
+        .map_err(|e| PersistError::new(e.to_string().trim_end().to_string()))?;
+    let mut doc = doc.into_mut();
+
+    // Ensure daemon table exists
+    let daemon_table = doc
+        .entry("daemon")
+        .or_insert_with(|| Item::Table(Table::new()));
+    if !daemon_table.is_table() {
+        return Err(PersistError::new("daemon must be a table"));
+    }
+    let daemon_table = daemon_table.as_table_mut().unwrap();
+
+    // Ensure profiles table exists
+    let profiles_table = daemon_table
+        .entry("profiles")
+        .or_insert_with(|| Item::Table(Table::new()));
+    if !profiles_table.is_table() {
+        return Err(PersistError::new("daemon.profiles must be a table"));
+    }
+    let profiles_table = profiles_table.as_table_mut().unwrap();
+
+    // Create the profile table
+    let profile_table = profiles_table
+        .entry(trimmed)
+        .or_insert_with(|| Item::Table(Table::new()));
+    if !profile_table.is_table() {
+        return Err(PersistError::new(format!(
+            "daemon.profiles.{} must be a table",
+            trimmed
+        )));
+    }
+    let profile_table = profile_table.as_table_mut().unwrap();
+
+    // Add all entries to the profile table
+    for (field_name, value) in entries {
+        // Validate that this is a profile key
+        if !crate::daemon::is_profile_key(*field_name) {
+            return Err(PersistError::new(format!(
+                "cannot set non-profile key \"{}\" in profile \"{}\"; only the 15 role keys are allowed",
+                field_name, trimmed
+            )));
+        }
+
+        // Get the field kind
+        let kind = crate::daemon::daemon_field(*field_name)
+            .ok_or_else(|| PersistError::new(format!("unknown daemon setting `{}`", field_name)))?;
+
+        // Convert SettingValue to TOML Value
+        let toml_value = match validate_and_convert_to_toml("daemon.profiles", field_name, &kind, value.clone())? {
+            Some(v) => v,
+            None => continue, // Skip unset
+        };
+
+        profile_table.insert(*field_name, Item::Value(toml_value));
+    }
+
+    // Set the profile field
+    daemon_table.insert("profile", Item::Value(Value::from(trimmed.to_string())));
+
+    let edited = doc.to_string();
+    let edited = keep_line_endings(&text, edited);
+
+    // Write atomically
+    let target = std::fs::canonicalize(file_path).unwrap_or_else(|_| file_path.to_path_buf());
+    write_atomic(&target, &edited)
+        .map_err(|e| PersistError::new(format!("cannot write {}: {e}", file_path.display())))
+}
+
+/// Renames a daemon profile from `from` to `to`.
+/// Uses `remove_entry` then `insert` to preserve header position and comments.
+/// Also updates the `profile` field if it names the old profile.
+pub fn rename_daemon_profile(
+    files: &ConfigFiles,
+    from: &str,
+    to: &str,
+) -> Result<(), PersistError> {
+    // Validate the new name
+    let trimmed_to = to.trim();
+    if trimmed_to.is_empty() || trimmed_to.eq_ignore_ascii_case("default") {
+        return Err(PersistError::new(
+            "profile name cannot be empty or 'default'",
+        ));
+    }
+    if trimmed_to.chars().any(char::is_control) {
+        return Err(PersistError::new(
+            "profile name cannot contain control characters",
+        ));
+    }
+
+    // Trim the from name for matching
+    let trimmed_from = from.trim();
+    if trimmed_from.is_empty() || trimmed_from.eq_ignore_ascii_case("default") {
+        return Err(PersistError::new(
+            "cannot rename from empty or 'default' profile",
+        ));
+    }
+
+    let file_path = files.user_global.as_deref().ok_or_else(|| {
+        PersistError::new(
+            "cannot resolve the user config file: neither XDG_CONFIG_HOME nor HOME is set",
+        )
+    })?;
+    let text = match std::fs::read_to_string(file_path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => {
+            return Err(PersistError::new(format!(
+                "cannot read {}: {e}",
+                file_path.display()
+            )));
+        }
+    };
+
+    let doc = ImDocument::parse(&text)
+        .map_err(|e| PersistError::new(e.to_string().trim_end().to_string()))?;
+    let mut doc = doc.into_mut();
+
+    // Get daemon table
+    let daemon_table = doc.get_mut("daemon").and_then(|d| d.as_table_mut());
+    let Some(daemon_table) = daemon_table else {
+        return Err(PersistError::new("daemon table not found"));
+    };
+
+    // Get profiles table
+    let profiles_table = daemon_table.get_mut("profiles").and_then(|p| p.as_table_mut());
+    let Some(profiles_table) = profiles_table else {
+        return Err(PersistError::new("daemon.profiles table not found"));
+    };
+
+    // Find and rename all matching profile tables (match by trimmed key)
+    let mut profile_item: Option<Item> = None;
+    let mut profile_key: Option<String> = None;
+    
+    for (key, item) in profiles_table.iter() {
+        if key.trim() == trimmed_from {
+            profile_key = Some(key.to_string());
+            profile_item = Some(item.clone());
+            break;
+        }
+    }
+
+    let Some(from_key) = profile_key else {
+        return Err(PersistError::new(format!(
+            "profile \"{}\" not found",
+            trimmed_from
+        )));
+    };
+    let Some(item) = profile_item else {
+        return Err(PersistError::new(format!(
+            "profile \"{}\" has no content",
+            trimmed_from
+        )));
+    };
+
+    // Remove the old entry
+    profiles_table.remove(&from_key);
+    
+    // Insert with the new name
+    profiles_table.insert(trimmed_to, item);
+
+    // Update the profile field if it points to the old name
+    if let Some(profile_item) = daemon_table.get_mut("profile") {
+        if let Some(profile_value) = profile_item.as_value().and_then(|v| v.as_str()) {
+            if profile_value.trim() == trimmed_from {
+                // Preserve any trailing comment by reconstructing the item
+                // For now, just replace the value
+                *profile_item = Item::Value(Value::from(trimmed_to.to_string()));
+            }
+        }
+    }
+
+    // Clean up: if profiles table is now empty, we keep it (it might have other profiles)
+
+    let edited = doc.to_string();
+    let edited = keep_line_endings(&text, edited);
+
+    // Write atomically
+    let target = std::fs::canonicalize(file_path).unwrap_or_else(|_| file_path.to_path_buf());
+    write_atomic(&target, &edited)
+        .map_err(|e| PersistError::new(format!("cannot write {}: {e}", file_path.display())))
+}
+
+/// Deletes a daemon profile by name.
+/// Removes the profile table, and also removes the `profile` field if it names this profile.
+pub fn delete_daemon_profile(
+    files: &ConfigFiles,
+    name: &str,
+) -> Result<(), PersistError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") {
+        return Err(PersistError::new(
+            "cannot delete the default profile",
+        ));
+    }
+
+    let file_path = files.user_global.as_deref().ok_or_else(|| {
+        PersistError::new(
+            "cannot resolve the user config file: neither XDG_CONFIG_HOME nor HOME is set",
+        )
+    })?;
+    let text = match std::fs::read_to_string(file_path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => {
+            return Err(PersistError::new(format!(
+                "cannot read {}: {e}",
+                file_path.display()
+            )));
+        }
+    };
+
+    let doc = ImDocument::parse(&text)
+        .map_err(|e| PersistError::new(e.to_string().trim_end().to_string()))?;
+    let mut doc = doc.into_mut();
+
+    // Get daemon table
+    let daemon_table = doc.get_mut("daemon").and_then(|d| d.as_table_mut());
+    let Some(daemon_table) = daemon_table else {
+        return Err(PersistError::new("daemon table not found"));
+    };
+
+    // Get profiles table
+    let profiles_table = daemon_table.get_mut("profiles").and_then(|p| p.as_table_mut());
+    let Some(profiles_table) = profiles_table else {
+        return Err(PersistError::new("daemon.profiles table not found"));
+    };
+
+    // Find and remove all matching profile tables (match by trimmed key)
+    let mut found = false;
+    let mut keys_to_remove: Vec<String> = Vec::new();
+    
+    for (key, _) in profiles_table.iter() {
+        if key.trim() == trimmed {
+            keys_to_remove.push(key.to_string());
+            found = true;
+        }
+    }
+
+    if !found {
+        return Err(PersistError::new(format!(
+            "profile \"{}\" not found",
+            trimmed
+        )));
+    }
+
+    for key in keys_to_remove {
+        profiles_table.remove(&key);
+    }
+
+    // Remove profiles table if it's now empty
+    if profiles_table.is_empty() {
+        daemon_table.remove("profiles");
+    }
+
+    // Update the profile field if it points to the deleted profile
+    if let Some(profile_item) = daemon_table.get_mut("profile") {
+        if let Some(profile_value) = profile_item.as_value().and_then(|v| v.as_str()) {
+            if profile_value.trim() == trimmed {
+                daemon_table.remove("profile");
             }
         }
     }
@@ -621,6 +987,52 @@ fn write_profile_field(
     let target = std::fs::canonicalize(file_path).unwrap_or_else(|_| file_path.to_path_buf());
     write_atomic(&target, &edited)
         .map_err(|e| PersistError::new(format!("cannot write {}: {e}", file_path.display())))
+}
+
+/// Helper function that validates and converts a SettingValue to a TOML Value.
+/// Returns None for unset values, Some(Value) for valid values, or Err for invalid.
+fn validate_and_convert_to_toml(
+    schema: &str,
+    name: &str,
+    kind: &FieldKind,
+    value: SettingValue,
+) -> Result<Option<Value>, PersistError> {
+    use patok_core::settings::SettingValue::*;
+    
+    // For OptStr fields, handle empty string specially
+    match kind {
+        FieldKind::OptStr => {
+            match value {
+                Str(s) => {
+                    if s.trim().is_empty() {
+                        // Empty string is meaningful for opt_str
+                        Ok(Some(Value::from(String::new())))
+                    } else {
+                        Ok(Some(Value::from(s)))
+                    }
+                }
+                Unset => Ok(None),
+                _ => validate(schema, name, kind, value),
+            }
+        }
+        FieldKind::Agents => {
+            match value {
+                Agents(agents) => {
+                    if agents.is_empty() {
+                        // Empty list stays as []
+                        Ok(Some(Value::Array(toml_edit::Array::new())))
+                    } else {
+                        // Convert to TOML array of tables
+                        let edit_value = agents_to_toml_array(&agents);
+                        Ok(Some(edit_value))
+                    }
+                }
+                Unset => Ok(None),
+                _ => validate(schema, name, kind, value),
+            }
+        }
+        _ => validate(schema, name, kind, value),
+    }
 }
 
 #[cfg(test)]

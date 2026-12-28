@@ -76,13 +76,15 @@ impl Engine {
         // The display fields and the settings readout come from the central config: a
         // settings swap holds this lock only briefly and never the state lock inside it,
         // so they are consistent.
-        let (provider, model, settings, overrides) = {
+        let (provider, model, settings, overrides, profiles, profile) = {
             let central = self.central();
             (
                 central.provider_name.clone(),
                 central.model.clone(),
                 daemon_readout(&central.settings),
                 central.overrides.clone(),
+                central.profiles.clone(),
+                central.settings.profile.clone(),
             )
         };
         // A missing task file leaves the queue as it is; start_build reports it.
@@ -98,6 +100,8 @@ impl Engine {
             model: model.unwrap_or_default(),
             settings,
             overrides,
+            profiles,
+            profile,
             pipeline: state.pipeline.clone(),
             model_catalog: state.model_catalog.values().cloned().collect(),
             recent: state.recent.iter().cloned().collect(),

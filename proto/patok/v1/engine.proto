@@ -286,7 +286,31 @@ message CommandRequest {
     // splitting the running task's group. Runs under the task-file lock and
     // reconciles immediately.
     OutdentTask outdent_task = 13;
+    // Profile management: select, add, rename or delete a profile. Rejected when
+    // a config file sets `profile` (override) or when the settings overlay has
+    // unsaved changes. A change applies immediately.
+    ProfileCommand profile = 14;
   }
+}
+
+// Profile management command.
+message ProfileCommand {
+  oneof action {
+    // Select a profile by name. Empty string or "default" means the default profile.
+    string select = 1;
+    // Add a new profile with this name (copies the current profile's settings).
+    string add = 2;
+    // Rename a profile.
+    RenameProfile rename = 3;
+    // Delete a profile by name.
+    string delete = 4;
+  }
+}
+
+// Rename profile payload.
+message RenameProfile {
+  string from = 1;
+  string to = 2;
 }
 
 message AddTasks {

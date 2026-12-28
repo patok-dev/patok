@@ -254,7 +254,8 @@ pub fn event_lines(event: &EngineEvent, open: bool) -> EventLines {
         | EngineEvent::DiscoveryChanged { .. }
         | EngineEvent::PipelineChanged { .. }
         | EngineEvent::ModelCatalogChanged { .. }
-        | EngineEvent::OverridesChanged { .. } => no_lines(open),
+        | EngineEvent::OverridesChanged { .. }
+        | EngineEvent::ProfilesChanged { .. } => no_lines(open),
     }
 }
 
