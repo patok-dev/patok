@@ -194,6 +194,36 @@ impl Fixture {
         })
     }
 
+    /// An engine with the review stage on, with per-provider-kind mock providers.
+    /// Each provider kind (claude, codex, vibe) gets its own MockProvider with a different slug.
+    pub fn engine_multi_agent_review(
+        &self,
+        claude_script: patok_providers::mock::MockProvider,
+        codex_script: patok_providers::mock::MockProvider,
+    ) -> Engine {
+        std::fs::create_dir_all(self.user_config().parent().unwrap()).unwrap();
+        std::fs::write(
+            self.user_config(),
+            "[daemon]\nplan_enabled = false\nrun_mode = \"sprint\"\nreview_in_loop = true\nskip_review_for_simple = false\nbuilder_provider = \"claude\"\nreviewer_provider = \"claude\"\nreviewer_extra_agents = [{ provider = \"codex\" }]\npause_between_tasks_secs = 0\npause_between_agents_secs = 0\npause_between_cycles_secs = 0\n",
+        )
+        .unwrap();
+        let config = self.config_review();
+        let claude_provider = Arc::new(claude_script.with_slug("claude"));
+        let codex_provider = Arc::new(codex_script.with_slug("codex"));
+        Engine::configured_with_env(
+            config,
+            &patok_config::DaemonEnv::default(),
+            move |kind| {
+                use patok_providers::ProviderKind;
+                match kind {
+                    ProviderKind::Claude => Ok(claude_provider.clone()),
+                    ProviderKind::Codex => Ok(codex_provider.clone()),
+                    ProviderKind::Vibe => Ok(claude_provider.clone()),
+                }
+            },
+        )
+    }
+
     /// The project-local config file, in the project's slot of the projects dir.
     pub fn project_config(&self) -> PathBuf {
         self.data.path().join("patok.config.toml")

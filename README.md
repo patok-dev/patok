@@ -78,7 +78,7 @@ trimmed, with empty/absent meaning the provider default.
 
 **Layering:** A higher layer replaces the entire list; an empty array `[]` clears it.
 
-Note: The extra agents do not run yet. This is a configuration-only feature for now.
+Note: Review extra agents run today; research, planner and discovery extra agents are a configuration-only feature for now.
 Lists can be added, edited and removed in the settings overlay (Enter to add, Enter/Delete on remove row to remove, arrow keys to cycle providers, Enter to open model picker). Saving goes to the user-wide `config.toml`; overridden lists are read-only; duplicates block the save.
 
 | Harness     | Model selection | Discovery                |
@@ -312,6 +312,14 @@ overlay's Pipeline section.
 
 Reviewers are read-only: they can read, list and search files, but they change
 nothing and run no commands, so they do not run the build or tests themselves.
+
+### Multi-agent review
+
+With `reviewer_extra_agents` configured, all reviewers run in parallel, read-only.
+Agent 1 then runs again as orchestrator, and only its report counts (SPEC section 6).
+Failed reviewers are skipped with a warning, while the review fails if all of them
+or the orchestrator fail. With multipass, each reviewer does its own passes first.
+Member files are suffixed with `-N` where N is the agent index.
 
 A finding qualifies if its severity is at least `review_task_severity` (`high`,
 `medium` or `low`; default `medium`) and its confidence is at least

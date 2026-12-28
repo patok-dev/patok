@@ -914,7 +914,8 @@ async fn the_active_agent_is_announced_and_replayed_for_a_reattaching_shell() {
             matches!(
                 e,
                 EngineEvent::Agent {
-                    event: AgentEvent::Result { text }
+                    event: AgentEvent::Result { text },
+                    ..
                 } if text.contains("File Operations")
             )
         })
@@ -946,6 +947,7 @@ fn started(events: &[EngineEvent]) -> Vec<(String, String, Option<String>)> {
                 agent,
                 provider,
                 model,
+                slot: _,
             } => Some((agent.clone(), provider.clone(), model.clone())),
             _ => None,
         })
@@ -961,6 +963,7 @@ fn finished(events: &[EngineEvent]) -> Vec<(String, SessionOutcome, u64)> {
                 agent,
                 outcome,
                 duration_ms,
+                slot: _,
             } => Some((agent.clone(), *outcome, *duration_ms)),
             _ => None,
         })
@@ -1034,6 +1037,7 @@ async fn a_builder_session_end_carries_the_agent_type_and_duration_to_an_attache
                     agent,
                     outcome: SessionOutcome::Finished,
                     duration_ms,
+                    slot: _,
                 } if agent == "builder" && *duration_ms >= 100
             )
         })
@@ -1207,6 +1211,7 @@ async fn agent_runs_push_their_starting_event_before_any_output() {
             agent,
             provider,
             model,
+            slot: _,
         } if agent == "builder" && provider == "mock" && model.is_none()
     )));
 

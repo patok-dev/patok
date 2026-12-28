@@ -742,6 +742,7 @@ pub(crate) struct ReviewerAgent {
     pass: u32,
     threshold: f64,
     min_severity: Severity,
+    proposals: Option<String>,
 }
 
 impl ReviewerAgent {
@@ -766,6 +767,7 @@ impl ReviewerAgent {
             pass,
             threshold,
             min_severity,
+            proposals: None,
         }
     }
 
@@ -788,7 +790,37 @@ impl ReviewerAgent {
             pass,
             threshold,
             min_severity,
+            proposals: None,
         }
+    }
+
+    /// Creates a reviewer agent with proposals from multiple members.
+    /// The proposals will be appended to the user prompt.
+    pub(crate) fn with_proposals(mut self, proposals: &[(u32, String)]) -> Self {
+        let proposals_block = if proposals.is_empty() {
+            String::new()
+        } else {
+            let mut block = String::new();
+            block.push_str("\n\n");
+            block.push_str("---\n");
+            block.push_str("Multiple reviewers have reviewed this task independently. ");
+            block.push_str("You are the orchestrator. Below are their individual review reports.\n\n");
+
+            for (index, report) in proposals {
+                block.push_str(&format!("--- Agent {} ---\n", index));
+                block.push_str(report);
+                block.push_str("\n\n");
+            }
+
+            block.push_str("---\n");
+            block.push_str("Your report is the only one that takes effect, so list every finding you uphold in your findings JSON, including per-file ones. Anything you leave out is dropped.\n");
+            block.push_str("Merge duplicates, including the same problem worded differently, because each qualifying finding becomes a task.\n");
+            block.push_str("Verify findings against the code. You are read-only.\n");
+            block.push_str("End with the report in the format above.\n");
+            block
+        };
+        self.proposals = Some(proposals_block);
+        self
     }
 }
 
@@ -804,7 +836,7 @@ impl Agent for ReviewerAgent {
     }
 
     fn user_prompt(&self) -> String {
-        match &self.kind {
+        let mut prompt = match &self.kind {
             ReviewKind::Combined {
                 claims,
                 plan,
@@ -822,7 +854,11 @@ impl Agent for ReviewerAgent {
                 findings_json,
                 changed,
             } => reviewer_integration(&self.task, findings_json, changed, self.pass),
+        };
+        if let Some(ref proposals) = self.proposals {
+            prompt.push_str(proposals);
         }
+        prompt
     }
 
     fn label(&self) -> String {

@@ -684,7 +684,7 @@ impl SessionContext {
 }
 
 /// A member of a multi-agent execution: its index, provider and model.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct Member {
     pub(crate) index: u32,
     pub(crate) provider: Arc<dyn Provider>,
@@ -729,7 +729,7 @@ impl SessionContext {
             match provider_result {
                 Some(provider) => {
                     // Check if the provider supports model selection
-                    let model = extra.model.clone().filter(|m| provider.supports_model_selection());
+                    let model = extra.model.clone().filter(|_m| provider.supports_model_selection());
                     members.push(Member {
                         index: (i as u32) + 2, // 2, 3, 4, ...
                         provider,
@@ -738,11 +738,14 @@ impl SessionContext {
                 }
                 None => {
                     // Provider not implemented or unavailable - skip with warning
-                    tracing::warn!(
-                        "{}: extra agent {} ({}) is unavailable; skipping",
-                        role.as_str(),
-                        i + 1,
-                        extra.provider
+                    self.notice(
+                        NoticeLevel::Warning,
+                        format!(
+                            "{}: extra agent {} ({}) is unavailable; skipping",
+                            role.as_str(),
+                            i + 2,
+                            extra.provider
+                        ),
                     );
                 }
             }

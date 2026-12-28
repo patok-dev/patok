@@ -18,7 +18,7 @@ use patok_providers::Tool;
 pub(crate) use self::builder::{BuilderAgent, claims_section, trim_claims};
 pub(crate) use self::discovery::DiscoveryAgent;
 pub(crate) use self::planner::{AppendPlannerAgent, PlanAgent};
-pub(crate) use self::research::{OrchestratorResearchAgent, ResearchAgent, ResearchQueueAgent};
+pub(crate) use self::research::{ResearchAgent, ResearchQueueAgent};
 pub(crate) use self::reviewer::{
     FileReviewerAgent, Findings, ReviewConfidence, ReviewOutcome, ReviewerAgent, SkipInputs,
     Verdict, compute_verdict, fix_description, is_generated, merge_findings, parse_report,
@@ -28,6 +28,7 @@ pub(crate) use self::reviewer::{
 /// Builds the proposals block for the orchestrator prompt.
 /// This block tells the orchestrator that multiple agents have worked on the
 /// same assignment and provides their outputs for consolidation.
+#[allow(dead_code)]
 pub(crate) fn proposals_block(proposals: &[(u32, String)]) -> String {
     if proposals.is_empty() {
         return String::new();

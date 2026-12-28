@@ -1,9 +1,15 @@
 //! The per-task review step: the skip rules, the reviewer sessions, the
 //! verdict, the review file and the learned-confidence store.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Instant;
+
+use futures::future::join_all;
 use patok_core::complexity::{self, Complexity};
-use patok_core::event::NoticeLevel;
+use patok_core::event::{AgentRole, AgentSlot, NoticeLevel};
 use patok_core::task::Task;
+use patok_providers::Provider;
 
 use crate::agents::{
     self, Agent, FileReviewerAgent, Findings, ReviewConfidence, ReviewerAgent, SkipInputs, Verdict,
@@ -11,12 +17,40 @@ use crate::agents::{
     verdict_over,
 };
 use crate::artifact;
-use crate::context::SessionContext;
+use crate::context::{Member, SessionContext};
 use crate::pipeline::group::{GroupFixRecord, group_deferred};
 use crate::step::agent_run::{
-    AgentPrompt, ResultRecord, StageExit, StageStart, StageWords, run_stage,
+    AgentPrompt, ResultRecord, StageExit, StageStart, StageWords, run_stage, run_stage_inner,
 };
+use crate::step::fanout::{MemberResult, Proposals, announce_members, collect};
 use serde::Serialize;
+
+/// Session parameters for running a reviewer.
+pub(crate) struct Reviewer<'a> {
+    pub(crate) provider: Arc<dyn Provider>,
+    pub(crate) model: Option<String>,
+    pub(crate) slot: Option<AgentSlot>,
+    pub(crate) sequence: Option<&'a AtomicU32>,
+    pub(crate) announced: Option<Instant>,
+}
+
+impl<'a> Reviewer<'a> {
+    pub(crate) fn new(
+        provider: Arc<dyn Provider>,
+        model: Option<String>,
+        slot: Option<AgentSlot>,
+        sequence: Option<&'a AtomicU32>,
+        announced: Option<Instant>,
+    ) -> Self {
+        Self {
+            provider,
+            model,
+            slot,
+            sequence,
+            announced,
+        }
+    }
+}
 
 /// The largest git diff the reviewer prompt carries:
 /// 50 KB; a larger or empty diff falls back to the changed-file list.
@@ -179,31 +213,176 @@ impl<'a> ReviewStep<'a> {
             .filter(|file| !is_generated(file))
             .cloned()
             .collect();
-        let run = if ctx.settings().review_multipass_threshold > 0
-            && reviewable.len() as u64 > ctx.settings().review_multipass_threshold
-        {
-            match multipass_review(ctx, task, &reviewable, &changed).await {
-                Ok((outcome, record)) => ReviewRun::Outcome(outcome, Box::new(record)),
-                Err(ReviewExit::Cancelled) => ReviewRun::Cancelled,
-                Err(ReviewExit::Failed) => ReviewRun::Failed,
+        
+        // Check if we have multiple reviewers configured
+        let members = ctx.members(AgentRole::Reviewer);
+        let run = if let Some(ref members) = members {
+            // Multi-agent review with orchestrator
+            if members.len() < 2 {
+                // Only one member, run as single agent
+                let reviewer_params = Reviewer::new(
+                    members[0].provider.clone(),
+                    members[0].model.clone(),
+                    None,
+                    None,
+                    None,
+                );
+                let mut reviewer = reviewer_params;
+                if ctx.settings().review_multipass_threshold > 0
+                    && reviewable.len() as u64 > ctx.settings().review_multipass_threshold
+                {
+                    match multipass_review(ctx, task, &reviewable, &changed, &mut reviewer).await {
+                        Ok((outcome, record)) => ReviewRun::Outcome(outcome, Box::new(record)),
+                        Err(ReviewExit::Cancelled) => ReviewRun::Cancelled,
+                        Err(ReviewExit::Failed) => ReviewRun::Failed,
+                    }
+                } else {
+                    let agent = ReviewerAgent::combined(
+                        task,
+                        claims,
+                        plan,
+                        &changed,
+                        diff.as_deref(),
+                        1,
+                        (
+                            ctx.settings().review_task_severity,
+                            ctx.settings().confidence_threshold,
+                        ),
+                    );
+                    match one_review(ctx, task, &agent, &mut reviewer).await {
+                        Ok((outcome, record)) => ReviewRun::Outcome(outcome, Box::new(record)),
+                        Err(ReviewExit::Cancelled) => ReviewRun::Cancelled,
+                        Err(ReviewExit::Failed) => ReviewRun::Failed,
+                    }
+                }
+            } else {
+                // Run all members in parallel
+                let sequence = AtomicU32::new(ctx.next_sequence_number());
+                let start_instants = announce_members(ctx, AgentRole::Reviewer, members).await;
+                
+                let mut futures = Vec::new();
+                for (i, member) in members.iter().enumerate() {
+                    let task = task.clone();
+                    let changed = changed.clone();
+                    let diff = diff.clone();
+                    let review_dir = review_dir.to_path_buf();
+                    let sequence = &sequence;
+                    let announced = start_instants.get(i).copied().unwrap_or_else(|| ctx.announce_agent(AgentRole::Reviewer, member.provider.slug(), member.model.as_deref(), Some(AgentSlot::Agent(member.index))));
+                    
+                    let future = async move {
+                        review_member(
+                            ctx,
+                            &task,
+                            member,
+                            &changed,
+                            diff.as_deref(),
+                            &review_dir,
+                            announced,
+                            sequence,
+                        ).await
+                    };
+                    futures.push(future);
+                }
+                
+                let results = join_all(futures).await;
+                let collected = collect(results.into_iter().enumerate().map(|(i, r)| (members[i].index, r)).collect());
+                
+                match collected {
+                    Proposals::Cancelled => {
+                        ctx.notice(NoticeLevel::Warning, "Review cancelled; nothing committed.");
+                        return ReviewOutcome::Cancelled;
+                    }
+                    Proposals::AllFailed => {
+                        return ReviewOutcome::Failed;
+                    }
+                    Proposals::Ready(proposals) => {
+                        // Run the orchestrator with member 1 (index 0)
+                        let orch_provider = members[0].provider.clone();
+                        let orch_model = members[0].model.clone();
+                        let orch_slot = AgentSlot::Orchestrator;
+                        
+                        // Create the orchestrator agent with proposals
+                        let agent = ReviewerAgent::combined(
+                            task,
+                            claims,
+                            plan,
+                            &changed,
+                            diff.as_deref(),
+                            1,
+                            (
+                                ctx.settings().review_task_severity,
+                                ctx.settings().confidence_threshold,
+                            ),
+                        ).with_proposals(&proposals);
+                        
+                        let start = ctx.announce_agent(
+                            AgentRole::Reviewer,
+                            orch_provider.slug(),
+                            orch_model.as_deref(),
+                            Some(orch_slot),
+                        );
+                        
+                        let mut orch_reviewer = Reviewer::new(
+                            orch_provider,
+                            orch_model,
+                            Some(orch_slot),
+                            Some(&sequence),
+                            Some(start),
+                        );
+                        
+                        match one_review(ctx, task, &agent, &mut orch_reviewer).await {
+                            Ok((outcome, record)) => {
+                                // Only the orchestrator's report counts (SPEC section 6)
+                                ReviewRun::Outcome(outcome, Box::new(record))
+                            }
+                            Err(ReviewExit::Cancelled) => {
+                                ctx.notice(NoticeLevel::Warning, "Review cancelled; nothing committed.");
+                                ReviewRun::Cancelled
+                            }
+                            Err(ReviewExit::Failed) => {
+                                // Orchestrator failed or reported nothing
+                                ReviewRun::Failed
+                            }
+                        }
+                    }
+                }
             }
         } else {
-            let agent = ReviewerAgent::combined(
-                task,
-                claims,
-                plan,
-                &changed,
-                diff.as_deref(),
-                1,
-                (
-                    ctx.settings().review_task_severity,
-                    ctx.settings().confidence_threshold,
-                ),
+            // Single agent review (original path)
+            let reviewer_params = Reviewer::new(
+                ctx.reviewer().0,
+                ctx.reviewer().1,
+                None,
+                None,
+                None,
             );
-            match one_review(ctx, task, &agent).await {
-                Ok((outcome, record)) => ReviewRun::Outcome(outcome, Box::new(record)),
-                Err(ReviewExit::Cancelled) => ReviewRun::Cancelled,
-                Err(ReviewExit::Failed) => ReviewRun::Failed,
+            let mut reviewer = reviewer_params;
+            if ctx.settings().review_multipass_threshold > 0
+                && reviewable.len() as u64 > ctx.settings().review_multipass_threshold
+            {
+                match multipass_review(ctx, task, &reviewable, &changed, &mut reviewer).await {
+                    Ok((outcome, record)) => ReviewRun::Outcome(outcome, Box::new(record)),
+                    Err(ReviewExit::Cancelled) => ReviewRun::Cancelled,
+                    Err(ReviewExit::Failed) => ReviewRun::Failed,
+                }
+            } else {
+                let agent = ReviewerAgent::combined(
+                    task,
+                    claims,
+                    plan,
+                    &changed,
+                    diff.as_deref(),
+                    1,
+                    (
+                        ctx.settings().review_task_severity,
+                        ctx.settings().confidence_threshold,
+                    ),
+                );
+                match one_review(ctx, task, &agent, &mut reviewer).await {
+                    Ok((outcome, record)) => ReviewRun::Outcome(outcome, Box::new(record)),
+                    Err(ReviewExit::Cancelled) => ReviewRun::Cancelled,
+                    Err(ReviewExit::Failed) => ReviewRun::Failed,
+                }
             }
         };
         // The verdict.
@@ -411,6 +590,113 @@ fn record_review_outcome(ctx: &SessionContext, task: &Task, complexity: Complexi
     });
 }
 
+/// Run a review for one member agent.
+/// Returns the MemberResult with the member's proposal or failure status.
+#[allow(clippy::too_many_arguments)]
+async fn review_member(
+    ctx: &SessionContext,
+    task: &Task,
+    member: &Member,
+    changed: &[String],
+    diff: Option<&str>,
+    review_dir: &std::path::Path,
+    announced: Instant,
+    sequence: &AtomicU32,
+) -> MemberResult {
+    let slot = AgentSlot::Agent(member.index);
+    
+    // Build the reviewer parameters
+    let mut reviewer = Reviewer::new(
+        member.provider.clone(),
+        member.model.clone(),
+        Some(slot),
+        Some(sequence),
+        Some(announced),
+    );
+    
+    // Check the threshold for multipass
+    let reviewable: Vec<String> = changed
+        .iter()
+        .filter(|file| !is_generated(file))
+        .cloned()
+        .collect();
+    
+    let needs_multipass = ctx.settings().review_multipass_threshold > 0
+        && reviewable.len() as u64 > ctx.settings().review_multipass_threshold;
+    
+    if needs_multipass {
+        match multipass_review(ctx, task, &reviewable, changed, &mut reviewer).await {
+            Ok((outcome, record)) => {
+                // Write the member's review file with suffix
+                if !outcome.verdict.report_missing {
+                    let write_result = artifact::write_artifact_with_suffix(
+                        review_dir,
+                        &format!("{}-review", task.id),
+                        &outcome.report,
+                        Some(member.index),
+                    );
+                    if write_result.is_err() {
+                        ctx.notice(
+                            NoticeLevel::Warning,
+                            format!("cannot write review file for member {}", member.index),
+                        );
+                    }
+                }
+                // Record the result
+                record.write(&outcome);
+                
+                if outcome.verdict.report_missing {
+                    MemberResult::Failed
+                } else {
+                    MemberResult::Proposal(outcome.report)
+                }
+            }
+            Err(ReviewExit::Cancelled) => MemberResult::Cancelled,
+            Err(ReviewExit::Failed) => MemberResult::Failed,
+        }
+    } else {
+        // Single pass review
+        let agent = ReviewerAgent::combined(
+            task,
+            None,
+            None,
+            changed,
+            diff,
+            1,
+            (ctx.settings().review_task_severity, ctx.settings().confidence_threshold),
+        );
+        match one_review(ctx, task, &agent, &mut reviewer).await {
+            Ok((outcome, record)) => {
+                // Write the member's review file with suffix
+                if !outcome.verdict.report_missing {
+                    let write_result = artifact::write_artifact_with_suffix(
+                        review_dir,
+                        &format!("{}-review", task.id),
+                        &outcome.report,
+                        Some(member.index),
+                    );
+                    if write_result.is_err() {
+                        ctx.notice(
+                            NoticeLevel::Warning,
+                            format!("cannot write review file for member {}", member.index),
+                        );
+                    }
+                }
+                // Record the result
+                record.write(&outcome);
+                
+                if outcome.verdict.report_missing {
+                    MemberResult::Failed
+                } else {
+                    MemberResult::Proposal(outcome.report)
+                }
+            }
+            Err(ReviewExit::Cancelled) => MemberResult::Cancelled,
+            Err(ReviewExit::Failed) => MemberResult::Failed,
+        }
+    }
+}
+
 /// One reviewer session: announced as the active agent (T11.1), recorded
 /// with the reviewer allowlist, its raw stream written to the history log,
 /// and its captured final message validated by the agent (the combined and
@@ -420,29 +706,69 @@ async fn one_review<A: Agent>(
     ctx: &SessionContext,
     task: &Task,
     agent: &A,
+    reviewer: &mut Reviewer<'_>,
 ) -> Result<(A::Session, ResultRecord), ReviewExit> {
-    // The starting line names the provider the review actually runs on
-    // (vibe when the reviewer provider is vibe), so the reviewer
-    // pair resolves first (T78.1).
-    let (provider, model) = ctx.reviewer();
-    let (exit, record) = run_stage(
-        ctx,
-        &provider,
-        model.as_deref(),
-        StageStart::Announce,
-        agent.role(),
-        AgentPrompt::of(agent),
-        StageWords {
-            capture: true,
-            could_not_start: format!("reviewer could not start for {}", task.id),
-            default_failure: "review failed".into(),
-            cancelled_notice: None,
-            failure_level: NoticeLevel::Error,
-            failure_prefix: format!("review for {}: ", task.id),
-            failure_suffix: String::new(),
-        },
-    )
-    .await;
+    let role = agent.role();
+    let slot = reviewer.slot;
+    
+    // Use announced instant if available, otherwise announce now
+    let start = match reviewer.announced.take() {
+        Some(instant) => StageStart::Announced(instant),
+        None => StageStart::Announce,
+    };
+    
+    // Get sequence number
+    let seq = match reviewer.sequence {
+        Some(counter) => counter.fetch_add(1, Ordering::Relaxed),
+        None => ctx.next_sequence_number(),
+    };
+    
+    // Set the slot in the agent prompt
+    let mut prompt = AgentPrompt::of(agent);
+    prompt.slot = slot;
+    
+    let (exit, record) = if let Some(_counter) = reviewer.sequence {
+        // Use run_stage_inner to avoid double-counting
+        run_stage_inner(
+            ctx,
+            &reviewer.provider,
+            reviewer.model.as_deref(),
+            start,
+            role,
+            prompt,
+            StageWords {
+                capture: true,
+                could_not_start: format!("review agent {} for {}: could not start", 
+                    slot.map(|s| format!("{:?}", s)).unwrap_or_default(), task.id),
+                default_failure: "review failed".into(),
+                cancelled_notice: None,
+                failure_level: NoticeLevel::Warning,
+                failure_prefix: format!("review agent {} for {}: ", 
+                    slot.map(|s| format!("{:?}", s)).unwrap_or_default(), task.id),
+                failure_suffix: "; skipping it".to_string(),
+            },
+            seq,
+        ).await
+    } else {
+        run_stage(
+            ctx,
+            &reviewer.provider,
+            reviewer.model.as_deref(),
+            start,
+            role,
+            prompt,
+            StageWords {
+                capture: true,
+                could_not_start: format!("reviewer could not start for {}", task.id),
+                default_failure: "review failed".into(),
+                cancelled_notice: None,
+                failure_level: NoticeLevel::Error,
+                failure_prefix: format!("review for {}: ", task.id),
+                failure_suffix: String::new(),
+            },
+        ).await
+    };
+    
     match exit {
         StageExit::Completed(events) => match agent.validate(&events) {
             Ok(session_outcome) => Ok((session_outcome, record)),
@@ -473,11 +799,22 @@ async fn multipass_review(
     task: &Task,
     reviewable: &[String],
     changed: &[String],
+    reviewer: &mut Reviewer<'_>,
 ) -> Result<(agents::ReviewOutcome, ResultRecord), ReviewExit> {
+    // Check for cancellation before starting
+    if ctx.cancel_token().is_cancelled() {
+        return Err(ReviewExit::Cancelled);
+    }
+    
     let mut merged = Findings::default();
     for file in reviewable {
+        // Check for cancellation before each pass
+        if ctx.cancel_token().is_cancelled() {
+            return Err(ReviewExit::Cancelled);
+        }
+        
         let agent = FileReviewerAgent::new(task, file, 1);
-        match one_review(ctx, task, &agent).await {
+        match one_review(ctx, task, &agent, reviewer).await {
             Err(ReviewExit::Cancelled) => return Err(ReviewExit::Cancelled),
             Err(ReviewExit::Failed) => {
                 // A failed file review is skipped and the loop continues.
@@ -503,7 +840,7 @@ async fn multipass_review(
         ctx.settings().confidence_threshold,
         ctx.settings().review_task_severity,
     );
-    let (mut outcome, record) = one_review(ctx, task, &agent).await?;
+    let (mut outcome, record) = one_review(ctx, task, &agent, reviewer).await?;
     // The integration pass is told not to repeat the per-file findings, so the
     // verdict is taken over both, or they would never become tasks.
     if !outcome.verdict.report_missing {

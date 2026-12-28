@@ -169,6 +169,8 @@ impl Agent for ResearchAgent {
 }
 
 /// Orchestrator research agent that includes proposals from multiple agents.
+/// Research fan-out isn't wired yet.
+#[allow(dead_code)]
 pub(crate) struct OrchestratorResearchAgent {
     pub(crate) base_agent: ResearchAgent,
     pub(crate) user_prompt: String,

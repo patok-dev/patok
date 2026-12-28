@@ -164,6 +164,7 @@ async fn run_agent_session(
 /// (T42.1). A session that could not start reports the provider's
 /// Inner function that runs an agent session with an already-taken start instant and sequence number.
 /// This is used by both the regular run_stage and the multi-agent fanout.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_stage_inner(
     ctx: &SessionContext,
     provider: &Arc<dyn Provider>,
