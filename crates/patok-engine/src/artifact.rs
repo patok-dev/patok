@@ -20,6 +20,12 @@ pub(crate) struct WriteArtifactError {
     pub error: io::Error,
 }
 
+impl std::fmt::Display for WriteArtifactError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "cannot write {}: {}", self.path.display(), self.error)
+    }
+}
+
 /// Writes `contents` to `<dir>/<prefix>-<unix seconds>.md`, creating `dir`,
 /// and returns the path. Plain `fs::write`, like the stages did before.
 pub(crate) fn write_artifact(
@@ -44,7 +50,11 @@ pub(crate) fn write_artifact_with_suffix(
     suffix: Option<u32>,
 ) -> Result<PathBuf, WriteArtifactError> {
     let suffix_str = suffix.map(|n| format!("-{n}")).unwrap_or_default();
-    let path = dir.join(format!("{prefix}-{}{}.md", unix_now().as_secs(), suffix_str));
+    let path = dir.join(format!(
+        "{prefix}-{}{}.md",
+        unix_now().as_secs(),
+        suffix_str
+    ));
     let written = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&path, contents));
     match written {
         Ok(()) => Ok(path),

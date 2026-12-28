@@ -804,7 +804,9 @@ impl ReviewerAgent {
             block.push_str("\n\n");
             block.push_str("---\n");
             block.push_str("Multiple reviewers have reviewed this task independently. ");
-            block.push_str("You are the orchestrator. Below are their individual review reports.\n\n");
+            block.push_str(
+                "You are the orchestrator. Below are their individual review reports.\n\n",
+            );
 
             for (index, report) in proposals {
                 block.push_str(&format!("--- Agent {} ---\n", index));

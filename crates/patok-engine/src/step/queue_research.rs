@@ -2,12 +2,14 @@
 
 use std::time::Instant;
 
-use patok_core::event::NoticeLevel;
+use patok_core::event::{AgentRole, NoticeLevel};
 
 use crate::agents::{Agent, ResearchQueueAgent};
+use crate::artifact;
 use crate::context::SessionContext;
 use crate::pipeline::queue_creation::QueueCreation;
 use crate::step::agent_run::{AgentPrompt, StageExit, StageStart, StageWords, run_stage};
+use crate::step::fanout::{ProposalConfig, Proposals, announce_members, run_proposals};
 use crate::step::research::write_research_report;
 
 /// The queue-creation research step (T180.4, section 9 of
@@ -25,9 +27,33 @@ impl<'a> QueueResearchStep<'a> {
 
     /// One research session of `kind`. `start` is the instant the run was
     /// announced in `start_queue_creation` under the state guard (T24.1).
+    /// `before` is the task file content before the queue creation.
     /// Returns the report text only when the session completed; `None`
     /// otherwise.
-    pub(crate) async fn run(&self, kind: QueueCreation, start: Instant) -> Option<String> {
+    pub(crate) async fn run(
+        &self,
+        kind: QueueCreation,
+        before: &str,
+        start: Instant,
+    ) -> Option<String> {
+        // Check if we have multiple research agents configured
+        let members = self.ctx.members(AgentRole::Research);
+
+        if let Some(members) = members.as_deref() {
+            if members.len() >= 2 {
+                // Multi-agent queue creation with proposers and orchestrator
+                self.run_multi_agent(kind, before, start, members).await
+            } else {
+                // Only one member, run as single agent (original path)
+                self.run_single_agent(kind, start).await
+            }
+        } else {
+            // No extra agents configured, run as single agent (original path)
+            self.run_single_agent(kind, start).await
+        }
+    }
+
+    async fn run_single_agent(&self, kind: QueueCreation, start: Instant) -> Option<String> {
         let agent = match kind {
             QueueCreation::Bootstrap => ResearchQueueAgent::bootstrap(),
             QueueCreation::Scan => ResearchQueueAgent::scan(),
@@ -63,6 +89,100 @@ impl<'a> QueueResearchStep<'a> {
             _ => {
                 record.write(&serde_json::Value::Null);
                 None
+            }
+        }
+    }
+
+    async fn run_multi_agent(
+        &self,
+        kind: QueueCreation,
+        before: &str,
+        start: Instant,
+        members: &[crate::context::Member],
+    ) -> Option<String> {
+        // Member 1 was already announced by the command, so use starts = [start] + announce_members for members[1..]
+        let mut starts = vec![start];
+        if members.len() > 1 {
+            let announced = announce_members(self.ctx, AgentRole::Research, &members[1..]).await;
+            starts.extend(announced);
+        }
+
+        // Run all members as proposers
+        let config = ProposalConfig::research();
+        let base_agent = ResearchQueueAgent::proposing(kind == QueueCreation::Bootstrap);
+
+        let proposals = run_proposals(
+            self.ctx,
+            AgentRole::Research,
+            members,
+            &starts,
+            before,
+            &base_agent,
+            config,
+        )
+        .await;
+
+        match proposals {
+            Proposals::Cancelled => None,
+            Proposals::AllFailed => None,
+            Proposals::Ready(proposals_list) => {
+                // Save each proposal with suffix
+                for (index, text) in &proposals_list {
+                    if let Err(e) = artifact::write_artifact_with_suffix(
+                        &self.ctx.current_task_dir(),
+                        kind.stem(),
+                        text,
+                        Some(*index),
+                    ) {
+                        self.ctx.notice(
+                            NoticeLevel::Warning,
+                            format!(
+                                "cannot write {} proposal for member {}: {}",
+                                kind.stem(),
+                                index,
+                                e
+                            ),
+                        );
+                    }
+                }
+
+                // Run the orchestrator with member 1 (index 0)
+                let orch_member = &members[0];
+                let orch_agent = ResearchQueueAgent::orchestrating(
+                    kind == QueueCreation::Bootstrap,
+                    &proposals_list,
+                );
+
+                let (exit, record) = run_stage(
+                    self.ctx,
+                    &orch_member.provider,
+                    orch_member.model.as_deref(),
+                    StageStart::Announce,
+                    orch_agent.role(),
+                    AgentPrompt::of(&orch_agent),
+                    StageWords {
+                        capture: true,
+                        could_not_start: "research orchestrator could not start".into(),
+                        default_failure: "research orchestrator failed".into(),
+                        cancelled_notice: Some("Research cancelled.".into()),
+                        failure_level: NoticeLevel::Error,
+                        failure_prefix: "research orchestrator: ".into(),
+                        failure_suffix: String::new(),
+                    },
+                )
+                .await;
+
+                match exit {
+                    StageExit::Completed(events) => {
+                        let report = orch_agent.validate(&events).unwrap_or_default();
+                        record.write(&report);
+                        Some(report)
+                    }
+                    _ => {
+                        record.write(&serde_json::Value::Null);
+                        None
+                    }
+                }
             }
         }
     }

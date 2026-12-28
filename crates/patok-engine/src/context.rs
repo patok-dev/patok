@@ -11,7 +11,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use patok_config::{DaemonSettings, RunMode};
-use patok_core::event::{AgentRole, AgentSlot, EngineEvent, NoticeLevel, SessionOutcome, TaskOutcome};
+use patok_core::event::{
+    AgentRole, AgentSlot, EngineEvent, NoticeLevel, SessionOutcome, TaskOutcome,
+};
 use patok_core::pipeline::Stage;
 use patok_core::task::Task;
 use patok_providers::Provider;
@@ -307,6 +309,12 @@ impl SessionContext {
             .task_list
             .check_appended(before, mode, role)
             .await
+    }
+
+    /// Discards any changes made to the task file beyond the injected chunks.
+    /// Returns true if the file was changed and restored, false if it was already clean.
+    pub(crate) async fn discard_changes(&self, before: &str) -> std::io::Result<bool> {
+        self.inner.task_list.discard_changes(before).await
     }
 
     /// Adds `ids` to the engine run's UI-added task IDs.
@@ -696,6 +704,16 @@ impl SessionContext {
     /// any extra agents from the role's `*_extra_agents` settings. Returns `None`
     /// when there are no extras configured for the role.
     pub(crate) fn members(&self, role: AgentRole) -> Option<Vec<Member>> {
+        let (members, warnings) = self.resolve_members(role);
+        for warning in warnings {
+            self.notice(NoticeLevel::Warning, warning);
+        }
+        members
+    }
+
+    /// Quiet version of members that returns members plus warning strings.
+    /// This is used when we need to check for fan-out without emitting notices.
+    pub(crate) fn resolve_members(&self, role: AgentRole) -> (Option<Vec<Member>>, Vec<String>) {
         // Get the extra agents list based on the role
         let extra_agents = match role {
             AgentRole::Research => &self.settings.research_extra_agents,
@@ -703,13 +721,15 @@ impl SessionContext {
             AgentRole::Reviewer => &self.settings.reviewer_extra_agents,
             AgentRole::Discovery => &self.settings.discovery_extra_agents,
             // Builder and orchestrator don't have multi-agent support in this implementation
-            AgentRole::Builder | AgentRole::Orchestrator => return None,
+            AgentRole::Builder | AgentRole::Orchestrator => return (None, Vec::new()),
         };
 
         // If no extra agents, return None
         if extra_agents.is_empty() {
-            return None;
+            return (None, Vec::new());
         }
+
+        let mut warnings = Vec::new();
 
         // Build the member list starting with the base agent
         let (base_provider, base_model) = self.for_role(role);
@@ -729,7 +749,10 @@ impl SessionContext {
             match provider_result {
                 Some(provider) => {
                     // Check if the provider supports model selection
-                    let model = extra.model.clone().filter(|_m| provider.supports_model_selection());
+                    let model = extra
+                        .model
+                        .clone()
+                        .filter(|_m| provider.supports_model_selection());
                     members.push(Member {
                         index: (i as u32) + 2, // 2, 3, 4, ...
                         provider,
@@ -738,20 +761,29 @@ impl SessionContext {
                 }
                 None => {
                     // Provider not implemented or unavailable - skip with warning
-                    self.notice(
-                        NoticeLevel::Warning,
-                        format!(
-                            "{}: extra agent {} ({}) is unavailable; skipping",
-                            role.as_str(),
-                            i + 2,
-                            extra.provider
-                        ),
-                    );
+                    warnings.push(format!(
+                        "{}: extra agent {} ({}) is unavailable; skipping",
+                        role.as_str(),
+                        i + 2,
+                        extra.provider
+                    ));
                 }
             }
         }
 
-        Some(members)
+        if members.len() < 2 {
+            (None, warnings)
+        } else {
+            (Some(members), warnings)
+        }
+    }
+
+    /// Returns true if the role has fan-out (2 or more resolved members).
+    pub(crate) fn has_fanout(&self, role: AgentRole) -> bool {
+        self.resolve_members(role)
+            .0
+            .as_ref()
+            .is_some_and(|m| m.len() >= 2)
     }
 }
 

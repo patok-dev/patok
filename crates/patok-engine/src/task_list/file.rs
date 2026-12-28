@@ -513,6 +513,23 @@ pub fn restore_keeping(path: &Path, before: &str, injected: &[String]) -> io::Re
     Ok(())
 }
 
+/// Returns true if `after` has changed beyond the injected chunks.
+/// It checks if `after` does not start with `before`, or if anything is left
+/// in the appended part after removing each injected chunk once.
+/// This mirrors the chunk removal logic in `validate_appended_ignoring`.
+pub fn changed_beyond_injected(before: &str, after: &str, injected: &[String]) -> bool {
+    let Some(appended) = after.strip_prefix(before) else {
+        return true;
+    };
+    let mut remaining = appended.to_string();
+    for chunk in injected {
+        if let Some(at) = remaining.find(chunk.as_str()) {
+            remaining.replace_range(at..at + chunk.len(), "");
+        }
+    }
+    !remaining.is_empty()
+}
+
 /// How many of the most recent completed task lines the startup cleanup keeps.
 pub const KEEP_COMPLETED: usize = 5;
 
@@ -3406,5 +3423,49 @@ mod tests {
         assert!(result.text.contains("- [ ] R2.1: b"));
         assert!(result.text.contains("## P2"));
         assert!(result.text.contains("- [ ] T3.1: c"));
+    }
+
+    #[test]
+    fn changed_beyond_injected_no_change() {
+        let before = "- [ ] T1.1: a\n";
+        assert!(!changed_beyond_injected(before, before, &[]));
+    }
+
+    #[test]
+    fn changed_beyond_injected_starts_with_before() {
+        let before = "- [ ] T1.1: a\n";
+        let after = "- [ ] T1.1: a\n- [ ] T2.1: b\n";
+        assert!(changed_beyond_injected(before, after, &[]));
+    }
+
+    #[test]
+    fn changed_beyond_injected_does_not_start_with_before() {
+        let before = "- [ ] T1.1: a\n";
+        let after = "- [ ] T2.1: b\n";
+        assert!(changed_beyond_injected(before, after, &[]));
+    }
+
+    #[test]
+    fn changed_beyond_injected_injected_chunk_removed() {
+        let before = "- [ ] T1.1: a\n";
+        let injected = vec!["- [ ] T2.1: b\n".to_string()];
+        let after = format!("{before}- [ ] T2.1: b\n");
+        assert!(!changed_beyond_injected(before, &after, &injected));
+    }
+
+    #[test]
+    fn changed_beyond_injected_injected_chunk_removed_with_extra() {
+        let before = "- [ ] T1.1: a\n";
+        let injected = vec!["- [ ] T2.1: b\n".to_string()];
+        let after = format!("{before}- [ ] T2.1: b\n- [ ] T3.1: c\n");
+        assert!(changed_beyond_injected(before, &after, &injected));
+    }
+
+    #[test]
+    fn changed_beyond_injected_kept_injected_chunk() {
+        let before = "- [ ] T1.1: a\n- [ ] T2.1: b\n";
+        let injected = vec!["- [ ] T2.1: b\n".to_string()];
+        let after = "- [ ] T1.1: a\n- [ ] T2.1: b\n";
+        assert!(!changed_beyond_injected(before, after, &injected));
     }
 }

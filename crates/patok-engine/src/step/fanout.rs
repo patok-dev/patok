@@ -1,10 +1,13 @@
 //! Multi-agent execution support: member announcement and result collection.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
-use patok_core::event::{AgentRole, AgentSlot};
+use futures::future::join_all;
+use patok_core::event::{AgentRole, AgentSlot, NoticeLevel};
 
 use crate::context::{Member, SessionContext};
+use crate::step::agent_run::{AgentPrompt, StageExit, StageStart, StageWords, run_stage_inner};
 
 /// The result of one member's execution.
 #[derive(Debug, Clone, PartialEq)]
@@ -43,7 +46,12 @@ pub(crate) async fn announce_members(
         .iter()
         .map(|member| {
             let slot = AgentSlot::Agent(member.index);
-            ctx.announce_agent(role, member.provider.slug(), member.model.as_deref(), Some(slot))
+            ctx.announce_agent(
+                role,
+                member.provider.slug(),
+                member.model.as_deref(),
+                Some(slot),
+            )
         })
         .collect()
 }
@@ -144,19 +152,221 @@ mod tests {
 
     #[test]
     fn collect_all_cancelled_is_cancelled() {
-        let results = vec![
-            (1, MemberResult::Cancelled),
-            (2, MemberResult::Cancelled),
-        ];
+        let results = vec![(1, MemberResult::Cancelled), (2, MemberResult::Cancelled)];
         assert_eq!(collect(results), Proposals::Cancelled);
     }
 
     #[test]
     fn collect_cancelled_and_failed_is_cancelled() {
-        let results = vec![
-            (1, MemberResult::Cancelled),
-            (2, MemberResult::Failed),
-        ];
+        let results = vec![(1, MemberResult::Cancelled), (2, MemberResult::Failed)];
         assert_eq!(collect(results), Proposals::Cancelled);
     }
+}
+
+/// The word-specific configuration for run_proposals.
+#[derive(Clone)]
+pub(crate) struct ProposalConfig {
+    word: &'static str,
+    capture: bool,
+    cancelled_notice: Option<String>,
+    failure_level: NoticeLevel,
+    failure_prefix: String,
+    failure_suffix: String,
+}
+
+impl ProposalConfig {
+    pub(crate) fn discovery() -> Self {
+        Self {
+            word: "discovery",
+            capture: true,
+            cancelled_notice: None,
+            failure_level: NoticeLevel::Warning,
+            failure_prefix: "discovery agent ".to_string(),
+            failure_suffix: "; skipping".to_string(),
+        }
+    }
+
+    pub(crate) fn research() -> Self {
+        Self {
+            word: "research",
+            capture: true,
+            cancelled_notice: None,
+            failure_level: NoticeLevel::Warning,
+            failure_prefix: "research agent ".to_string(),
+            failure_suffix: "; skipping".to_string(),
+        }
+    }
+
+    fn word(&self) -> &'static str {
+        self.word
+    }
+}
+
+/// Runs proposals from multiple agents for discovery or queue creation.
+/// Each agent runs in parallel as a read-only proposer and returns proposals as their final message.
+/// The function then discards any changes made to the task file by the proposers.
+///
+/// Arguments:
+/// - `ctx`: The session context
+/// - `role`: The agent role (Discovery or Research)
+/// - `members`: The members to run as proposers
+/// - `starts`: The start instants for each member (must be in same order as members)
+/// - `before`: The task file content before the proposals started
+/// - `agent`: The base agent to use for building prompts
+/// - `config`: The proposal configuration (discovery or research)
+///
+/// Returns:
+/// - `Proposals::Ready` with proposals if at least one member succeeded
+/// - `Proposals::Cancelled` if any member was cancelled or the context was cancelled
+/// - `Proposals::AllFailed` if all members failed or if discard_changes failed
+pub(crate) async fn run_proposals(
+    ctx: &SessionContext,
+    role: AgentRole,
+    members: &[Member],
+    starts: &[Instant],
+    before: &str,
+    agent: &impl crate::agents::Agent,
+    config: ProposalConfig,
+) -> Proposals {
+    let sequence = AtomicU32::new(ctx.next_sequence_number());
+
+    // Run all members in parallel
+    let mut futures = Vec::new();
+    for (i, member) in members.iter().enumerate() {
+        let start_opt = starts.get(i).copied();
+        let seq = sequence.fetch_add(1, Ordering::Relaxed);
+        let config_clone = config.clone();
+        let role_clone = role;
+
+        let future = async move {
+            let start = start_opt.unwrap_or_else(|| {
+                ctx.announce_agent(
+                    role_clone,
+                    member.provider.slug(),
+                    member.model.as_deref(),
+                    Some(AgentSlot::Agent(member.index)),
+                )
+            });
+
+            let slot = AgentSlot::Agent(member.index);
+            let mut prompt = AgentPrompt::of(agent);
+            prompt.slot = Some(slot);
+
+            // Build the failure prefix with the actual agent number
+            let failure_prefix = format!("{} {}: ", config_clone.failure_prefix, member.index);
+            let words = StageWords {
+                capture: config_clone.capture,
+                could_not_start: format!(
+                    "{} {} could not start",
+                    config_clone.failure_prefix, member.index
+                ),
+                default_failure: format!("{} failed", config_clone.word),
+                cancelled_notice: config_clone.cancelled_notice.clone(),
+                failure_level: config_clone.failure_level,
+                failure_prefix,
+                failure_suffix: config_clone.failure_suffix.clone(),
+            };
+
+            let (exit, record) = run_stage_inner(
+                ctx,
+                &member.provider,
+                member.model.as_deref(),
+                StageStart::Announced(start),
+                role_clone,
+                prompt,
+                words,
+                seq,
+            )
+            .await;
+
+            (member.index, exit, record)
+        };
+
+        futures.push(future);
+    }
+
+    let results = join_all(futures).await;
+
+    // Collect results and write result records
+    let mut collected_results: Vec<(u32, MemberResult)> = Vec::new();
+    let mut any_cancelled = false;
+    let mut all_failed = true;
+    let mut proposals: Vec<(u32, String)> = Vec::new();
+
+    for (index, exit, record) in results {
+        match exit {
+            StageExit::Completed(events) => {
+                let text = crate::agents::captured_text(&events);
+                record.write(&text);
+
+                if !text.trim().is_empty() {
+                    proposals.push((index, text.clone()));
+                    all_failed = false;
+                    collected_results.push((index, MemberResult::Proposal(text)));
+                } else {
+                    ctx.notice(
+                        NoticeLevel::Warning,
+                        format!(
+                            "{} agent {} returned blank text; skipping",
+                            config.word, index
+                        ),
+                    );
+                    collected_results.push((index, MemberResult::Failed));
+                }
+            }
+            StageExit::Cancelled => {
+                any_cancelled = true;
+                collected_results.push((index, MemberResult::Cancelled));
+            }
+            StageExit::Failed => {
+                collected_results.push((index, MemberResult::Failed));
+            }
+        }
+    }
+
+    // Step 1: Call discard_changes(before)
+    match ctx.discard_changes(before).await {
+        Ok(changed) => {
+            if changed {
+                ctx.notice(
+                    NoticeLevel::Warning,
+                    format!(
+                        "A proposing {} agent changed the task file; the change was discarded.",
+                        config.word
+                    ),
+                );
+                ctx.reconcile();
+            }
+        }
+        Err(e) => {
+            ctx.notice(
+                NoticeLevel::Error,
+                format!("Error discarding {} proposer changes: {}", config.word, e),
+            );
+            return Proposals::AllFailed;
+        }
+    }
+
+    // Step 2: Check if any member was cancelled or context was cancelled
+    if any_cancelled || ctx.cancel_token().is_cancelled() {
+        let capitalized = format!(
+            "{}{}",
+            config.word().chars().next().unwrap().to_uppercase(),
+            &config.word()[1..]
+        );
+        ctx.notice(NoticeLevel::Warning, format!("{} cancelled.", capitalized));
+        return Proposals::Cancelled;
+    }
+
+    // Step 3: Check if all members failed
+    if all_failed || proposals.is_empty() {
+        ctx.notice(
+            NoticeLevel::Error,
+            format!("{} all agents failed", config.word),
+        );
+        return Proposals::AllFailed;
+    }
+
+    // Step 4: Return Ready with proposals
+    Proposals::Ready(proposals)
 }

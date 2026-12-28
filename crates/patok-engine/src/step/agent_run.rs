@@ -6,7 +6,9 @@ use std::time::Instant;
 
 use serde::Serialize;
 
-use patok_core::event::{AgentEvent, AgentRole, AgentSlot, EngineEvent, NoticeLevel, SessionOutcome};
+use patok_core::event::{
+    AgentEvent, AgentRole, AgentSlot, EngineEvent, NoticeLevel, SessionOutcome,
+};
 use patok_providers::{ExitKind, Provider, ProviderError, SessionRequest, SessionResult, Tool};
 use tokio::sync::mpsc;
 
@@ -181,7 +183,7 @@ pub(crate) async fn run_stage_inner(
         Some(AgentSlot::Agent(n)) => format!("-{n}"),
         Some(AgentSlot::Orchestrator) | None => String::new(),
     };
-    
+
     let start_instant = match start {
         StageStart::Announce => {
             ctx.pause(Pause::Agent).await;
@@ -189,7 +191,7 @@ pub(crate) async fn run_stage_inner(
         }
         StageStart::Announced(start) => start,
     };
-    
+
     let (session, events, base_dir) =
         run_agent_session(ctx, provider, model, agent, words.capture, seq).await;
     let rate_limited = session.as_ref().is_ok_and(|result| result.rate_limited);
@@ -202,7 +204,10 @@ pub(crate) async fn run_stage_inner(
             tracing::error!("{}: {error}", words.could_not_start);
             ctx.notice(NoticeLevel::Error, error.to_string());
             ResultRecord {
-                path: base_dir.join(format!("{:03}-{}-result{}.json", seq, agent_label, slot_suffix)),
+                path: base_dir.join(format!(
+                    "{:03}-{}-result{}.json",
+                    seq, agent_label, slot_suffix
+                )),
                 agent: agent_label,
                 provider: provider.slug().to_string(),
                 model: model.map(str::to_string),
@@ -212,7 +217,10 @@ pub(crate) async fn run_stage_inner(
             }
         }
         Ok(result) if result.exit == ExitKind::Completed => ResultRecord {
-            path: base_dir.join(format!("{:03}-{}-result{}.json", seq, agent_label, slot_suffix)),
+            path: base_dir.join(format!(
+                "{:03}-{}-result{}.json",
+                seq, agent_label, slot_suffix
+            )),
             agent: agent_label,
             provider: provider.slug().to_string(),
             model: model.map(str::to_string),
@@ -225,7 +233,10 @@ pub(crate) async fn run_stage_inner(
                 ctx.notice(NoticeLevel::Warning, text.clone());
             }
             ResultRecord {
-                path: base_dir.join(format!("{:03}-{}-result{}.json", seq, agent_label, slot_suffix)),
+                path: base_dir.join(format!(
+                    "{:03}-{}-result{}.json",
+                    seq, agent_label, slot_suffix
+                )),
                 agent: agent_label,
                 provider: provider.slug().to_string(),
                 model: model.map(str::to_string),
@@ -244,7 +255,10 @@ pub(crate) async fn run_stage_inner(
                 format!("{}{reason}{}", words.failure_prefix, words.failure_suffix),
             );
             ResultRecord {
-                path: base_dir.join(format!("{:03}-{}-result{}.json", seq, agent_label, slot_suffix)),
+                path: base_dir.join(format!(
+                    "{:03}-{}-result{}.json",
+                    seq, agent_label, slot_suffix
+                )),
                 agent: agent_label,
                 provider: provider.slug().to_string(),
                 model: model.map(str::to_string),
@@ -287,7 +301,17 @@ pub(crate) async fn run_stage(
         StageStart::Announced(start) => start,
     };
     let seq = ctx.next_sequence_number();
-    run_stage_inner(ctx, provider, model, StageStart::Announced(start), role, agent, words, seq).await
+    run_stage_inner(
+        ctx,
+        provider,
+        model,
+        StageStart::Announced(start),
+        role,
+        agent,
+        words,
+        seq,
+    )
+    .await
 }
 
 /// The finished line's outcome of one agent session.

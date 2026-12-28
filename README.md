@@ -78,7 +78,7 @@ trimmed, with empty/absent meaning the provider default.
 
 **Layering:** A higher layer replaces the entire list; an empty array `[]` clears it.
 
-Note: Review extra agents run today; research, planner and discovery extra agents are a configuration-only feature for now.
+Note: Review, discovery and queue-creation extra agents run today (through `discovery_extra_agents` and `research_extra_agents`). Per-task research and planner extras are still configuration-only. With 2+ agents configured for discovery or queue-creation, all agents run in parallel as read-only proposers returning proposals as their final message, then agent 1 runs again as orchestrator with every proposal and is the only one that appends.
 Lists can be added, edited and removed in the settings overlay (Enter to add, Enter/Delete on remove row to remove, arrow keys to cycle providers, Enter to open model picker). Saving goes to the user-wide `config.toml`; overridden lists are read-only; duplicates block the save.
 
 | Harness     | Model selection | Discovery                |

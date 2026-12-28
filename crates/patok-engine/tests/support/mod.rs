@@ -210,18 +210,14 @@ impl Fixture {
         let config = self.config_review();
         let claude_provider = Arc::new(claude_script.with_slug("claude"));
         let codex_provider = Arc::new(codex_script.with_slug("codex"));
-        Engine::configured_with_env(
-            config,
-            &patok_config::DaemonEnv::default(),
-            move |kind| {
-                use patok_providers::ProviderKind;
-                match kind {
-                    ProviderKind::Claude => Ok(claude_provider.clone()),
-                    ProviderKind::Codex => Ok(codex_provider.clone()),
-                    ProviderKind::Vibe => Ok(claude_provider.clone()),
-                }
-            },
-        )
+        Engine::configured_with_env(config, &patok_config::DaemonEnv::default(), move |kind| {
+            use patok_providers::ProviderKind;
+            match kind {
+                ProviderKind::Claude => Ok(claude_provider.clone()),
+                ProviderKind::Codex => Ok(codex_provider.clone()),
+                ProviderKind::Vibe => Ok(claude_provider.clone()),
+            }
+        })
     }
 
     /// The project-local config file, in the project's slot of the projects dir.

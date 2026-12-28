@@ -7,7 +7,7 @@ use patok_core::event::{AgentEvent, AgentRole};
 use patok_core::task::Task;
 use patok_providers::{RESEARCH_TOOLS, Tool};
 
-use super::{Agent, SPEC_FILE, append_guidelines, captured_text};
+use super::{Agent, SPEC_FILE, append_guidelines, captured_text, proposals_block};
 use crate::TASK_FILE;
 
 /// Appended to the CLI's own system prompt for per-task research sessions (T68.1).
@@ -16,6 +16,22 @@ You investigate a task before it is planned: you may read files, search the proj
 read-only shell commands, but you must not edit any project files. \
 Return your research report as your final message, opening with the investigation questions \
 you pursued and then the answers to them.";
+
+/// Appended to the CLI's own system prompt for queue-creation research proposer sessions.
+const RESEARCH_QUEUE_PROPOSER_SYSTEM: &str = "You are one of several Research queue-creation proposing agents in an autonomous build loop. \
+Your role is to investigate the project and return your proposals for the initial task queue. \
+You may read files, search the project and use web tools, but you must not edit or write any file, including TASKS.md. \
+Return your proposed task lines and research report as your final message. \
+An orchestrator will review all proposals and decide what gets appended.";
+
+/// Tools available to research queue proposers (no Write or Bash).
+const RESEARCH_QUEUE_PROPOSER_TOOLS: &[Tool] = &[
+    Tool::Read,
+    Tool::Glob,
+    Tool::Grep,
+    Tool::WebFetch,
+    Tool::WebSearch,
+];
 
 /// The shared report rules: questions, answers with citations, and additional findings.
 const REPORT_RULES: &str = "1. Open with a numbered list of 3 to 5 investigation questions you pursued -- \
@@ -42,7 +58,6 @@ pub(crate) fn research(task: &Task) -> String {
 
 /// The group research prompt: one report covering all pending tasks of the group.
 pub(crate) fn group_research(tasks: &[Task]) -> String {
-
     let task_lines: String = tasks
         .iter()
         .map(|t| format!("{}: {}", t.id, t.description))
@@ -208,19 +223,48 @@ impl Agent for OrchestratorResearchAgent {
 /// the project and appends the resulting tasks. The appended tasks pass the
 /// file-based append validation engine-side; the session's own payload is the
 /// research report saved on a pass.
+/// The research queue agent's mode: Solo, Proposer or Orchestrator.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ResearchQueueMode {
+    /// Single agent mode - byte-identical to today's behavior.
+    Solo(bool), // true for bootstrap, false for scan
+    /// Proposer mode - read-only, returns proposals as final message.
+    Proposer(bool), // true for bootstrap, false for scan
+    /// Orchestrator mode - receives proposals from multiple agents and makes final decision.
+    Orchestrator(bool, String), // bootstrap flag, proposals block
+}
+
 pub(crate) struct ResearchQueueAgent {
-    bootstrap: bool,
+    mode: ResearchQueueMode,
 }
 
 impl ResearchQueueAgent {
     /// The NeedsQueue bootstrap run (the shell's main-screen Enter, T5.5).
     pub(crate) fn bootstrap() -> Self {
-        Self { bootstrap: true }
+        Self {
+            mode: ResearchQueueMode::Solo(true),
+        }
     }
 
     /// The QueueComplete scenario's queue-creation run.
     pub(crate) fn scan() -> Self {
-        Self { bootstrap: false }
+        Self {
+            mode: ResearchQueueMode::Solo(false),
+        }
+    }
+
+    /// Creates a research queue agent in proposer mode.
+    pub(crate) fn proposing(bootstrap: bool) -> Self {
+        Self {
+            mode: ResearchQueueMode::Proposer(bootstrap),
+        }
+    }
+
+    /// Creates a research queue agent in orchestrator mode with the given proposals.
+    pub(crate) fn orchestrating(bootstrap: bool, proposals: &[(u32, String)]) -> Self {
+        Self {
+            mode: ResearchQueueMode::Orchestrator(bootstrap, proposals_block(proposals)),
+        }
     }
 }
 
@@ -232,14 +276,33 @@ impl Agent for ResearchQueueAgent {
     }
 
     fn system_prompt(&self) -> &'static str {
-        RESEARCH_QUEUE_SYSTEM
+        match &self.mode {
+            ResearchQueueMode::Solo(_) => RESEARCH_QUEUE_SYSTEM,
+            ResearchQueueMode::Proposer(_) => RESEARCH_QUEUE_PROPOSER_SYSTEM,
+            ResearchQueueMode::Orchestrator(_, _) => RESEARCH_QUEUE_SYSTEM,
+        }
     }
 
     fn user_prompt(&self) -> String {
-        if self.bootstrap {
-            research_queue_bootstrap()
-        } else {
-            research_queue_scan()
+        match &self.mode {
+            ResearchQueueMode::Solo(bootstrap) | ResearchQueueMode::Proposer(bootstrap) => {
+                if *bootstrap {
+                    research_queue_bootstrap()
+                } else {
+                    research_queue_scan()
+                }
+            }
+            ResearchQueueMode::Orchestrator(bootstrap, proposals) => {
+                let base_prompt = if *bootstrap {
+                    research_queue_bootstrap()
+                } else {
+                    research_queue_scan()
+                };
+                format!(
+                    "{}\n\n{}\n\nThe proposers' lines are not in {TASK_FILE} and their numbers are placeholders. Verify the proposals, merge duplicates, drop weak ones, number the tasks by the guidelines above and append them yourself. Only what you append takes effect.",
+                    base_prompt, proposals
+                )
+            }
         }
     }
 
@@ -248,7 +311,14 @@ impl Agent for ResearchQueueAgent {
     }
 
     fn tools(&self) -> &'static [Tool] {
-        RESEARCH_TOOLS
+        match &self.mode {
+            ResearchQueueMode::Proposer(_) => RESEARCH_QUEUE_PROPOSER_TOOLS,
+            _ => RESEARCH_TOOLS,
+        }
+    }
+
+    fn read_only(&self) -> bool {
+        matches!(self.mode, ResearchQueueMode::Proposer(_))
     }
 
     fn validate(&self, events: &[AgentEvent]) -> Result<Self::Session, String> {

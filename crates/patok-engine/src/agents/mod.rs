@@ -28,7 +28,6 @@ pub(crate) use self::reviewer::{
 /// Builds the proposals block for the orchestrator prompt.
 /// This block tells the orchestrator that multiple agents have worked on the
 /// same assignment and provides their outputs for consolidation.
-#[allow(dead_code)]
 pub(crate) fn proposals_block(proposals: &[(u32, String)]) -> String {
     if proposals.is_empty() {
         return String::new();
@@ -47,7 +46,9 @@ pub(crate) fn proposals_block(proposals: &[(u32, String)]) -> String {
     }
 
     block.push_str("---\n");
-    block.push_str("Please review the outputs above, verify what you rely on, resolve any disagreements, ");
+    block.push_str(
+        "Please review the outputs above, verify what you rely on, resolve any disagreements, ",
+    );
     block.push_str("and return one final answer. Your final answer alone will take effect.\n");
 
     block

@@ -1,6 +1,8 @@
 use std::time::Instant;
 
-use patok_core::event::{AgentEvent, AgentRole, AgentSlot, EngineEvent, NoticeLevel, SessionOutcome};
+use patok_core::event::{
+    AgentEvent, AgentRole, AgentSlot, EngineEvent, NoticeLevel, SessionOutcome,
+};
 
 use super::Engine;
 use super::state::State;

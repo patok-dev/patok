@@ -55,7 +55,7 @@ impl<'a> QueueCreationPipeline<'a> {
     /// as this session's UI-added task IDs.
     pub(crate) async fn run(&self, kind: QueueCreation, before: &str, start: Instant) {
         let step = QueueResearchStep::new(self.ctx);
-        if let Some(report) = step.run(kind, start).await {
+        if let Some(report) = step.run(kind, before, start).await {
             // Only a pass saves the research report, so a rejected run
             // re-runs rather than being covered by the reuse window.
             if ValidateAppendStep::new(self.ctx)

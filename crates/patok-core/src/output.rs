@@ -196,11 +196,7 @@ pub fn finished_line_with_slot(
         SessionOutcome::Failed => "failed",
         SessionOutcome::Cancelled => "cancelled",
     };
-    format!(
-        "{} {word} in {}",
-        name,
-        human_duration(duration)
-    )
+    format!("{} {word} in {}", name, human_duration(duration))
 }
 
 /// What one engine event adds to the output pane.

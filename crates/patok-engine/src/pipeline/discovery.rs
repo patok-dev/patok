@@ -29,7 +29,7 @@ impl<'a> DiscoveryPipeline<'a> {
     /// rejected still counts as completed, with zero tasks appended.
     /// The appended IDs are not recorded as UI-added.
     pub(crate) async fn run(&self, before: &str) -> Option<usize> {
-        match DiscoveryStep::new(self.ctx).run().await {
+        match DiscoveryStep::new(self.ctx).run(before).await {
             StageExit::Completed(_) => Some(
                 ValidateAppendStep::new(self.ctx)
                     .run(before, AppendMode::Discovery, AgentRole::Discovery, false)

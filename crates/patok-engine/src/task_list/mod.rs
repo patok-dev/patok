@@ -398,6 +398,29 @@ impl TaskList {
     pub(crate) fn is_ui_added(&self, id: &str) -> bool {
         self.shared().ui_added_ids.iter().any(|i| i == id)
     }
+
+    /// Discards any changes made to the task file beyond the injected chunks.
+    /// Takes the file lock and clones the injected chunks from shared state.
+    /// Returns true if the file was changed and restored, false if it was already clean.
+    /// Does not drain the injected chunks, because the later `check_appended` still needs them.
+    /// A hand edit made while the proposers run is reverted too. Today's validation rejects
+    /// and restores it as well, but now this also happens on cancel or failure.
+    pub(crate) async fn discard_changes(&self, before: &str) -> io::Result<bool> {
+        let _guard = self.lock.lock().await;
+        let injected = self.shared().injected.clone();
+
+        let current_text = match std::fs::read_to_string(&self.path) {
+            Ok(text) => text,
+            Err(_) => return Ok(false), // File unreadable, treat as unchanged
+        };
+
+        if file::changed_beyond_injected(before, &current_text, &injected) {
+            file::restore_keeping(&self.path, before, &injected)?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
 }
 
 #[cfg(test)]

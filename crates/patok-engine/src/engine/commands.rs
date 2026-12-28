@@ -1,5 +1,5 @@
 use patok_config::daemon_readout;
-use patok_core::event::{AgentRole, EngineEvent, Snapshot};
+use patok_core::event::{AgentRole, AgentSlot, EngineEvent, Snapshot};
 use patok_providers::ProviderKind;
 use tokio_util::sync::CancellationToken;
 
@@ -288,9 +288,7 @@ impl Engine {
 
     /// Starts one research queue-creation run (T69.1): the research agent
     /// investigates the project and appends the resulting tasks to the task
-    /// file. A fresh same-kind research report on disk is reused without a
-    /// session (the T68.1 reuse window covers the queue-creation reports).
-    /// Errors are user-facing rejection reasons.
+    /// file. Errors are user-facing rejection reasons.
     pub fn start_queue_creation(&self, kind: QueueCreation) -> Result<(), String> {
         let cancel = CancellationToken::new();
         let mut ctx = self.session_context(cancel.clone())?;
@@ -323,6 +321,12 @@ impl Engine {
         // Set session path in context for task open/close markers
         ctx = ctx.with_session_path(session_path);
 
+        // Compute slot before taking the guard to avoid deadlock
+        // In a fan-out, agent 1 was already announced, so its finished event matches.
+        let slot = ctx
+            .has_fanout(AgentRole::Research)
+            .then_some(AgentSlot::Agent(1));
+
         // The research agent announces itself before the planning flag flips,
         // so the shell's header and output frame title show Research from the
         // moment the run starts (T24.1).
@@ -332,7 +336,7 @@ impl Engine {
             AgentRole::Research,
             role_provider.slug(),
             role_model.as_deref(),
-            None,
+            slot,
         );
         state.run = state.run.planning_started();
         self.emit_locked(&mut state, EngineEvent::PlanningChanged { planning: true });
