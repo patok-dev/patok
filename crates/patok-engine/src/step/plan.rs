@@ -1,6 +1,6 @@
 //! The per-task plan step: the plan gate, its one retry and the plan file.
 
-use patok_core::event::NoticeLevel;
+use patok_core::event::{AgentRole, AgentSlot, NoticeLevel};
 use patok_core::task::Task;
 
 use crate::agents::{Agent, PlanAgent};
@@ -8,6 +8,7 @@ use crate::artifact;
 use crate::context::SessionContext;
 use crate::pipeline::group::{SavedGroupRecord, group_tasks};
 use crate::step::agent_run::{AgentPrompt, StageExit, StageStart, StageWords, run_stage};
+use crate::step::fanout::{ProposalConfig, Proposals, propose, save_member_reports};
 use crate::step::research::group_preamble;
 use serde::Serialize;
 
@@ -117,25 +118,70 @@ impl<'a> PlanStep<'a> {
         } else {
             PlanAgent::new(task, research_for_agent.as_deref())
         };
+
+        // Check if we have multiple planner agents configured
+        let members = self.ctx.members(AgentRole::Planner);
+        let mut prompt_slot = None;
+
+        if let Some(ref members) = members
+            && members.len() >= 2
+        {
+            // Multi-agent planning with proposers and orchestrator
+            let prefix = if is_group_mode {
+                format!("group-{}", group_number.as_ref().unwrap())
+            } else {
+                task.id.clone()
+            };
+
+            let base_agent = agent.clone_or_rebuild().proposing();
+            match propose(
+                self.ctx,
+                AgentRole::Planner,
+                members,
+                base_agent,
+                ProposalConfig::plan(&task.id),
+            )
+            .await
+            {
+                Proposals::Cancelled => return PlanOutcome::Cancelled,
+                Proposals::AllFailed => return PlanOutcome::Failed,
+                Proposals::Ready(list) => {
+                    // Save member plans with suffixes
+                    save_member_reports(self.ctx, &format!("{}-plan", prefix), &list);
+                    prompt_slot = Some(AgentSlot::Orchestrator);
+                    agent = agent.orchestrating(&list);
+                }
+            }
+        }
+
         let (provider, model) = self.ctx.for_role(agent.role());
 
         for attempt in 1..=2 {
             // Every attempt is one planner session with its own timing, so a retried
             // plan leaves its own finished line (T42.1) and starting line (T78.1).
+            let mut prompt = AgentPrompt::of(&agent);
+            prompt.slot = prompt_slot;
+
+            let failure_prefix = if is_group_mode {
+                format!("plan for group {}: ", group_number.as_ref().unwrap())
+            } else {
+                format!("plan for {}: ", task.id)
+            };
+
             let (exit, record) = run_stage(
                 self.ctx,
                 &provider,
                 model.as_deref(),
                 StageStart::Announce,
                 agent.role(),
-                AgentPrompt::of(&agent),
+                prompt,
                 StageWords {
                     capture: true,
                     could_not_start: format!("plan agent could not start for {}", task.id),
                     default_failure: "plan failed".into(),
                     cancelled_notice: Some("Plan cancelled; nothing committed.".into()),
                     failure_level: NoticeLevel::Error,
-                    failure_prefix: format!("plan for {}: ", task.id),
+                    failure_prefix,
                     failure_suffix: String::new(),
                 },
             )

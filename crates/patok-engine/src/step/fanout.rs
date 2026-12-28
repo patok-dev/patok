@@ -169,6 +169,7 @@ pub(crate) struct ProposalConfig {
     word: &'static str,
     capture: bool,
     cancelled_notice: Option<String>,
+    all_failed: (NoticeLevel, String),
     failure_level: NoticeLevel,
     failure_prefix: String,
     failure_suffix: String,
@@ -180,6 +181,10 @@ impl ProposalConfig {
             word: "discovery",
             capture: true,
             cancelled_notice: None,
+            all_failed: (
+                NoticeLevel::Error,
+                "discovery all agents failed".to_string(),
+            ),
             failure_level: NoticeLevel::Warning,
             failure_prefix: "discovery agent ".to_string(),
             failure_suffix: "; skipping".to_string(),
@@ -191,9 +196,45 @@ impl ProposalConfig {
             word: "research",
             capture: true,
             cancelled_notice: None,
+            all_failed: (
+                NoticeLevel::Warning,
+                "research all agents failed".to_string(),
+            ),
             failure_level: NoticeLevel::Warning,
             failure_prefix: "research agent ".to_string(),
             failure_suffix: "; skipping".to_string(),
+        }
+    }
+
+    /// Configuration for per-task research fanout.
+    pub(crate) fn task_research(task_id: &str) -> Self {
+        Self {
+            word: "research",
+            capture: true,
+            cancelled_notice: Some("Research cancelled; nothing committed.".to_string()),
+            all_failed: (
+                NoticeLevel::Warning,
+                format!("research for {task_id}: all agents failed; continuing without a report"),
+            ),
+            failure_level: NoticeLevel::Warning,
+            failure_prefix: format!("research for {task_id}: agent"),
+            failure_suffix: "; skipping".to_string(),
+        }
+    }
+
+    /// Configuration for plan fanout.
+    pub(crate) fn plan(task_id: &str) -> Self {
+        Self {
+            word: "plan",
+            capture: true,
+            cancelled_notice: Some("Plan cancelled; nothing committed.".to_string()),
+            all_failed: (
+                NoticeLevel::Error,
+                format!("plan for {task_id}: all agents failed"),
+            ),
+            failure_level: NoticeLevel::Error,
+            failure_prefix: format!("plan for {task_id}: agent"),
+            failure_suffix: String::new(),
         }
     }
 
@@ -349,24 +390,74 @@ pub(crate) async fn run_proposals(
 
     // Step 2: Check if any member was cancelled or context was cancelled
     if any_cancelled || ctx.cancel_token().is_cancelled() {
-        let capitalized = format!(
-            "{}{}",
-            config.word().chars().next().unwrap().to_uppercase(),
-            &config.word()[1..]
-        );
-        ctx.notice(NoticeLevel::Warning, format!("{} cancelled.", capitalized));
+        if let Some(notice) = &config.cancelled_notice {
+            ctx.notice(NoticeLevel::Warning, notice.clone());
+        } else {
+            let capitalized = format!(
+                "{}{}",
+                config.word().chars().next().unwrap().to_uppercase(),
+                &config.word()[1..]
+            );
+            ctx.notice(NoticeLevel::Warning, format!("{} cancelled.", capitalized));
+        }
         return Proposals::Cancelled;
     }
 
     // Step 3: Check if all members failed
     if all_failed || proposals.is_empty() {
-        ctx.notice(
-            NoticeLevel::Error,
-            format!("{} all agents failed", config.word),
-        );
+        let (level, message) = &config.all_failed;
+        ctx.notice(*level, message.clone());
         return Proposals::AllFailed;
     }
 
     // Step 4: Return Ready with proposals
     Proposals::Ready(proposals)
+}
+
+/// Helper function to run proposals for research and plan steps.
+/// Announces members, reads the task file, and runs proposals.
+pub(crate) async fn propose(
+    ctx: &SessionContext,
+    role: AgentRole,
+    members: &[Member],
+    agent: impl crate::agents::Agent,
+    config: ProposalConfig,
+) -> Proposals {
+    // Announce all members
+    let starts = announce_members(ctx, role, members).await;
+
+    // Read the task file content after the announce pause
+    // This narrows the window in which an outside edit could be reverted
+    let before = match ctx.read_before().await {
+        Some(content) => content,
+        None => {
+            ctx.notice(
+                NoticeLevel::Error,
+                format!("could not read task file for {} fanout", config.word),
+            );
+            return Proposals::AllFailed;
+        }
+    };
+
+    run_proposals(ctx, role, members, &starts, &before, &agent, config).await
+}
+
+/// Helper function to save member reports with suffixes.
+pub(crate) fn save_member_reports(ctx: &SessionContext, prefix: &str, proposals: &[(u32, String)]) {
+    for (index, text) in proposals {
+        if let Err(e) = crate::artifact::write_artifact_with_suffix(
+            &ctx.current_task_dir(),
+            prefix,
+            text,
+            Some(*index),
+        ) {
+            ctx.notice(
+                NoticeLevel::Warning,
+                format!(
+                    "cannot write {prefix} member report for agent {index}: {}",
+                    e.error
+                ),
+            );
+        }
+    }
 }

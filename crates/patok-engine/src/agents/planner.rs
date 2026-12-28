@@ -7,7 +7,10 @@ use patok_core::event::{AgentEvent, AgentRole};
 use patok_core::task::{CHECKED, Task, UNCHECKED};
 use patok_providers::{PLAN_TOOLS, PLANNER_TOOLS, Tool};
 
-use super::{Agent, SPEC_FILE, append_guidelines_with, captured_text, research_block};
+use super::{
+    Agent, FanoutMode, SPEC_FILE, append_guidelines_with, captured_text, proposals_block,
+    research_block,
+};
 use crate::TASK_FILE;
 use crate::task_list::file::LastGroup;
 
@@ -237,6 +240,7 @@ fn planner_guidelines() -> String {
 
 /// The per-task plan agent: its captured plan must pass the plan gate, with one
 /// retry that carries the rejected plan and the rejection reason.
+#[derive(Clone)]
 pub(crate) struct PlanAgent {
     task: Task,
     research: Option<String>,
@@ -245,6 +249,8 @@ pub(crate) struct PlanAgent {
     /// The rejected plan and the rejection reason of the first attempt, when
     /// this is the retry.
     rejected: Option<(String, String)>,
+    /// The fanout mode for multi-agent planning.
+    mode: FanoutMode,
 }
 
 impl PlanAgent {
@@ -256,6 +262,7 @@ impl PlanAgent {
             research: research.map(String::from),
             group: Vec::new(),
             rejected: None,
+            mode: FanoutMode::Solo,
         }
     }
 
@@ -266,17 +273,47 @@ impl PlanAgent {
             research: research.map(String::from),
             group: tasks,
             rejected: None,
+            mode: FanoutMode::Solo,
         }
     }
 
+    /// Creates a plan agent in proposer mode.
+    pub(crate) fn proposing(self) -> Self {
+        Self {
+            task: self.task,
+            research: self.research,
+            group: self.group,
+            rejected: self.rejected,
+            mode: FanoutMode::Proposer,
+        }
+    }
+
+    /// Creates a plan agent in orchestrator mode with the given proposals.
+    pub(crate) fn orchestrating(mut self, proposals: &[(u32, String)]) -> Self {
+        self.mode = FanoutMode::Orchestrator(proposals_block(proposals));
+        self
+    }
+
     /// The retry's agent: the events of the rejected attempt become the
-    /// rejected plan its prompt carries.
+    /// rejected plan its prompt carries. Preserves the mode.
     pub(crate) fn retry(&self, events: &[AgentEvent], reason: &str) -> Self {
         Self {
             task: self.task.clone(),
             research: self.research.clone(),
             group: self.group.clone(),
             rejected: Some((captured_text(events), reason.to_string())),
+            mode: self.mode.clone(),
+        }
+    }
+
+    /// Returns a clone of this agent with Solo mode and no rejected (for proposer/initial setup).
+    pub(crate) fn clone_or_rebuild(&self) -> Self {
+        Self {
+            task: self.task.clone(),
+            research: self.research.clone(),
+            group: self.group.clone(),
+            rejected: None,
+            mode: FanoutMode::Solo,
         }
     }
 }
@@ -294,7 +331,7 @@ impl Agent for PlanAgent {
 
     fn user_prompt(&self) -> String {
         let is_group = !self.group.is_empty();
-        match &self.rejected {
+        let base = match &self.rejected {
             Some((rejected, reason)) => {
                 if is_group {
                     group_plan_retry(
@@ -315,6 +352,19 @@ impl Agent for PlanAgent {
                     plan(&self.task, self.research.as_deref())
                 }
             }
+        };
+        match &self.mode {
+            FanoutMode::Solo => base,
+            FanoutMode::Proposer => {
+                // Proposer mode: already read-only by tools, just return base
+                base
+            }
+            FanoutMode::Orchestrator(proposals) => {
+                format!(
+                    "{}\n\n{}\n\nMultiple agents have worked independently on this assignment. You are the orchestrator. Your final answer alone will take effect.",
+                    base, proposals
+                )
+            }
         }
     }
 
@@ -324,6 +374,10 @@ impl Agent for PlanAgent {
 
     fn tools(&self) -> &'static [Tool] {
         PLAN_TOOLS
+    }
+
+    fn read_only(&self) -> bool {
+        matches!(self.mode, FanoutMode::Proposer)
     }
 
     fn validate(&self, events: &[AgentEvent]) -> Result<Self::Session, String> {
@@ -624,5 +678,44 @@ Update src/lib.rs to declare the module.";
         assert!(p.contains("1. What does the engine do today?"));
         assert!(p.contains("## File Operations"));
         assert!(p.contains("## Verification"));
+    }
+
+    #[test]
+    fn plan_agent_proposing_mode_is_read_only() {
+        let agent = PlanAgent::new(&test_task(), None).proposing();
+        assert!(agent.read_only());
+    }
+
+    #[test]
+    fn plan_agent_orchestrating_mode_carries_proposals() {
+        let proposals = vec![
+            (1, "## File Operations\nEdit file1.rs".to_string()),
+            (2, "## File Operations\nEdit file2.rs".to_string()),
+        ];
+        let agent = PlanAgent::new(&test_task(), None).orchestrating(&proposals);
+        let prompt = agent.user_prompt();
+        assert!(prompt.contains("--- Agent 1 ---"));
+        assert!(prompt.contains("Edit file1.rs"));
+        assert!(prompt.contains("--- Agent 2 ---"));
+        assert!(prompt.contains("Edit file2.rs"));
+        assert!(prompt.contains("Multiple agents have worked independently"));
+        assert!(prompt.contains("Your final answer alone will take effect"));
+    }
+
+    #[test]
+    fn plan_agent_solo_mode_is_not_read_only() {
+        let agent = PlanAgent::new(&test_task(), None);
+        assert!(!agent.read_only());
+    }
+
+    #[test]
+    fn plan_agent_retry_preserves_orchestrator_mode() {
+        let proposals = vec![(1, "First plan".to_string())];
+        let agent = PlanAgent::new(&test_task(), None).orchestrating(&proposals);
+        assert!(matches!(agent.mode, FanoutMode::Orchestrator(_)));
+
+        let events: Vec<AgentEvent> = vec![];
+        let retry_agent = agent.retry(&events, "test reason");
+        assert!(matches!(retry_agent.mode, FanoutMode::Orchestrator(_)));
     }
 }

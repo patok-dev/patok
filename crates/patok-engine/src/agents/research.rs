@@ -7,7 +7,7 @@ use patok_core::event::{AgentEvent, AgentRole};
 use patok_core::task::Task;
 use patok_providers::{RESEARCH_TOOLS, Tool};
 
-use super::{Agent, SPEC_FILE, append_guidelines, captured_text, proposals_block};
+use super::{Agent, FanoutMode, SPEC_FILE, append_guidelines, captured_text, proposals_block};
 use crate::TASK_FILE;
 
 /// Appended to the CLI's own system prompt for per-task research sessions (T68.1).
@@ -26,6 +26,22 @@ An orchestrator will review all proposals and decide what gets appended.";
 
 /// Tools available to research queue proposers (no Write or Bash).
 const RESEARCH_QUEUE_PROPOSER_TOOLS: &[Tool] = &[
+    Tool::Read,
+    Tool::Glob,
+    Tool::Grep,
+    Tool::WebFetch,
+    Tool::WebSearch,
+];
+
+/// Appended to the CLI's own system prompt for per-task research proposer sessions.
+const RESEARCH_PROPOSER_SYSTEM: &str = "You are one of several Research proposing agents in an autonomous build loop. \
+You investigate a task before it is planned and return your research report as a proposal. \
+You may read files, search the project and use web tools, but you must not edit or write any file. \
+Do not edit or write any file, including TASKS.md. Return your research report as your final message, opening with the investigation questions you pursued and then the answers to them. \
+An orchestrator will review all proposals and decide on the final report.";
+
+/// Tools available to per-task research proposers (no Write, Bash, or Shell).
+const RESEARCH_PROPOSER_TOOLS: &[Tool] = &[
     Tool::Read,
     Tool::Glob,
     Tool::Grep,
@@ -133,21 +149,49 @@ fn research_queue_scan() -> String {
 /// report the planner receives as prior art (T68.1). The empty-report
 /// warning stays in the stage, so this agent's own gate is trivial
 /// acceptance.
+#[derive(Clone)]
 pub(crate) struct ResearchAgent {
     tasks: Vec<Task>,
+    mode: FanoutMode,
 }
 
 impl ResearchAgent {
     pub(crate) fn new(task: &Task) -> Self {
         Self {
             tasks: vec![task.clone()],
+            mode: FanoutMode::Solo,
         }
     }
 
     /// Creates a research agent for a group of tasks. The agent investigates
     /// all tasks together and produces one report covering all of them.
     pub(crate) fn group(tasks: Vec<Task>) -> Self {
-        Self { tasks }
+        Self {
+            tasks,
+            mode: FanoutMode::Solo,
+        }
+    }
+
+    /// Creates a research agent in proposer mode.
+    pub(crate) fn proposing(self) -> Self {
+        Self {
+            tasks: self.tasks,
+            mode: FanoutMode::Proposer,
+        }
+    }
+
+    /// Creates a research agent in orchestrator mode with the given proposals.
+    pub(crate) fn orchestrating(mut self, proposals: &[(u32, String)]) -> Self {
+        self.mode = FanoutMode::Orchestrator(proposals_block(proposals));
+        self
+    }
+
+    /// Returns a clone of this agent with Solo mode (for reuse in retry).
+    pub(crate) fn clone_or_rebuild(&self) -> Self {
+        Self {
+            tasks: self.tasks.clone(),
+            mode: FanoutMode::Solo,
+        }
     }
 }
 
@@ -159,14 +203,34 @@ impl Agent for ResearchAgent {
     }
 
     fn system_prompt(&self) -> &'static str {
-        RESEARCH_SYSTEM
+        match &self.mode {
+            FanoutMode::Solo => RESEARCH_SYSTEM,
+            FanoutMode::Proposer => RESEARCH_PROPOSER_SYSTEM,
+            FanoutMode::Orchestrator(_) => RESEARCH_SYSTEM,
+        }
     }
 
     fn user_prompt(&self) -> String {
-        if self.tasks.len() == 1 {
+        let base = if self.tasks.len() == 1 {
             research(&self.tasks[0])
         } else {
             group_research(&self.tasks)
+        };
+        match &self.mode {
+            FanoutMode::Solo => base,
+            FanoutMode::Proposer => {
+                // Proposer mode: modify prompt to say not to edit files
+                format!(
+                    "{}\n\nDo not edit or write any file. Return your research report as your final message.",
+                    base
+                )
+            }
+            FanoutMode::Orchestrator(proposals) => {
+                format!(
+                    "{}\n\n{}\n\nMultiple agents have worked independently on this assignment. You are the orchestrator. Your final answer alone will take effect.",
+                    base, proposals
+                )
+            }
         }
     }
 
@@ -175,47 +239,18 @@ impl Agent for ResearchAgent {
     }
 
     fn tools(&self) -> &'static [Tool] {
-        RESEARCH_TOOLS
+        match &self.mode {
+            FanoutMode::Proposer => RESEARCH_PROPOSER_TOOLS,
+            _ => RESEARCH_TOOLS,
+        }
+    }
+
+    fn read_only(&self) -> bool {
+        matches!(self.mode, FanoutMode::Proposer)
     }
 
     fn validate(&self, events: &[AgentEvent]) -> Result<Self::Session, String> {
         Ok(captured_text(events))
-    }
-}
-
-/// Orchestrator research agent that includes proposals from multiple agents.
-/// Research fan-out isn't wired yet.
-#[allow(dead_code)]
-pub(crate) struct OrchestratorResearchAgent {
-    pub(crate) base_agent: ResearchAgent,
-    pub(crate) user_prompt: String,
-}
-
-impl Agent for OrchestratorResearchAgent {
-    type Session = String;
-
-    fn role(&self) -> AgentRole {
-        self.base_agent.role()
-    }
-
-    fn system_prompt(&self) -> &'static str {
-        self.base_agent.system_prompt()
-    }
-
-    fn user_prompt(&self) -> String {
-        self.user_prompt.clone()
-    }
-
-    fn label(&self) -> String {
-        self.base_agent.label()
-    }
-
-    fn tools(&self) -> &'static [Tool] {
-        self.base_agent.tools()
-    }
-
-    fn validate(&self, events: &[AgentEvent]) -> Result<Self::Session, String> {
-        self.base_agent.validate(events)
     }
 }
 
@@ -454,5 +489,62 @@ Finish with your research report as your final message, opening with the investi
         assert!(REPORT_RULES.contains("3 to 5 investigation questions"));
         assert!(REPORT_RULES.contains("citing the file paths and lines"));
         assert!(REPORT_RULES.contains("additional-findings section"));
+    }
+
+    #[test]
+    fn the_research_proposer_system_prompt_states_read_only() {
+        // Proposer must not promise shell commands and must say to edit or write no files
+        assert!(RESEARCH_PROPOSER_SYSTEM.contains("must not edit or write any file"));
+        assert!(RESEARCH_PROPOSER_SYSTEM.contains("including TASKS.md"));
+        assert!(
+            RESEARCH_PROPOSER_SYSTEM.contains("Return your research report as your final message")
+        );
+        assert!(RESEARCH_PROPOSER_SYSTEM.contains("An orchestrator will review all proposals"));
+    }
+
+    #[test]
+    fn the_research_proposer_tools_exclude_write_and_bash() {
+        use patok_providers::Tool;
+        // RESEARCH_PROPOSER_TOOLS should not include Write or Bash
+        assert!(!RESEARCH_PROPOSER_TOOLS.contains(&Tool::Write));
+        assert!(!RESEARCH_PROPOSER_TOOLS.contains(&Tool::Bash));
+        // But should include read-only tools
+        assert!(RESEARCH_PROPOSER_TOOLS.contains(&Tool::Read));
+        assert!(RESEARCH_PROPOSER_TOOLS.contains(&Tool::Glob));
+        assert!(RESEARCH_PROPOSER_TOOLS.contains(&Tool::Grep));
+        assert!(RESEARCH_PROPOSER_TOOLS.contains(&Tool::WebFetch));
+        assert!(RESEARCH_PROPOSER_TOOLS.contains(&Tool::WebSearch));
+    }
+
+    #[test]
+    fn research_agent_proposing_mode_is_read_only() {
+        let task = test_task();
+        let agent = ResearchAgent::new(&task).proposing();
+        assert!(agent.read_only());
+        assert_eq!(agent.tools(), RESEARCH_PROPOSER_TOOLS);
+    }
+
+    #[test]
+    fn research_agent_orchestrating_mode_carries_proposals() {
+        let task = test_task();
+        let proposals = vec![
+            (1, "First proposal".to_string()),
+            (2, "Second proposal".to_string()),
+        ];
+        let agent = ResearchAgent::new(&task).orchestrating(&proposals);
+        let prompt = agent.user_prompt();
+        assert!(prompt.contains("--- Agent 1 ---"));
+        assert!(prompt.contains("First proposal"));
+        assert!(prompt.contains("--- Agent 2 ---"));
+        assert!(prompt.contains("Second proposal"));
+        assert!(prompt.contains("Multiple agents have worked independently"));
+        assert!(prompt.contains("Your final answer alone will take effect"));
+    }
+
+    #[test]
+    fn research_agent_solo_mode_is_not_read_only() {
+        let task = test_task();
+        let agent = ResearchAgent::new(&task);
+        assert!(!agent.read_only());
     }
 }

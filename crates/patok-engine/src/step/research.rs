@@ -3,7 +3,7 @@
 //! group of tasks with the same leading number) is implemented here.
 
 use patok_core::complexity::{self, Complexity};
-use patok_core::event::NoticeLevel;
+use patok_core::event::{AgentRole, AgentSlot, NoticeLevel};
 use patok_core::task::Task;
 
 use crate::agents::{Agent, ResearchAgent};
@@ -11,6 +11,7 @@ use crate::artifact;
 use crate::context::SessionContext;
 use crate::pipeline::group::{SavedGroupRecord, group_tasks};
 use crate::step::agent_run::{AgentPrompt, StageExit, StageStart, StageWords, run_stage};
+use crate::step::fanout::{ProposalConfig, Proposals, propose, save_member_reports};
 use serde::Serialize;
 
 /// How long a research report on disk stays reusable across restarts.
@@ -139,21 +140,69 @@ impl<'a> ResearchStep<'a> {
         } else {
             ResearchAgent::new(task)
         };
+
+        // Check if we have multiple research agents configured
+        let members = self.ctx.members(AgentRole::Research);
+
+        let mut prompt_slot = None;
+        let agent = if let Some(ref members) = members
+            && members.len() >= 2
+        {
+            // Multi-agent research with proposers and orchestrator
+            // Use the cloned agent in proposer mode
+            let base_agent = agent.clone_or_rebuild().proposing();
+            let prefix = if is_group_mode {
+                format!("group-{}", group_number.as_ref().unwrap())
+            } else {
+                task.id.clone()
+            };
+
+            match propose(
+                self.ctx,
+                AgentRole::Research,
+                members,
+                base_agent,
+                ProposalConfig::task_research(&task.id),
+            )
+            .await
+            {
+                Proposals::Cancelled => return ResearchOutcome::Cancelled,
+                Proposals::AllFailed => return ResearchOutcome::Failed,
+                Proposals::Ready(list) => {
+                    // Save member reports with suffixes
+                    save_member_reports(self.ctx, &format!("{}-research", prefix), &list);
+                    prompt_slot = Some(AgentSlot::Orchestrator);
+                    agent.orchestrating(&list)
+                }
+            }
+        } else {
+            agent
+        };
+
         let (provider, model) = self.ctx.for_role(agent.role());
+        let mut prompt = AgentPrompt::of(&agent);
+        prompt.slot = prompt_slot;
+
+        let failure_prefix = if is_group_mode {
+            format!("research for group {}: ", group_number.as_ref().unwrap())
+        } else {
+            format!("research for {}: ", task.id)
+        };
+
         let (exit, record) = run_stage(
             self.ctx,
             &provider,
             model.as_deref(),
             StageStart::Announce,
             agent.role(),
-            AgentPrompt::of(&agent),
+            prompt,
             StageWords {
                 capture: true,
                 could_not_start: format!("research agent could not start for {}", task.id),
                 default_failure: "research failed".into(),
                 cancelled_notice: Some("Research cancelled; nothing committed.".into()),
                 failure_level: NoticeLevel::Warning,
-                failure_prefix: format!("research for {}: ", task.id),
+                failure_prefix,
                 failure_suffix: "; continuing without a report".into(),
             },
         )

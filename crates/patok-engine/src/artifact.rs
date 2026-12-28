@@ -167,4 +167,53 @@ mod tests {
         assert_eq!(newest_artifact(&missing, "T1.1", None), None);
         assert_eq!(newest_artifact(&missing, "T1.1", Some(600)), None);
     }
+
+    /// T6.1: with a max age, suffixed member reports are never picked for reuse.
+    /// Both alone and next to an older unsuffixed report, only the unsuffixed
+    /// report is considered.
+    #[test]
+    fn newest_artifact_with_max_age_excludes_suffixed_reports() {
+        let now = unix_now().as_secs();
+        let dir = tempfile::tempdir().unwrap();
+
+        // Create a fresh suffixed report (would be picked without suffix filtering)
+        std::fs::write(
+            dir.path().join(format!("T1.1-research-{}-2.md", now)),
+            "suffixed report",
+        )
+        .unwrap();
+
+        // With max age, the suffixed report should be rejected because it has a suffix
+        // The middle would be "research-{now}-2" which doesn't parse as just seconds
+        assert_eq!(
+            newest_artifact(dir.path(), "T1.1-research", Some(600)),
+            None
+        );
+
+        // Add an older unsuffixed report
+        std::fs::write(
+            dir.path().join(format!("T1.1-research-{}.md", now - 300)),
+            "older unsuffixed report",
+        )
+        .unwrap();
+
+        // The older unsuffixed report should be picked
+        let newest = newest_artifact(dir.path(), "T1.1-research", Some(600)).unwrap();
+        assert_eq!(
+            newest,
+            dir.path().join(format!("T1.1-research-{}.md", now - 300))
+        );
+
+        // The suffixed report alone in a dir should never be picked
+        let dir2 = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir2.path().join(format!("T1.1-research-{}-2.md", now)),
+            "suffixed only",
+        )
+        .unwrap();
+        assert_eq!(
+            newest_artifact(dir2.path(), "T1.1-research", Some(600)),
+            None
+        );
+    }
 }

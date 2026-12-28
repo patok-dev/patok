@@ -15,6 +15,17 @@ mod reviewer;
 use patok_core::event::{AgentEvent, AgentRole};
 use patok_providers::Tool;
 
+/// The fanout mode for agents that can run as proposers or orchestrator.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum FanoutMode {
+    /// Single agent mode - byte-identical to today's behavior.
+    Solo,
+    /// Proposer mode - read-only, returns proposals as final message.
+    Proposer,
+    /// Orchestrator mode - receives proposals from multiple agents and makes final decision.
+    Orchestrator(String), // proposals block
+}
+
 pub(crate) use self::builder::{BuilderAgent, claims_section, trim_claims};
 pub(crate) use self::discovery::DiscoveryAgent;
 pub(crate) use self::planner::{AppendPlannerAgent, PlanAgent};
