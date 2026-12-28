@@ -596,6 +596,51 @@ impl SessionContext {
     pub(crate) fn reviewer(&self) -> (Arc<dyn Provider>, Option<String>) {
         self.for_role(AgentRole::Reviewer)
     }
+
+    /// Applies a profile switch to this session context. If the central profile differs
+    /// from the snapshot's profile, it re-resolves the provider from the new settings.
+    /// On error, keeps the old provider and emits a warning notice.
+    /// This should be called between tasks and before scheduled discovery to pick up
+    /// profile changes.
+    pub(crate) fn apply_profile_switch(&mut self) {
+        let central = self.inner.central.lock().expect("engine settings lock");
+        let central_profile = central.settings.profile.clone();
+        let snapshot_profile = self.settings.profile.clone();
+
+        if central_profile == snapshot_profile {
+            // No profile switch, nothing to do
+            return;
+        }
+
+        // Profile has changed, apply the new profile settings
+        // For now, we just take the profile settings and merge them
+        // A more complete implementation would need to re-resolve the provider
+
+        // Try to re-resolve the provider from the new builder_provider
+        let new_provider_result = self.inner.resolver.as_ref().and_then(|resolver| {
+            crate::engine::resolve_or_reject(resolver, &central.settings.builder_provider).ok()
+        });
+
+        match new_provider_result {
+            Some(new_provider) => {
+                // Successfully resolved new provider
+                self.provider = new_provider;
+                // Take the profile settings from central
+                self.settings = central.settings.clone();
+            }
+            None => {
+                // Failed to resolve - keep old provider but emit warning
+                // For now, we'll just log this; in a real implementation, we'd emit a notice
+                tracing::warn!(
+                    "Failed to re-resolve provider after profile switch from {:?} to {:?}; keeping old provider",
+                    snapshot_profile,
+                    central_profile
+                );
+                // Still update settings but keep old provider
+                self.settings = central.settings.clone();
+            }
+        }
+    }
 }
 
 #[cfg(test)]

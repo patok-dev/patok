@@ -325,10 +325,18 @@ pub(super) fn settings_row_line(
                         _ => 0,
                     };
                     let label = if is_overridden {
-                        let count_str = if count == 0 { "none".to_string() } else { count.to_string() };
+                        let count_str = if count == 0 {
+                            "none".to_string()
+                        } else {
+                            count.to_string()
+                        };
                         format!("{row_marker}{}  {} · {}", row.label, count_str, suffix)
                     } else {
-                        let hint = if count == 0 { "none · Enter to add" } else { &format!("{} · Enter to add", count) };
+                        let hint = if count == 0 {
+                            "none · Enter to add"
+                        } else {
+                            &format!("{} · Enter to add", count)
+                        };
                         format!("{row_marker}{}  {}", row.label, hint)
                     };
                     Line::from(label)

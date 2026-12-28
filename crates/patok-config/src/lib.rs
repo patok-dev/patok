@@ -24,12 +24,13 @@ mod tui;
 
 pub use daemon::{
     AcceptPolicy, DAEMON_FIELDS, DaemonConfig, DaemonEnv, DaemonSettings, ExtraAgent, FieldKind,
-    RunMode, StageConfig, daemon_field, daemon_field_value, daemon_help, daemon_label, load_daemon,
+    PROFILE_KEYS, RunMode, StageConfig, daemon_field, daemon_field_value, daemon_help,
+    daemon_label, is_profile_key, load_daemon,
 };
 use patok_providers::ProviderName;
 pub use persist::{
     PersistError, daemon_apply_timing, daemon_changed_fields, daemon_readout, set_daemon_field,
-    set_tui_field,
+    set_daemon_profile_field, set_tui_field,
 };
 pub use review::Severity;
 pub use schema::{daemon_json_schema, tui_json_schema};

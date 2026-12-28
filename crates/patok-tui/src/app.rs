@@ -1013,12 +1013,7 @@ impl App {
     /// state untouched. Returns `DiscoverModels` when the provider's catalog is
     /// absent, not discovered or failed (T8.1), so the open picker fills in from
     /// the catalog events; a `Ready` or `Pending` catalog needs no request.
-    pub(crate) fn open_model_picker(
-        &mut self,
-        row: Row,
-        provider: &str,
-        current: &str,
-    ) -> Action {
+    pub(crate) fn open_model_picker(&mut self, row: Row, provider: &str, current: &str) -> Action {
         if !self.modals.push(Modal::ModelPicker) {
             return Action::None;
         }
@@ -1078,7 +1073,7 @@ impl App {
         let Entry::Row(row) = entry else {
             return None;
         };
-        
+
         // For agent sub-rows, return the specific agent's field
         if let Some(agent) = row.agent {
             let agents = if let Some(draft) = self.overlay.drafts.get(row.key) {
@@ -1091,7 +1086,7 @@ impl App {
             } else {
                 return None;
             };
-            
+
             let agent_entry = agents.get(agent.index)?;
             return match agent.part {
                 crate::overlay::AgentPart::Provider => {
@@ -1103,7 +1098,7 @@ impl App {
                 crate::overlay::AgentPart::Remove => None,
             };
         }
-        
+
         if let Some(draft) = self.overlay.drafts.get(row.key) {
             return Some(draft_display(row.key, draft));
         }

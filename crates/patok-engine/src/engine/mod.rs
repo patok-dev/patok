@@ -24,7 +24,7 @@ mod tiles;
 mod watch;
 
 pub use self::config::EngineConfig;
-pub(crate) use self::state::{Inner, RunState, Tiles, resolve_provider};
+pub(crate) use self::state::{Inner, RunState, Tiles, resolve_or_reject, resolve_provider};
 
 use std::sync::Arc;
 

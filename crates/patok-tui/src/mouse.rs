@@ -11,7 +11,6 @@ use patok_core::event::Phase;
 use crate::app::{Action, App};
 use crate::hit::{chip_clicked, frame_at};
 use crate::modal::ModalLayer;
-use crate::overlay::scroll_offset;
 use crate::view::FrameFocus;
 
 impl App {
@@ -140,6 +139,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::overlay::scroll_offset;
     use std::collections::BTreeMap;
 
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -384,7 +384,10 @@ mod tests {
             list.y + provider as u16 + 1,
         ));
         // Hovering at provider + 1 lands on builder_extra_agents
-        assert_eq!(app.overlay.focused_row().unwrap().key, "builder_extra_agents");
+        assert_eq!(
+            app.overlay.focused_row().unwrap().key,
+            "builder_extra_agents"
+        );
         // Hovering at provider + 2 lands on reviewer_provider
         app.on_mouse(mouse(
             MouseEventKind::Moved,
@@ -543,7 +546,11 @@ mod tests {
         // exactly where `bottom_row` Down presses land. With the scroll margin,
         // the offset moves to keep the row away from the edge.
         assert_eq!(
-            app.on_mouse(mouse(MouseEventKind::Moved, list.x + 2, list.y + bottom_row as u16)),
+            app.on_mouse(mouse(
+                MouseEventKind::Moved,
+                list.x + 2,
+                list.y + bottom_row as u16
+            )),
             Action::None
         );
         assert_eq!(app.overlay.focus, bottom_row);
@@ -561,7 +568,11 @@ mod tests {
             assert!(app.overlay.drafts.is_empty());
             let hovered = app.overlay.scroll.get() + bottom_row;
             assert_eq!(
-                app.on_mouse(mouse(MouseEventKind::Moved, list.x + 2, list.y + bottom_row as u16)),
+                app.on_mouse(mouse(
+                    MouseEventKind::Moved,
+                    list.x + 2,
+                    list.y + bottom_row as u16
+                )),
                 Action::None
             );
             assert_eq!(app.overlay.focus, hovered);

@@ -87,7 +87,7 @@ impl Session {
         };
 
         match kind {
-            SessionKind::Build { first } => Self::run_build(&ctx, first).await,
+            SessionKind::Build { first } => Self::run_build(ctx, first).await,
             SessionKind::AddTasks {
                 request,
                 before,
@@ -127,8 +127,8 @@ impl Session {
     /// Pauses: the inter-task pause runs before every task after the first, the inter-cycle
     /// pause before each scheduled discovery round, and the agent pause before every agent
     /// after the first of a task (in `run_stage`).
-    async fn run_build(ctx: &SessionContext, first: Task) {
-        if Self::run_task(ctx, first).await != TaskOutcome::Done {
+    async fn run_build(mut ctx: SessionContext, first: Task) {
+        if Self::run_task(&ctx, first).await != TaskOutcome::Done {
             ctx.build_ended();
             return;
         }
@@ -142,10 +142,14 @@ impl Session {
                 if ctx.stop_pending() {
                     break;
                 }
-                let Some(task) = Self::begin_next_task(ctx) else {
+
+                // Apply profile switch before starting the next task
+                ctx.apply_profile_switch();
+
+                let Some(task) = Self::begin_next_task(&ctx) else {
                     break;
                 };
-                if Self::run_task(ctx, task).await != TaskOutcome::Done {
+                if Self::run_task(&ctx, task).await != TaskOutcome::Done {
                     ctx.build_ended();
                     return;
                 }
@@ -163,7 +167,11 @@ impl Session {
             if ctx.stop_pending() {
                 break;
             }
-            match Self::run_scheduled_discovery(ctx).await {
+
+            // Apply profile switch before the scheduled discovery round
+            ctx.apply_profile_switch();
+
+            match Self::run_scheduled_discovery(&ctx).await {
                 Some(added) if added > 0 => {} // the round filled the queue: keep going
                 _ => break,
             }

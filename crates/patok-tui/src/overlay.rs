@@ -151,7 +151,9 @@ pub(crate) fn overlay_kind(kind: &CoreFieldKind) -> FieldKind {
         CoreFieldKind::Str | CoreFieldKind::OptStr | CoreFieldKind::FreeStr => FieldKind::Text,
         CoreFieldKind::Enum(accepted) => FieldKind::Enum(accepted),
         CoreFieldKind::Provider => FieldKind::Enum(ProviderName::SPELLINGS),
-        CoreFieldKind::Composite => unreachable!("composite keys are not registry fields"),
+        CoreFieldKind::Composite | CoreFieldKind::Selector => {
+            unreachable!("composite keys are not registry fields")
+        }
         CoreFieldKind::Agents => FieldKind::Agents,
     }
 }
@@ -659,23 +661,22 @@ impl SettingsOverlay {
             entries.push(Entry::Row(provider_row));
 
             // Model row (if provider supports model selection)
-            if let Some(provider_name) = ProviderName::parse(&agent.provider) {
-                if let Some(provider_kind) = provider_name.kind() {
-                    if provider_kind.info().supports_model_selection {
-                        let model_row = Row {
-                            key: parent_row.key,
-                            label: parent_row.label,
-                            schema: parent_row.schema,
-                            kind: FieldKind::Text,
-                            hide: None,
-                            agent: Some(AgentSlot {
-                                index,
-                                part: AgentPart::Model,
-                            }),
-                        };
-                        entries.push(Entry::Row(model_row));
-                    }
-                }
+            if let Some(provider_name) = ProviderName::parse(&agent.provider)
+                && let Some(provider_kind) = provider_name.kind()
+                && provider_kind.info().supports_model_selection
+            {
+                let model_row = Row {
+                    key: parent_row.key,
+                    label: parent_row.label,
+                    schema: parent_row.schema,
+                    kind: FieldKind::Text,
+                    hide: None,
+                    agent: Some(AgentSlot {
+                        index,
+                        part: AgentPart::Model,
+                    }),
+                };
+                entries.push(Entry::Row(model_row));
             }
 
             // Remove row
@@ -1079,12 +1080,7 @@ impl SettingsOverlay {
         }
     }
 
-    fn on_field_key(
-        &mut self,
-        row: &Row,
-        code: KeyCode,
-        current: Option<SettingValue>,
-    ) -> Action {
+    fn on_field_key(&mut self, row: &Row, code: KeyCode, current: Option<SettingValue>) -> Action {
         match row.kind {
             FieldKind::ReadOnly => Action::None,
             FieldKind::Bool => {

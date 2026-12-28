@@ -1,16 +1,89 @@
 {
+  "$defs": {
+    "ExtraAgent": {
+      "description": "One extra agent for a role: a provider and an optional model.\nThe model is `None` for the provider's default; empty string is stored\nas `None` (both mean the same).",
+      "properties": {
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider": {
+          "$ref": "#/$defs/ProviderName"
+        }
+      },
+      "required": [
+        "provider"
+      ],
+      "type": "object"
+    },
+    "ProviderName": {
+      "description": "A provider name as written in config files:\ntrimmed, case-insensitive, aliases accepted.",
+      "enum": [
+        "claude",
+        "codex",
+        "vibe",
+        "mistral"
+      ],
+      "type": "string"
+    },
+    "RunMode": {
+      "description": "The run mode.",
+      "enum": [
+        "sprint",
+        "continuous"
+      ],
+      "type": "string"
+    },
+    "Stage": {
+      "description": "One pipeline stage: id, label, enabled flag and an optional\nprompt override. A stage absent from the list is treated as disabled by the consumer;\norder is display-only.",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "id": {
+          "$ref": "#/$defs/StageId"
+        },
+        "label": {
+          "type": "string"
+        },
+        "prompt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "enabled"
+      ],
+      "type": "object"
+    },
+    "StageId": {
+      "description": "A stage id as written in a `[[daemon.stages]]` entry: the four pipeline\nstage spellings plus `implement`, the build stage's pre-enum spelling.",
+      "enum": [
+        "research",
+        "plan",
+        "build",
+        "implement",
+        "review"
+      ],
+      "type": "string"
+    }
+  },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "DaemonSettings",
   "description": "The merged, normalized daemon settings. Every field here is read by the engine\nor shell; add a field only together with its consumer.",
-  "type": "object",
   "properties": {
     "adaptive_pauses": {
       "type": "boolean"
     },
     "agent_timeout_secs": {
-      "type": "integer",
       "format": "uint64",
-      "minimum": 0
+      "minimum": 0,
+      "type": "integer"
     },
     "auto_push_enabled": {
       "type": "boolean"
@@ -22,10 +95,10 @@
       "type": "boolean"
     },
     "builder_extra_agents": {
-      "type": "array",
       "items": {
         "$ref": "#/$defs/ExtraAgent"
-      }
+      },
+      "type": "array"
     },
     "builder_model": {
       "type": [
@@ -37,24 +110,24 @@
       "$ref": "#/$defs/ProviderName"
     },
     "confidence_threshold": {
-      "type": "number",
-      "format": "double"
+      "format": "double",
+      "type": "number"
     },
     "discovery_cooldown_cap_secs": {
-      "type": "integer",
       "format": "uint64",
-      "minimum": 0
+      "minimum": 0,
+      "type": "integer"
     },
     "discovery_cooldown_secs": {
-      "type": "integer",
       "format": "uint64",
-      "minimum": 0
+      "minimum": 0,
+      "type": "integer"
     },
     "discovery_extra_agents": {
-      "type": "array",
       "items": {
         "$ref": "#/$defs/ExtraAgent"
-      }
+      },
+      "type": "array"
     },
     "discovery_model": {
       "type": [
@@ -66,9 +139,9 @@
       "$ref": "#/$defs/ProviderName"
     },
     "engine_idle_timeout_secs": {
-      "type": "integer",
       "format": "uint64",
-      "minimum": 0
+      "minimum": 0,
+      "type": "integer"
     },
     "history_dir": {
       "type": [
@@ -77,39 +150,39 @@
       ]
     },
     "history_retention_days": {
-      "type": "integer",
       "format": "uint64",
-      "minimum": 0
+      "minimum": 0,
+      "type": "integer"
     },
     "history_retention_tasks": {
-      "type": "integer",
       "format": "uint64",
-      "minimum": 0
+      "minimum": 0,
+      "type": "integer"
     },
     "pause_between_agents_secs": {
-      "type": "integer",
       "format": "uint64",
-      "minimum": 0
+      "minimum": 0,
+      "type": "integer"
     },
     "pause_between_cycles_secs": {
-      "type": "integer",
       "format": "uint64",
-      "minimum": 0
+      "minimum": 0,
+      "type": "integer"
     },
     "pause_between_tasks_secs": {
-      "type": "integer",
       "format": "uint64",
-      "minimum": 0
+      "minimum": 0,
+      "type": "integer"
     },
     "plan_enabled": {
       "description": "Whether a plan session runs before each builder session (T10.1).",
       "type": "boolean"
     },
     "planner_extra_agents": {
-      "type": "array",
       "items": {
         "$ref": "#/$defs/ExtraAgent"
-      }
+      },
+      "type": "array"
     },
     "planner_model": {
       "type": [
@@ -120,11 +193,103 @@
     "planner_provider": {
       "$ref": "#/$defs/ProviderName"
     },
+    "profile": {
+      "description": "The selected profile; None is the default profile.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "profiles": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "properties": {
+          "builder_extra_agents": {
+            "items": {
+              "$ref": "#/$defs/ExtraAgent"
+            },
+            "type": "array"
+          },
+          "builder_model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "builder_provider": {
+            "$ref": "#/$defs/ProviderName"
+          },
+          "discovery_extra_agents": {
+            "items": {
+              "$ref": "#/$defs/ExtraAgent"
+            },
+            "type": "array"
+          },
+          "discovery_model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "discovery_provider": {
+            "$ref": "#/$defs/ProviderName"
+          },
+          "planner_extra_agents": {
+            "items": {
+              "$ref": "#/$defs/ExtraAgent"
+            },
+            "type": "array"
+          },
+          "planner_model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "planner_provider": {
+            "$ref": "#/$defs/ProviderName"
+          },
+          "research_extra_agents": {
+            "items": {
+              "$ref": "#/$defs/ExtraAgent"
+            },
+            "type": "array"
+          },
+          "research_model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "research_provider": {
+            "$ref": "#/$defs/ProviderName"
+          },
+          "reviewer_extra_agents": {
+            "items": {
+              "$ref": "#/$defs/ExtraAgent"
+            },
+            "type": "array"
+          },
+          "reviewer_model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reviewer_provider": {
+            "$ref": "#/$defs/ProviderName"
+          }
+        },
+        "type": "object"
+      },
+      "description": "Named profiles that override the top-level settings. Each profile name maps to an object containing the role-specific settings (model, provider, extra_agents for each of the 5 roles). Profile settings are merged with the top-level settings, with profile values taking precedence. The 'default' profile name is reserved and ignored.",
+      "type": "object"
+    },
     "research_extra_agents": {
-      "type": "array",
       "items": {
         "$ref": "#/$defs/ExtraAgent"
-      }
+      },
+      "type": "array"
     },
     "research_model": {
       "type": [
@@ -136,23 +301,23 @@
       "$ref": "#/$defs/ProviderName"
     },
     "review_confidence_threshold": {
-      "type": "integer",
       "format": "uint64",
-      "minimum": 0
+      "minimum": 0,
+      "type": "integer"
     },
     "review_in_loop": {
       "type": "boolean"
     },
     "review_multipass_threshold": {
-      "type": "integer",
       "format": "uint64",
-      "minimum": 0
+      "minimum": 0,
+      "type": "integer"
     },
     "reviewer_extra_agents": {
-      "type": "array",
       "items": {
         "$ref": "#/$defs/ExtraAgent"
-      }
+      },
+      "type": "array"
     },
     "reviewer_model": {
       "type": [
@@ -174,10 +339,10 @@
       "type": "boolean"
     },
     "stages": {
-      "type": "array",
       "items": {
         "$ref": "#/$defs/Stage"
-      }
+      },
+      "type": "array"
     }
   },
   "required": [
@@ -214,79 +379,6 @@
     "history_retention_tasks",
     "history_retention_days"
   ],
-  "$defs": {
-    "ExtraAgent": {
-      "description": "One extra agent for a role: a provider and an optional model.\nThe model is `None` for the provider's default; empty string is stored\nas `None` (both mean the same).",
-      "type": "object",
-      "properties": {
-        "model": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "provider": {
-          "$ref": "#/$defs/ProviderName"
-        }
-      },
-      "required": [
-        "provider"
-      ]
-    },
-    "ProviderName": {
-      "description": "A provider name as written in config files:\ntrimmed, case-insensitive, aliases accepted.",
-      "type": "string",
-      "enum": [
-        "claude",
-        "codex",
-        "vibe",
-        "mistral"
-      ]
-    },
-    "RunMode": {
-      "description": "The run mode.",
-      "type": "string",
-      "enum": [
-        "sprint",
-        "continuous"
-      ]
-    },
-    "Stage": {
-      "description": "One pipeline stage: id, label, enabled flag and an optional\nprompt override. A stage absent from the list is treated as disabled by the consumer;\norder is display-only.",
-      "type": "object",
-      "properties": {
-        "enabled": {
-          "type": "boolean"
-        },
-        "id": {
-          "$ref": "#/$defs/StageId"
-        },
-        "label": {
-          "type": "string"
-        },
-        "prompt": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "id",
-        "label",
-        "enabled"
-      ]
-    },
-    "StageId": {
-      "description": "A stage id as written in a `[[daemon.stages]]` entry: the four pipeline\nstage spellings plus `implement`, the build stage's pre-enum spelling.",
-      "type": "string",
-      "enum": [
-        "research",
-        "plan",
-        "build",
-        "implement",
-        "review"
-      ]
-    }
-  }
+  "title": "DaemonSettings",
+  "type": "object"
 }

@@ -20,7 +20,10 @@
 //! Adding a daemon setting is the `daemon_table!` entry in `patok-config`, the proto
 //! oneof field, and one line in the list below -- nothing else on the wire.
 
-use patok_config::{AgentEntry, AcceptPolicy as CoreAcceptPolicy, EnumSpelling, RunMode as CoreRunMode, SettingValue};
+use patok_config::{
+    AcceptPolicy as CoreAcceptPolicy, AgentEntry, EnumSpelling, RunMode as CoreRunMode,
+    SettingValue,
+};
 use patok_core::event::{CatalogModel, ModelCatalogStatus, ProviderCatalog};
 use patok_proto::command_request;
 use patok_proto::settings_change::Change;

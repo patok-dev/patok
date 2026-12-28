@@ -118,8 +118,23 @@ impl Engine {
         field: &str,
         value: SettingValue,
     ) -> Result<ApplyTiming, String> {
-        set_daemon_field(&self.inner.config.config_files, field, value)
+        let central = self.central();
+        let profile = central.settings.profile.clone();
+
+        if profile.as_ref().is_some_and(|p| !p.is_empty()) && patok_config::is_profile_key(field) {
+            // Save to the active profile
+            patok_config::set_daemon_profile_field(
+                &self.inner.config.config_files,
+                &profile.unwrap(),
+                field,
+                value,
+            )
             .map_err(|error| error.message)?;
+        } else {
+            // Save to top-level daemon table
+            set_daemon_field(&self.inner.config.config_files, field, value)
+                .map_err(|error| error.message)?;
+        }
         let timing = daemon_apply_timing(field).unwrap_or(ApplyTiming::NextUnitOfWork);
         self.reload_config();
         Ok(timing)

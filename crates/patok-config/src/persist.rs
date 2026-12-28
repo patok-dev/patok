@@ -100,9 +100,11 @@ fn validate(
         )))
     };
     match (kind, value) {
-        (FieldKind::Composite | FieldKind::Agents, _) => Err(PersistError::new(format!(
-            "{schema}.{name} cannot be changed as a single value through the settings change flow"
-        ))),
+        (FieldKind::Composite | FieldKind::Agents | FieldKind::Selector, _) => {
+            Err(PersistError::new(format!(
+                "{schema}.{name} cannot be changed as a single value through the settings change flow"
+            )))
+        }
         // Unset is accepted for every registered field: it removes the key.
         (_, SettingValue::Unset) => Ok(None),
         (FieldKind::Bool, SettingValue::Bool(b)) => Ok(Some(b.into())),
@@ -204,12 +206,12 @@ pub fn set_daemon_field(
 ) -> Result<(), PersistError> {
     let kind = daemon_field(name)
         .ok_or_else(|| PersistError::new(format!("unknown daemon setting `{name}`")))?;
-    
+
     // Special handling for Agents fields
     if let FieldKind::Agents = kind {
         return write_agents_field(files, name, value);
     }
-    
+
     let value = validate("daemon", name, &kind, value)?;
     write_field(files, "daemon", name, value)
 }
@@ -252,7 +254,11 @@ fn write_agents_field(
             return Err(PersistError::new(format!(
                 "daemon.{name}: duplicate (provider, model) pair ({}, {}) in agent list",
                 entry.provider,
-                if normalized_model.is_empty() { "(default)".to_string() } else { format!("\"{}\"", normalized_model) }
+                if normalized_model.is_empty() {
+                    "(default)".to_string()
+                } else {
+                    format!("\"{}\"", normalized_model)
+                }
             )));
         }
     }
@@ -276,7 +282,7 @@ fn remove_agents_field(files: &ConfigFiles, name: &str) -> Result<(), PersistErr
 /// Convert a list of AgentEntry to a TOML array-of-tables Value.
 fn agents_to_toml_array(agents: &[AgentEntry]) -> toml_edit::Value {
     use toml_edit::{Array, InlineTable, Value};
-    
+
     let mut arr = Array::new();
     for entry in agents {
         let mut table = InlineTable::new();
@@ -291,8 +297,6 @@ fn agents_to_toml_array(agents: &[AgentEntry]) -> toml_edit::Value {
     }
     Value::Array(arr)
 }
-
-
 
 /// Writes `value` to the tui field `name` in the user-wide `config.toml`, touching only
 /// that key of its `[tui]` table. The override files are never written.
@@ -430,6 +434,193 @@ fn keep_line_endings(original: &str, edited: String) -> String {
     } else {
         edited
     }
+}
+
+/// Writes `value` to a profile field `[daemon.profiles.<profile>.<name>]` in the user-wide
+/// `config.toml`. Rejects non-profile keys. Validates exactly as `set_daemon_field` does.
+/// Empty model strings are written as `""` and empty agents lists as `[]`.
+pub fn set_daemon_profile_field(
+    files: &ConfigFiles,
+    profile: &str,
+    name: &str,
+    value: SettingValue,
+) -> Result<(), PersistError> {
+    // Validate that this is a profile key
+    if !crate::daemon::is_profile_key(name) {
+        return Err(PersistError::new(format!(
+            "cannot set non-profile key \"{}\" in a profile; only the 15 role keys are allowed",
+            name
+        )));
+    }
+
+    // Get the field kind
+    let kind = crate::daemon::daemon_field(name)
+        .ok_or_else(|| PersistError::new(format!("unknown daemon setting `{name}`")))?;
+
+    // Special handling for Agents fields
+    if let FieldKind::Agents = kind {
+        // Validate the agents list
+        let agents = match value {
+            SettingValue::Unset => {
+                // Treat unset as removal - write FieldKind::OptStr with None to remove
+                return write_profile_field(files, profile, name, None);
+            }
+            SettingValue::Agents(agents) => agents,
+            _ => {
+                return Err(PersistError::new(format!(
+                    "daemon.profiles.{}.{} must be a list of agents",
+                    profile, name
+                )));
+            }
+        };
+
+        // Validate each agent entry (similar to write_agents_field)
+        use std::collections::HashSet;
+        let mut seen = HashSet::new();
+        for entry in &agents {
+            // Validate provider
+            if ProviderName::parse(&entry.provider).is_none() {
+                return Err(PersistError::new(format!(
+                    "daemon.profiles.{}.{}: invalid provider `{}` in agent list",
+                    profile, name, entry.provider
+                )));
+            }
+            // Normalize and validate the pair
+            let normalized_model = entry.model.trim().to_string();
+            let pair = (entry.provider.to_lowercase(), normalized_model.clone());
+            if !seen.insert(pair) {
+                return Err(PersistError::new(format!(
+                    "daemon.profiles.{}.{}: duplicate (provider, model) pair ({}, {}) in agent list",
+                    profile,
+                    name,
+                    entry.provider,
+                    if normalized_model.is_empty() {
+                        "(default)".to_string()
+                    } else {
+                        format!("\"{}\"", normalized_model)
+                    }
+                )));
+            }
+        }
+
+        // Write as inline array of tables or empty array
+        if agents.is_empty() {
+            // Empty list - write as []
+            return write_profile_field(
+                files,
+                profile,
+                name,
+                Some(Value::Array(toml_edit::Array::new())),
+            );
+        } else {
+            // Build the TOML array-of-tables value directly
+            let edit_value = agents_to_toml_array(&agents);
+            return write_profile_field(files, profile, name, Some(edit_value));
+        }
+    }
+
+    // Validate and convert the value
+    let toml_value = validate("daemon.profiles", name, &kind, value.clone())?;
+
+    // For OptStr fields, handle unset and empty string specially
+    // Empty string should be written as "" to preserve the explicit empty
+    if let FieldKind::OptStr = kind {
+        match value {
+            SettingValue::Unset => {
+                return write_profile_field(files, profile, name, None);
+            }
+            SettingValue::Str(ref s) if s.trim().is_empty() => {
+                // Write empty string explicitly
+                return write_profile_field(files, profile, name, Some(Value::from(String::new())));
+            }
+            _ => {}
+        }
+    }
+
+    write_profile_field(files, profile, name, toml_value)
+}
+
+/// Helper to write a profile field using the existing write_field infrastructure.
+/// This creates a temporary modified table path.
+fn write_profile_field(
+    files: &ConfigFiles,
+    profile: &str,
+    name: &str,
+    value: Option<toml_edit::Value>,
+) -> Result<(), PersistError> {
+    let file_path = files.user_global.as_deref().ok_or_else(|| {
+        PersistError::new(
+            "cannot resolve the user config file: neither XDG_CONFIG_HOME nor HOME is set",
+        )
+    })?;
+    let text = match std::fs::read_to_string(file_path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => {
+            return Err(PersistError::new(format!(
+                "cannot read {}: {e}",
+                file_path.display()
+            )));
+        }
+    };
+
+    let doc = ImDocument::parse(&text)
+        .map_err(|e| PersistError::new(e.to_string().trim_end().to_string()))?;
+    let mut doc = doc.into_mut();
+
+    // Ensure daemon table exists
+    let daemon_table = doc
+        .entry("daemon")
+        .or_insert_with(|| Item::Table(Table::new()));
+    if !daemon_table.is_table() {
+        return Err(PersistError::new("daemon must be a table"));
+    }
+    let daemon_table = daemon_table.as_table_mut().unwrap();
+
+    // Ensure profiles table exists
+    let profiles_table = daemon_table
+        .entry("profiles")
+        .or_insert_with(|| Item::Table(Table::new()));
+    if !profiles_table.is_table() {
+        return Err(PersistError::new("daemon.profiles must be a table"));
+    }
+    let profiles_table = profiles_table.as_table_mut().unwrap();
+
+    // Ensure the profile table exists
+    let profile_table = profiles_table
+        .entry(profile)
+        .or_insert_with(|| Item::Table(Table::new()));
+    if !profile_table.is_table() {
+        return Err(PersistError::new(format!(
+            "daemon.profiles.{} must be a table",
+            profile
+        )));
+    }
+    let profile_table = profile_table.as_table_mut().unwrap();
+
+    if let Some(value) = value {
+        // Set the value
+        profile_table.insert(name, Item::Value(value));
+    } else {
+        // Remove the key
+        profile_table.remove(name);
+        // If the profile table is now empty, remove it
+        if profile_table.is_empty() {
+            profiles_table.remove(profile);
+            // If profiles table is now empty, remove it too
+            if profiles_table.is_empty() {
+                daemon_table.remove("profiles");
+            }
+        }
+    }
+
+    let edited = doc.to_string();
+    let edited = keep_line_endings(&text, edited);
+
+    // Write atomically
+    let target = std::fs::canonicalize(file_path).unwrap_or_else(|_| file_path.to_path_buf());
+    write_atomic(&target, &edited)
+        .map_err(|e| PersistError::new(format!("cannot write {}: {e}", file_path.display())))
 }
 
 #[cfg(test)]

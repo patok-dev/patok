@@ -6,8 +6,48 @@
 
 /// The daemon schema as pretty-printed JSON.
 pub fn daemon_json_schema() -> String {
-    serde_json::to_string_pretty(&schemars::schema_for!(super::daemon::DaemonSettings))
-        .expect("the daemon schema serializes")
+    use super::daemon::{DaemonSettings, PROFILE_KEYS};
+
+    let mut schema: serde_json::Value = schemars::schema_for!(DaemonSettings).into();
+
+    // Add the profiles property manually since it's not part of DaemonSettings
+    // It's an object with additionalProperties that has the same properties as the profile keys
+
+    // First, get the properties of the 15 profile keys from the generated schema
+    let mut profile_props = serde_json::Map::new();
+    if let Some(serde_json::Value::Object(properties)) = schema.get("properties") {
+        for key in PROFILE_KEYS {
+            if let Some(prop) = properties.get(key).cloned() {
+                profile_props.insert(key.to_string(), prop);
+            }
+        }
+    }
+
+    // Build the profiles property
+    let profiles_schema = serde_json::json!({
+        "type": "object",
+        "description": "Named profiles that override the top-level settings. Each profile name maps to an object containing the role-specific settings (model, provider, extra_agents for each of the 5 roles). Profile settings are merged with the top-level settings, with profile values taking precedence. The 'default' profile name is reserved and ignored.",
+        "additionalProperties": {
+            "type": "object",
+            "properties": profile_props,
+            "additionalProperties": false
+        }
+    });
+
+    // Insert profiles property into the schema
+    if let Some(props) = schema["properties"].as_object_mut() {
+        props.insert("profiles".to_string(), profiles_schema);
+
+        // Also add profile field
+        if !props.contains_key("profile") {
+            props.insert("profile".to_string(), serde_json::json!({
+                "type": ["string", "null"],
+                "description": "The active profile name. Unset, empty string or 'default' uses the default profile. A change applies at the next task start."
+            }));
+        }
+    }
+
+    serde_json::to_string_pretty(&schema).expect("the daemon schema serializes")
 }
 
 /// The tui schema as pretty-printed JSON.

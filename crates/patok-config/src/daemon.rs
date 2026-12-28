@@ -79,6 +79,30 @@ fn stage_id_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schem
 /// The accepted stage ids, as the unknown-id warning names them.
 const ACCEPTED_STAGE_IDS: &str = "research, plan, build (alias implement), review";
 
+/// The 15 profile keys: the per-role model, provider and extra_agents settings.
+pub const PROFILE_KEYS: [&str; 15] = [
+    "research_model",
+    "research_provider",
+    "research_extra_agents",
+    "planner_model",
+    "planner_provider",
+    "planner_extra_agents",
+    "builder_model",
+    "builder_provider",
+    "builder_extra_agents",
+    "reviewer_model",
+    "reviewer_provider",
+    "reviewer_extra_agents",
+    "discovery_model",
+    "discovery_provider",
+    "discovery_extra_agents",
+];
+
+/// Returns true if `name` is one of the 15 profile keys.
+pub fn is_profile_key(name: &str) -> bool {
+    PROFILE_KEYS.contains(&name)
+}
+
 config_enum! {
     /// A stage id as written in a `[[daemon.stages]]` entry: the four pipeline
     /// stage spellings plus `implement`, the build stage's pre-enum spelling.
@@ -166,6 +190,8 @@ pub enum FieldKind {
     Composite,
     /// A list of extra agents for a role: `[{ provider = "codex" }, { provider = "claude", model = "opus" }]`.
     Agents,
+    /// A selector field: a single-value string that selects from a set of named profiles.
+    Selector,
 }
 
 // The one place a daemon setting is declared (finding 10 of the structure review): the
@@ -184,7 +210,7 @@ pub enum FieldKind {
 // `str` and `free_str` tail `default <expr>`, `uint` and `positive_uint` tail
 // `expect "<warning noun>" default <expr>`, `float_range` tail
 // `range <min> ..= <max> default <expr>`, `enum` its enum type right after the key,
-// and no tail for
+// `selector` with no tail, and no tail for
 // `opt_str`, `provider`, `stages` and `agents`. A leading `//` documents
 // the settings-struct field (and so the JSON schema); `label` adds the settings-overlay
 // row label; `help` adds the settings-overlay help text (absent means the overlay
@@ -214,6 +240,7 @@ macro_rules! daemon_ty {
     (provider $($rest:tt)*) => (ProviderName);
     (stages $($rest:tt)*) => (Vec<StageConfig>);
     (agents $($rest:tt)*) => (Vec<ExtraAgent>);
+    (selector $($rest:tt)*) => (Option<String>);
 }
 
 /// The settings struct, accumulated one table entry at a time: each step appends the
@@ -248,6 +275,7 @@ macro_rules! daemon_layer_ty {
     (stages $($rest:tt)*) => (Option<Vec<RawStage>>);
     (agents $($rest:tt)*) => (Option<Vec<RawExtraAgent>>);
     (opt_str $($rest:tt)*) => (Option<String>);
+    (selector $($rest:tt)*) => (Option<String>);
     ($($rest:tt)*) => (Option<daemon_ty!($($rest)*)>);
 }
 
@@ -295,6 +323,16 @@ macro_rules! daemon_merge {
     (
         merged [$($acc:tt)*] $lower:ident, $higher:ident,
         [$(#[$doc:meta])* agents $f:ident $k:literal $($rest:tt)*]
+        $($tail:tt)*
+    ) => {
+        daemon_merge! {
+            merged [$($acc)* $f: $higher.$f.or($lower.$f),]
+            $lower, $higher, $($tail)*
+        }
+    };
+    (
+        merged [$($acc:tt)*] $lower:ident, $higher:ident,
+        [$(#[$doc:meta])* selector $f:ident $k:literal $($rest:tt)*]
         $($tail:tt)*
     ) => {
         daemon_merge! {
@@ -456,6 +494,16 @@ macro_rules! daemon_materialize {
             $layer, $($tail)*
         }
     };
+    (
+        settings [$($acc:tt)*] $layer:ident,
+        [$(#[$doc:meta])* selector $f:ident $k:literal $(label $l:literal)? $(help $h:literal)? $(immediate)?]
+        $($tail:tt)*
+    ) => {
+        daemon_materialize! {
+            settings [$($acc)* $f: $layer.$f,]
+            $layer, $($tail)*
+        }
+    };
 }
 
 /// The single-value key list: each step appends one entry's key (composite entries
@@ -465,6 +513,16 @@ macro_rules! daemon_names {
         &[
             $($acc)*
         ]
+    };
+    (
+        keys [$($acc:tt)*]
+        [$(#[$doc:meta])* selector $f:ident $k:literal $($rest:tt)*]
+        $($tail:tt)*
+    ) => {
+        daemon_names! {
+            keys [$($acc)*]
+            $($tail)*
+        }
     };
     (
         keys [$($acc:tt)*]
@@ -641,6 +699,15 @@ macro_rules! daemon_entry {
     };
     (
         parse, $layer:ident, $fields:ident, $key:ident, $value:ident, $errors:ident,
+        [$(#[$doc:meta])* selector $f:ident $k:literal $($rest:tt)*]
+    ) => {
+        if $key.as_str() == $k {
+            $layer.$f = $fields.free_string($key, $value);
+            continue;
+        }
+    };
+    (
+        parse, $layer:ident, $fields:ident, $key:ident, $value:ident, $errors:ident,
         [$(#[$doc:meta])* agents $f:ident $k:literal $($rest:tt)*]
     ) => {
         if $key.as_str() == $k {
@@ -707,6 +774,11 @@ macro_rules! daemon_entry {
     ) => {
         if $name == $k {
             return Some(FieldKind::Provider);
+        }
+    };
+    (kind, $name:ident, [$(#[$doc:meta])* selector $f:ident $k:literal $($rest:tt)*]) => {
+        if $name == $k {
+            return Some(FieldKind::Composite);
         }
     };
     (kind, $name:ident, [$(#[$doc:meta])* stages $f:ident $k:literal $($rest:tt)*]) => {
@@ -798,10 +870,14 @@ macro_rules! daemon_entry {
     ) => {
         if $field == $k {
             return Some(SettingValue::Agents(
-                $settings.$f.iter().map(|a| AgentEntry {
-                    provider: a.provider.as_str().to_string(),
-                    model: a.model.clone().unwrap_or_default(),
-                }).collect()
+                $settings
+                    .$f
+                    .iter()
+                    .map(|a| AgentEntry {
+                        provider: a.provider.as_str().to_string(),
+                        model: a.model.clone().unwrap_or_default(),
+                    })
+                    .collect(),
             ));
         }
     };
@@ -913,6 +989,14 @@ macro_rules! daemon_entry {
     (
         set, $layer:ident, $field:ident,
         [$(#[$doc:meta])* provider $f:ident $k:literal $($rest:tt)*]
+    ) => {
+        if $field == $k {
+            return $layer.$f.is_some();
+        }
+    };
+    (
+        set, $layer:ident, $field:ident,
+        [$(#[$doc:meta])* selector $f:ident $k:literal $($rest:tt)*]
     ) => {
         if $field == $k {
             return $layer.$f.is_some();
@@ -1093,6 +1177,9 @@ daemon_table! {
     /// The merged, normalized daemon settings. Every field here is read by the engine
     /// or shell; add a field only together with its consumer.
     entries {
+        // Profile selection (section 3).
+        [/// The selected profile; None is the default profile.
+         selector profile "profile" label "profile" help "The active profile name. Unset, empty string or 'default' uses the default profile. A change applies at the next task start."],
         // Routing (section 4).
         [opt_str research_model "research_model" label "research model" help "The model the research role runs on; empty uses the provider's default."],
         [opt_str planner_model "planner_model" label "planner model" help "The model the planner role runs on; empty uses the provider's default."],
@@ -1141,6 +1228,34 @@ daemon_table! {
         [uint history_retention_days "history_retention_days" label "history retention days" help "How many days the history keeps its task records. Default 30." expect "a whole number" default 30],
     }
     normalize settings {
+    }
+}
+
+impl DaemonSettings {
+    /// Takes only the profile-relevant settings (the `profile` field and the 15
+    /// role keys) from `self` and returns a new `DaemonSettings` with those values
+    /// and defaults for everything else. Used when extracting a profile's settings
+    /// for merging over the top-level.
+    pub fn take_profile_settings(&self) -> DaemonSettings {
+        DaemonSettings {
+            profile: self.profile.clone(),
+            research_model: self.research_model.clone(),
+            research_provider: self.research_provider,
+            research_extra_agents: self.research_extra_agents.clone(),
+            planner_model: self.planner_model.clone(),
+            planner_provider: self.planner_provider,
+            planner_extra_agents: self.planner_extra_agents.clone(),
+            builder_model: self.builder_model.clone(),
+            builder_provider: self.builder_provider,
+            builder_extra_agents: self.builder_extra_agents.clone(),
+            reviewer_model: self.reviewer_model.clone(),
+            reviewer_provider: self.reviewer_provider,
+            reviewer_extra_agents: self.reviewer_extra_agents.clone(),
+            discovery_model: self.discovery_model.clone(),
+            discovery_provider: self.discovery_provider,
+            discovery_extra_agents: self.discovery_extra_agents.clone(),
+            ..Default::default()
+        }
     }
 }
 
@@ -1392,6 +1507,147 @@ pub struct DaemonConfig {
     pub overrides: BTreeMap<String, String>,
 }
 
+/// Parses a `[daemon.profiles]` table from a config file.
+/// Returns a map from profile name to the profile's layer.
+/// - Warns if `profiles` is not a table
+/// - Warns for each profile entry that is not a table
+/// - Trims profile names; skips empty names with a warning
+/// - Warns and skips a profile named "default" (it's the top-level baseline)
+/// - Warns about non-profile keys in profile tables and ignores them
+/// - Handles `*_model = ""` or whitespace-only as explicit empty
+/// - An empty table still defines the profile (it overrides nothing)
+pub(crate) fn parse_profiles(
+    value: Option<&toml::Value>,
+    path: &Path,
+    warnings: &mut Vec<String>,
+    errors: &mut Vec<String>,
+) -> BTreeMap<String, DaemonLayer> {
+    let Some(toml::Value::Table(profiles_table)) = value else {
+        if let Some(v) = value {
+            warnings.push(format!(
+                "{}: daemon.profiles must be a table, got {}; ignoring it",
+                path.display(),
+                v
+            ));
+        }
+        return BTreeMap::new();
+    };
+
+    let mut result = BTreeMap::new();
+    for (name, profile_value) in profiles_table {
+        let name = name.trim();
+        if name.is_empty() {
+            warnings.push(format!(
+                "{}: daemon.profiles has an empty name; skipping it",
+                path.display()
+            ));
+            continue;
+        }
+        if name.eq_ignore_ascii_case("default") {
+            warnings.push(format!(
+                "{}: daemon.profiles.\"default\" is ignored; the default profile is the top-level [daemon] keys",
+                path.display()
+            ));
+            continue;
+        }
+
+        let toml::Value::Table(profile_table) = profile_value else {
+            warnings.push(format!(
+                "{}: daemon.profiles.\"{}\" must be a table, got {}; skipping it",
+                path.display(),
+                name,
+                profile_value
+            ));
+            continue;
+        };
+
+        // Parse the profile table as a daemon layer, but only for profile keys
+        let mut layer = DaemonLayer::default();
+        let schema_prefix = format!("daemon.profiles.\"{}\"", name);
+        let mut f = Fields {
+            path,
+            schema: &schema_prefix,
+            warnings,
+        };
+
+        // Process each key in the profile table
+        for (key, value) in profile_table {
+            if !is_profile_key(key.as_str()) {
+                f.warnings.push(format!(
+                    "{}: {} has an unknown key \"{}\"; only the 15 role keys are allowed in profiles",
+                    path.display(),
+                    schema_prefix,
+                    key
+                ));
+                continue;
+            }
+
+            // Parse each profile key appropriately
+            match key.as_str() {
+                "research_model" | "planner_model" | "builder_model" | "reviewer_model"
+                | "discovery_model" => {
+                    // For model fields, empty string is meaningful
+                    if let Some(s) = value.as_str() {
+                        let trimmed = s.trim();
+                        let field_value = if trimmed.is_empty() {
+                            Some(String::new())
+                        } else {
+                            Some(trimmed.to_string())
+                        };
+                        match key.as_str() {
+                            "research_model" => layer.research_model = field_value,
+                            "planner_model" => layer.planner_model = field_value,
+                            "builder_model" => layer.builder_model = field_value,
+                            "reviewer_model" => layer.reviewer_model = field_value,
+                            "discovery_model" => layer.discovery_model = field_value,
+                            _ => {}
+                        }
+                    } else {
+                        f.warnings.push(format!(
+                            "{}: {}.{} must be a string, got {}; using default",
+                            path.display(),
+                            schema_prefix,
+                            key,
+                            value
+                        ));
+                    }
+                }
+                "research_provider" | "planner_provider" | "builder_provider"
+                | "reviewer_provider" | "discovery_provider" => {
+                    let provider = match key.as_str() {
+                        "research_provider" => &mut layer.research_provider,
+                        "planner_provider" => &mut layer.planner_provider,
+                        "builder_provider" => &mut layer.builder_provider,
+                        "reviewer_provider" => &mut layer.reviewer_provider,
+                        "discovery_provider" => &mut layer.discovery_provider,
+                        _ => unreachable!(),
+                    };
+                    *provider = f.provider(key, value, errors);
+                }
+                "research_extra_agents"
+                | "planner_extra_agents"
+                | "builder_extra_agents"
+                | "reviewer_extra_agents"
+                | "discovery_extra_agents" => {
+                    let agents = match key.as_str() {
+                        "research_extra_agents" => &mut layer.research_extra_agents,
+                        "planner_extra_agents" => &mut layer.planner_extra_agents,
+                        "builder_extra_agents" => &mut layer.builder_extra_agents,
+                        "reviewer_extra_agents" => &mut layer.reviewer_extra_agents,
+                        "discovery_extra_agents" => &mut layer.discovery_extra_agents,
+                        _ => unreachable!(),
+                    };
+                    *agents = f.extra_agents(key, value, errors);
+                }
+                _ => {}
+            }
+        }
+
+        result.insert(name.to_string(), layer);
+    }
+    result
+}
+
 /// Loads and merges the daemon schema across the four file layers and the environment.
 /// The project layer lives in `data_dir` (the project's slot of the projects dir); a
 /// legacy project-root config is migrated there first.
@@ -1414,16 +1670,24 @@ pub fn load_daemon(
     let user_local = files.user_local.as_deref();
 
     let mut merged = DaemonLayer::default();
+
+    // Collect profile definitions from all files, paired with their source
+    // Each file can define profiles in [daemon.profiles]
+    let mut all_profiles: BTreeMap<String, Vec<(Option<String>, DaemonLayer)>> = BTreeMap::new();
+
+    // First pass: parse top-level layers and profiles from all files
+    let mut top_level_layers: Vec<(Option<String>, DaemonLayer)> = Vec::new();
+
     for path in [user_global, user_local, Some(&project_path)]
         .into_iter()
         .flatten()
     {
-        let Some(table) = crate::read_layer_table(path, "daemon", "tui", &mut warnings) else {
+        let Some(mut table) = crate::read_layer_table(path, "daemon", "tui", &mut warnings) else {
             continue;
         };
-        let layer = parse_layer(&table, path, &mut warnings, &mut errors);
 
-        // Record override sources for this layer (skip user_global as the baseline)
+        // Extract profiles table before parsing the main layer
+        let profiles_value = table.remove("profiles");
         let source = if *path == project_path {
             Some(PROJECT_FILE.to_string())
         } else if user_local == Some(path) {
@@ -1439,6 +1703,23 @@ pub fn load_daemon(
             )
         };
 
+        // Parse profiles from this file
+        let file_profiles =
+            parse_profiles(profiles_value.as_ref(), path, &mut warnings, &mut errors);
+        for (profile_name, profile_layer) in file_profiles {
+            all_profiles
+                .entry(profile_name.clone())
+                .or_default()
+                .push((source.clone(), profile_layer));
+        }
+
+        // Parse the top-level daemon layer
+        let layer = parse_layer(&table, path, &mut warnings, &mut errors);
+        top_level_layers.push((source.clone(), layer));
+    }
+
+    // Merge top-level layers (without profiles)
+    for (source, layer) in top_level_layers {
         if let Some(source) = source {
             for &field in DAEMON_FIELDS {
                 if layer_sets(&layer, field) {
@@ -1446,11 +1727,118 @@ pub fn load_daemon(
                 }
             }
         }
-
         merged = merge(merged, layer);
     }
 
+    // Merge profiles by name across all files
+    // For each profile, merge its layers from all files (lowest to highest)
+    let mut merged_profiles: BTreeMap<String, DaemonLayer> = BTreeMap::new();
+    for (profile_name, profile_parts) in &all_profiles {
+        let mut profile_merged = DaemonLayer::default();
+        for (_source, layer) in profile_parts {
+            profile_merged = merge(profile_merged, layer.clone());
+        }
+        merged_profiles.insert(profile_name.clone(), profile_merged);
+    }
+
+    // Determine the active profile
+    let mut active_profile_name: Option<String> = merged.profile.clone();
+
+    // Normalize the profile name: trim, empty or "default" becomes None
+    if let Some(name) = active_profile_name.as_ref() {
+        let trimmed = name.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") {
+            active_profile_name = None;
+        } else {
+            active_profile_name = Some(trimmed.to_string());
+        }
+    }
+
+    // Get the active profile layer, or None for default
+    let mut active_profile_layer: Option<DaemonLayer> = None;
+    if let Some(ref name) = active_profile_name {
+        if let Some(layer) = merged_profiles.get(name) {
+            active_profile_layer = Some(layer.clone());
+        } else {
+            // Unknown profile name: warn and fall back to default
+            warnings.push(format!(
+                "profile \"{}\" is not defined in any config file; falling back to the default profile",
+                name
+            ));
+            active_profile_name = None;
+            active_profile_layer = None;
+        }
+    }
+
+    // Apply the active profile over the merged top-level
+    if let Some(profile_layer) = active_profile_layer {
+        merged = merge(merged, profile_layer);
+        // Set the profile name in the merged layer
+        merged.profile = active_profile_name.clone();
+    } else {
+        merged.profile = None;
+    }
+
+    // Track override sources for profile keys
+    // For each profile key that the active profile sets, find the highest file that sets it
+    if let Some(ref profile_name) = active_profile_name
+        && let Some(profile_layer) = merged_profiles.get(profile_name)
+    {
+        // Check which keys the profile sets
+        for &key in &PROFILE_KEYS {
+            if layer_sets(profile_layer, key) {
+                // Find the highest source file that has this profile and sets this key
+                if let Some(profile_parts) = all_profiles.get(profile_name) {
+                    // Iterate from highest to lowest to find the first (highest) source
+                    for (source, layer) in profile_parts.iter().rev() {
+                        if layer_sets(layer, key) {
+                            if let Some(source_str) = source {
+                                // Profile key overrides any top-level override
+                                overrides.insert(
+                                    key.to_string(),
+                                    format!("profile \"{}\" in {}", profile_name, source_str),
+                                );
+                            } else {
+                                // User-global source: remove any top-level override
+                                overrides.remove(key);
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let mut settings = materialize(merged);
+
+    // After materializing, turn every Some("") role model into None
+    // This handles explicit empty model strings in profiles
+    if let Some(ref model) = settings.research_model
+        && model.is_empty()
+    {
+        settings.research_model = None;
+    }
+    if let Some(ref model) = settings.planner_model
+        && model.is_empty()
+    {
+        settings.planner_model = None;
+    }
+    if let Some(ref model) = settings.builder_model
+        && model.is_empty()
+    {
+        settings.builder_model = None;
+    }
+    if let Some(ref model) = settings.reviewer_model
+        && model.is_empty()
+    {
+        settings.reviewer_model = None;
+    }
+    if let Some(ref model) = settings.discovery_model
+        && model.is_empty()
+    {
+        settings.discovery_model = None;
+    }
 
     // Apply environment overrides and track the winning variable
     let env_source = apply_env(&mut settings, env, &mut warnings);
@@ -1469,6 +1857,8 @@ pub fn load_daemon(
             ));
         }
     }
+
+    // Apply model selection warnings and dedup - these must run AFTER profile resolution
     model_selection_warnings(&settings, &mut warnings);
     dedup_extra_agents(&mut settings, &mut warnings);
 
@@ -2140,7 +2530,7 @@ enabled = false
             }
             FieldKind::Enum(accepted) => SettingValue::Str(accepted[accepted.len() - 1].into()),
             FieldKind::Provider => SettingValue::Str("codex".into()),
-            FieldKind::Composite => {
+            FieldKind::Composite | FieldKind::Selector => {
                 unreachable!("composite keys are not registry fields")
             }
             FieldKind::Agents => SettingValue::Agents(vec![
@@ -2169,7 +2559,7 @@ enabled = false
             }
             FieldKind::Enum(accepted) => SettingValue::Str(accepted[0].into()),
             FieldKind::Provider => SettingValue::Str("claude".into()),
-            FieldKind::Composite => {
+            FieldKind::Composite | FieldKind::Selector => {
                 unreachable!("composite keys are not registry fields")
             }
             FieldKind::Agents => SettingValue::Agents(vec![AgentEntry {
