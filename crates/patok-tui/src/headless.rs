@@ -74,13 +74,13 @@ pub async fn run_until<W: Write>(
     )
     .await
     {
-        return Ok(exit(out, &mut printer, outcome));
+        return Ok(exit(out, &mut app, &mut printer, outcome));
     }
 
     loop {
         tokio::select! {
             _ = interrupt.cancelled() => {
-                return Ok(exit(out, &mut printer, HeadlessOutcome::Interrupted));
+                return Ok(exit(out, &mut app, &mut printer, HeadlessOutcome::Interrupted));
             }
             update = crate::driver::next_update(&mut updates) => match update {
                 Update::Event(event) => {
@@ -114,7 +114,7 @@ pub async fn run_until<W: Write>(
                     )
                     .await
                     {
-                        return Ok(exit(out, &mut printer, outcome));
+                        return Ok(exit(out, &mut app, &mut printer, outcome));
                     }
                 }
                 // The frame would show a status note; without one the run
@@ -135,9 +135,13 @@ pub async fn run_until<W: Write>(
                             "the engine stopped before the build completed".into()
                         }))
                     };
-                    return Ok(exit(out, &mut printer, outcome));
+                    return Ok(exit(out, &mut app, &mut printer, outcome));
                 }
                 Update::ConnectionLost(message) => {
+                    // Flush partial buffers before exit
+                    if app.run.output.flush_partial() {
+                        printer.drain(out, &app)?;
+                    }
                     printer.finish(out)?;
                     return Ok(HeadlessOutcome::Failed(format!(
                         "lost the engine connection: {message}"
@@ -209,7 +213,18 @@ fn all_done(app: &App, done: &[String]) -> bool {
 
 /// The shared exit path: the last partial line is terminated, so whatever the caller
 /// prints next starts on a fresh line.
-fn exit<W: Write>(out: &mut W, printer: &mut Printer, outcome: HeadlessOutcome) -> HeadlessOutcome {
+fn exit<W: Write>(
+    out: &mut W,
+    app: &mut App,
+    printer: &mut Printer,
+    outcome: HeadlessOutcome,
+) -> HeadlessOutcome {
+    // Drain only when the flush added a line: `finish` (after a shutdown note)
+    // forgets the streamed tail, so an unconditional drain would repeat the
+    // last line.
+    if app.run.output.flush_partial() {
+        let _ = printer.drain(out, app);
+    }
     let _ = printer.finish(out);
     outcome
 }
@@ -225,7 +240,8 @@ fn exit<W: Write>(out: &mut W, printer: &mut Printer, outcome: HeadlessOutcome) 
 struct Printer {
     /// The theme whose colours wrap the output, or `None` for plain output.
     theme: Option<Theme>,
-    /// Lines already written whole, with their newline.
+    /// Lines already written whole, with their newline. This is an absolute index
+    /// (evicted + position) to handle the OUTPUT_LIMIT eviction correctly.
     printed: usize,
     /// What has already been written of the current (last) line, without a newline.
     /// Always the plain text: the colour escapes reach the writer but never this
@@ -239,16 +255,26 @@ impl Printer {
     /// `printed` is final once a newer one exists behind it.
     fn drain<W: Write>(&mut self, out: &mut W, app: &App) -> std::io::Result<()> {
         let lines = &app.run.output.lines;
-        if lines.len() < self.printed {
-            // The 5000-line limit dropped the front; the old lines scroll off, as
-            // in the frame.
-            self.printed = lines.len();
+        let evicted = app.run.output.evicted();
+
+        // Handle eviction: if printed < evicted, we've been evicted past our position
+        if self.printed < evicted {
+            self.printed = evicted;
             self.partial.clear();
         }
-        while self.printed + 1 < lines.len() {
-            self.complete(out, &lines[self.printed])?;
-            self.printed += 1;
+
+        // Convert absolute printed to relative index
+        let mut pos = self.printed.saturating_sub(evicted);
+
+        // Write all completed lines (all lines except the last one)
+        // Use the same logic as before but with relative indexing
+        while pos + 1 < lines.len() {
+            self.complete(out, &lines[pos])?;
+            pos += 1;
+            self.printed += 1; // Keep absolute index updated
         }
+
+        // Handle the streaming line (last line)
         if let Some(last) = lines.back() {
             let text = &last.text;
             let kind = last.kind;
@@ -413,6 +439,7 @@ mod tests {
         for chunk in ["hello", " world", "!"] {
             app.apply(EngineEvent::Agent {
                 event: AgentEvent::TextDelta { text: chunk.into() },
+                slot: None,
             });
             printer.drain(&mut out, &app).unwrap();
         }
@@ -444,6 +471,7 @@ mod tests {
         for chunk in ["hello", " world", "!"] {
             app.apply(EngineEvent::Agent {
                 event: AgentEvent::TextDelta { text: chunk.into() },
+                slot: None,
             });
             printer.drain(&mut out, &app).unwrap();
         }
@@ -497,6 +525,7 @@ mod tests {
             agent: "builder".into(),
             provider: "mock".into(),
             model: None,
+            slot: None,
         });
         // Every built-in theme: the whole line is one kind-coloured piece and
         // the newline, so no agent-name colour appears anywhere.
@@ -526,5 +555,33 @@ mod tests {
         printer.drain(&mut out, &app).unwrap();
         printer.finish(&mut out).unwrap();
         assert_eq!(String::from_utf8(out).unwrap(), "Builder started (mock)\n");
+    }
+
+    /// Exit after a shutdown note must not repeat the last line, and a partial
+    /// multi-agent line still comes out.
+    #[test]
+    fn exit_flushes_partial_lines_without_repeating_printed_ones() {
+        let mut app = app_with_one_task();
+        let mut printer = Printer::default();
+        let mut out = Vec::new();
+        app.apply(EngineEvent::Agent {
+            event: AgentEvent::Text {
+                text: "done".into(),
+            },
+            slot: None,
+        });
+        printer.drain(&mut out, &app).unwrap();
+        printer.note(&mut out, "stopping".into()).unwrap();
+        exit(&mut out, &mut app, &mut printer, HeadlessOutcome::Completed);
+        assert_eq!(String::from_utf8_lossy(&out), "done\nstopping\n");
+
+        app.apply(EngineEvent::Agent {
+            event: AgentEvent::TextDelta {
+                text: "tail".into(),
+            },
+            slot: Some(patok_core::event::AgentSlot::Agent(2)),
+        });
+        exit(&mut out, &mut app, &mut printer, HeadlessOutcome::Completed);
+        assert_eq!(String::from_utf8_lossy(&out), "done\nstopping\n[2] tail\n");
     }
 }

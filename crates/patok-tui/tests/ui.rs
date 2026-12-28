@@ -5,8 +5,9 @@ mod support;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crossterm::event::{KeyCode, MouseButton, MouseEventKind};
 use patok_core::event::{
-    AgentEvent, EngineEvent, Phase, SessionOutcome, Snapshot, TaskOutcome, Usage,
+    AgentEvent, AgentSlot, EngineEvent, Phase, SessionOutcome, Snapshot, TaskOutcome, Usage,
 };
 use patok_core::pipeline::PipelineState;
 use patok_core::task;
@@ -402,6 +403,7 @@ fn a_reviewer_session_started_switches_the_frame_title_to_its_provider_and_model
         agent: "reviewer".into(),
         provider: "claude".into(),
         model: Some("opus".into()),
+        slot: None,
     });
     app.apply(EngineEvent::AgentChanged {
         agent: "reviewer".into(),
@@ -424,6 +426,7 @@ fn a_reviewer_session_started_switches_the_frame_title_to_its_provider_and_model
         agent: "reviewer".into(),
         outcome: SessionOutcome::Finished,
         duration_ms: 45_000,
+        slot: None,
     });
     let screen = draw(&app, 80, 14);
     assert!(!screen.contains("Claude Code - opus"), "{screen}");
@@ -434,6 +437,7 @@ fn a_reviewer_session_started_switches_the_frame_title_to_its_provider_and_model
         agent: "builder".into(),
         provider: "vibe".into(),
         model: Some("mistral-small".into()),
+        slot: None,
     });
     app.apply(EngineEvent::AgentChanged {
         agent: "builder".into(),
@@ -1074,6 +1078,7 @@ fn finished_run(agent_name: &str, outcome: SessionOutcome, duration_ms: u64) -> 
         agent: agent_name.into(),
         outcome,
         duration_ms,
+        slot: None,
     });
     app.apply(EngineEvent::TaskFinished {
         id: "T1.2".into(),
@@ -1100,6 +1105,7 @@ fn a_started_builder_session_leaves_the_starting_line_before_the_finished_line()
         agent: "builder".into(),
         provider: "mock".into(),
         model: None,
+        slot: None,
     });
     app.apply(EngineEvent::AgentChanged {
         agent: "builder".into(),
@@ -1112,6 +1118,7 @@ fn a_started_builder_session_leaves_the_starting_line_before_the_finished_line()
         agent: "builder".into(),
         outcome: SessionOutcome::Finished,
         duration_ms: 125_000,
+        slot: None,
     });
     // The starting line pairs with the finished line: the pane shows it first
     // (T78.1), exactly once, with no model because none is configured.
@@ -1164,6 +1171,7 @@ fn a_started_line_with_a_model_shows_it() {
         agent: "builder".into(),
         provider: "mock".into(),
         model: Some("m-brand".into()),
+        slot: None,
     });
     let screen = draw(&app, 80, 14);
     assert!(
@@ -1208,6 +1216,7 @@ fn a_finished_plan_stage_planner_line_precedes_the_builder_announcement() {
         agent: "planner".into(),
         outcome: SessionOutcome::Finished,
         duration_ms: 45_000,
+        slot: None,
     });
     let planner_screen = draw(&app, 80, 14);
     assert!(
@@ -1275,6 +1284,7 @@ fn a_discovery_run_leaves_its_own_finished_line() {
         agent: "discovery".into(),
         outcome: SessionOutcome::Finished,
         duration_ms: 45_000,
+        slot: None,
     });
     app.apply(EngineEvent::DiscoveryChanged { discovering: false });
     let screen = draw(&app, 80, 24);
@@ -1347,6 +1357,7 @@ fn the_lifecycle_status_lines_carry_the_status_colour_in_full() {
             agent: "builder".into(),
             provider: "mock".into(),
             model: Some("m-brand".into()),
+            slot: None,
         });
         app.apply(EngineEvent::AgentChanged {
             agent: "builder".into(),
@@ -1380,6 +1391,7 @@ fn a_reattaching_shell_shows_the_finished_line_from_the_replayed_events() {
                 agent: "builder".into(),
                 outcome: SessionOutcome::Finished,
                 duration_ms: 125_000,
+                slot: None,
             },
             EngineEvent::TaskFinished {
                 id: "T1.2".into(),
@@ -1417,6 +1429,7 @@ fn a_reattaching_shell_shows_the_starting_line_from_the_replayed_events() {
                 agent: "builder".into(),
                 provider: "mock".into(),
                 model: Some("m-brand".into()),
+                slot: None,
             },
             EngineEvent::AgentChanged {
                 agent: "builder".into(),
@@ -1429,6 +1442,7 @@ fn a_reattaching_shell_shows_the_starting_line_from_the_replayed_events() {
                 agent: "builder".into(),
                 outcome: SessionOutcome::Finished,
                 duration_ms: 125_000,
+                slot: None,
             },
             EngineEvent::TaskFinished {
                 id: "T1.2".into(),
@@ -1543,7 +1557,7 @@ fn reattach_replays_recent_output_without_counting_it() {
 
 #[test]
 fn keys_map_to_actions() {
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use crossterm::event::{KeyEvent, KeyModifiers};
     use patok_tui::Action;
     let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
 
@@ -1590,7 +1604,7 @@ fn keys_map_to_actions() {
 /// message in any engine state.
 #[test]
 fn the_s_key_triggers_nothing_in_any_state() {
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use crossterm::event::{KeyEvent, KeyModifiers};
     use patok_tui::Action;
     let s = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE);
 
@@ -1860,7 +1874,7 @@ fn only_the_interactive_chips_wear_the_button_accent() {
 
 #[test]
 fn second_q_interrupts_the_soft_stop() {
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use crossterm::event::{KeyEvent, KeyModifiers};
     use patok_tui::Action;
     let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
 
@@ -1889,7 +1903,7 @@ fn second_q_interrupts_the_soft_stop() {
 
 #[test]
 fn esc_cancels_a_pending_soft_stop() {
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use crossterm::event::{KeyEvent, KeyModifiers};
     use patok_proto::{ShutdownUpdate, shutdown_request, shutdown_update};
     use patok_tui::Action;
     let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
@@ -1934,7 +1948,7 @@ fn esc_cancels_a_pending_soft_stop() {
 
 #[test]
 fn s_during_a_pending_soft_stop_does_nothing() {
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use crossterm::event::{KeyEvent, KeyModifiers};
     use patok_tui::Action;
     let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
 
@@ -2059,7 +2073,7 @@ fn discovery_chip_shows_while_a_round_runs() {
 
 #[test]
 fn discovery_blocks_keys_and_its_tasks_reuse_the_new_task_highlight() {
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use crossterm::event::{KeyEvent, KeyModifiers};
     use patok_tui::Action;
     let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
 
@@ -2182,7 +2196,7 @@ fn thinking_renders_the_same_regardless_of_provider() {
 
 mod dialog {
     use super::*;
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use crossterm::event::{KeyEvent, KeyModifiers};
     use patok_core::event::NoticeLevel;
     use patok_tui::{Action, DialogKind};
 
@@ -4569,7 +4583,7 @@ mod view {
 /// without ever touching the borders.
 mod hints {
     use super::*;
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use crossterm::event::{KeyEvent, KeyModifiers};
     use patok_config::Theme as ThemeKey;
     use patok_tui::{Action, FrameFocus, TaskChange, Theme, fitted_hints};
     use ratatui::layout::Rect;
@@ -6959,4 +6973,108 @@ mod pipeline {
         });
         insta::assert_snapshot!(draw(&app, 80, 24));
     }
+}
+
+fn started(provider: &str, model: Option<&str>, slot: AgentSlot) -> EngineEvent {
+    EngineEvent::AgentStarted {
+        agent: "discovery".into(),
+        provider: provider.into(),
+        model: model.map(str::to_string),
+        slot: Some(slot),
+    }
+}
+
+fn delta(text: &str, slot: AgentSlot) -> EngineEvent {
+    EngineEvent::Agent {
+        event: AgentEvent::TextDelta { text: text.into() },
+        slot: Some(slot),
+    }
+}
+
+/// Two agents streaming at once get a tab each plus the orchestrator's; keys and
+/// clicks switch, and the view follows the orchestrator only until a pick.
+#[test]
+fn agent_tabs_switch_by_key_click_and_orchestrator_start() {
+    let one = AgentSlot::Agent(1);
+    let two = AgentSlot::Agent(2);
+    let mut app = app();
+    app.apply(EngineEvent::DiscoveryChanged { discovering: true });
+    app.apply(started("claude", Some("claude-sonnet-5-5"), one));
+    app.apply(started("vibe", None, two));
+    app.apply(delta("alpha ", one));
+    app.apply(delta("beta", two));
+    app.apply(delta("gamma", one));
+
+    let screen = draw(&app, 80, 14);
+    assert!(
+        screen.contains(" 1 claude-sonnet  2 vibe  orchestrator "),
+        "{screen}"
+    );
+    assert!(screen.contains("alpha gamma"), "{screen}");
+    assert!(!screen.contains("beta"), "{screen}");
+
+    press(&mut app, KeyCode::Right);
+    let screen = draw(&app, 80, 14);
+    assert!(screen.contains("beta"), "{screen}");
+    assert!(!screen.contains("alpha"), "{screen}");
+
+    // The user picked a tab, so the orchestrator's start leaves the view.
+    app.apply(started("claude", None, AgentSlot::Orchestrator));
+    assert_eq!(app.run.tabs.as_ref().unwrap().selected, two);
+
+    draw(&app, 80, 14);
+    let area = app.layout.tab_areas.borrow()[0].1;
+    app.on_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        area.x,
+        area.y,
+    ));
+    assert_eq!(app.run.tabs.as_ref().unwrap().selected, one);
+
+    // A single-agent run has no tabs.
+    app.apply(EngineEvent::AgentStarted {
+        agent: "builder".into(),
+        provider: "claude".into(),
+        model: None,
+        slot: None,
+    });
+    assert!(app.run.tabs.is_none());
+    draw(&app, 80, 14);
+    assert!(app.layout.tab_areas.borrow().is_empty());
+}
+
+#[test]
+fn the_view_moves_to_the_orchestrator_and_a_new_run_opens_new_tabs() {
+    let mut app = app();
+    app.apply(started("claude", None, AgentSlot::Agent(1)));
+    app.apply(started("vibe", None, AgentSlot::Agent(2)));
+    app.apply(started("claude", None, AgentSlot::Orchestrator));
+    assert_eq!(
+        app.run.tabs.as_ref().unwrap().selected,
+        AgentSlot::Orchestrator
+    );
+    app.apply(EngineEvent::DiscoveryChanged { discovering: false });
+    app.apply(started("vibe", None, AgentSlot::Agent(1)));
+    let tabs = app.run.tabs.as_ref().unwrap();
+    assert_eq!(tabs.tabs.len(), 2);
+    assert_eq!(tabs.selected, AgentSlot::Agent(1));
+}
+
+/// The shared pane, which headless prints, keeps each agent's lines whole and
+/// labelled however their deltas interleave.
+#[test]
+fn interleaved_agents_make_whole_labelled_lines() {
+    let mut app = app();
+    app.apply(delta("one ", AgentSlot::Agent(1)));
+    app.apply(delta("two\n", AgentSlot::Agent(2)));
+    app.apply(delta("done\nrest", AgentSlot::Agent(1)));
+    app.run.output.flush_partial();
+    let lines: Vec<&str> = app
+        .run
+        .output
+        .lines
+        .iter()
+        .map(|l| l.text.as_str())
+        .collect();
+    assert_eq!(lines, ["[2] two", "[1] one done", "[1] rest"]);
 }

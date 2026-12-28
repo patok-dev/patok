@@ -19,6 +19,15 @@ impl App {
         // The shared mapping owns the pane's lines; it reads only the pane's
         // open flag, captured here before the state match runs.
         let out = event_lines(&event, self.run.output.is_open());
+
+        // Update tabs before the existing match consumes the event
+        let selected = self.run.tabs.as_ref().map(|t| t.selected);
+        crate::tabs::update_tabs(&mut self.run.tabs, &event);
+        // A scroll position belongs to the pane it was made in.
+        if self.run.tabs.as_ref().map(|t| t.selected) != selected {
+            self.scroll = 0;
+        }
+
         match event {
             EngineEvent::PhaseChanged { phase } => {
                 let was_idle = self.is_idle();
@@ -151,16 +160,17 @@ impl App {
             }
             EngineEvent::Notice { .. } => {}
         }
-        for line in out.lines {
-            self.run.output.push(line);
-        }
-        if let Some(chunk) = out.append {
-            self.run.output.append(LineOrigin::Agent, &chunk);
-        }
+        // Use Pane::apply which handles per-slot buffering and labelling
+        self.run.output.apply(out);
     }
 
     pub(crate) fn push(&mut self, origin: LineOrigin, kind: LineKind, text: String) {
-        self.run.output.push(OutLine { kind, origin, text });
+        let line = OutLine { kind, origin, text };
+        // The shell's own lines show on whichever tab is in view.
+        for tab in self.run.tabs.iter_mut().flat_map(|group| &mut group.tabs) {
+            tab.pane.push(line.clone());
+        }
+        self.run.output.push(line);
     }
 
     /// The frame focus the engine state implies: the task list while idle, the agent

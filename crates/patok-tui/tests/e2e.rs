@@ -1263,7 +1263,7 @@ async fn a_session_end_reaches_an_attached_client_with_the_agent_and_duration() 
         if event.kind == "agent_finished"
             && matches!(
                 &decoded,
-                EngineEvent::AgentFinished { agent, slot: _, .. } if agent == "builder"
+                EngineEvent::AgentFinished { agent, .. } if agent == "builder"
             )
         {
             builder_end = Some(decoded.clone());

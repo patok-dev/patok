@@ -1,7 +1,6 @@
 //! The discovery step.
 
-use patok_core::event::AgentRole;
-use patok_core::event::NoticeLevel;
+use patok_core::event::{AgentRole, AgentSlot, NoticeLevel};
 
 use crate::agents::{Agent, DiscoveryAgent};
 use crate::context::SessionContext;
@@ -96,13 +95,16 @@ impl<'a> DiscoveryStep<'a> {
                 let orch_member = &members[0];
                 let orch_agent = DiscoveryAgent::orchestrating(&proposals_list);
 
+                let mut prompt = AgentPrompt::of(&orch_agent);
+                prompt.slot = Some(AgentSlot::Orchestrator);
+
                 let (exit, record) = run_stage(
                     self.ctx,
                     &orch_member.provider,
                     orch_member.model.as_deref(),
                     StageStart::Announce,
                     orch_agent.role(),
-                    AgentPrompt::of(&orch_agent),
+                    prompt,
                     StageWords {
                         capture: false,
                         could_not_start: "discovery orchestrator could not start".into(),

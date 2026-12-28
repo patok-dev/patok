@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use patok_core::event::{AgentRole, NoticeLevel};
+use patok_core::event::{AgentRole, AgentSlot, NoticeLevel};
 
 use crate::agents::{Agent, ResearchQueueAgent};
 use crate::artifact;
@@ -153,13 +153,16 @@ impl<'a> QueueResearchStep<'a> {
                     &proposals_list,
                 );
 
+                let mut prompt = AgentPrompt::of(&orch_agent);
+                prompt.slot = Some(AgentSlot::Orchestrator);
+
                 let (exit, record) = run_stage(
                     self.ctx,
                     &orch_member.provider,
                     orch_member.model.as_deref(),
                     StageStart::Announce,
                     orch_agent.role(),
-                    AgentPrompt::of(&orch_agent),
+                    prompt,
                     StageWords {
                         capture: true,
                         could_not_start: "research orchestrator could not start".into(),

@@ -119,6 +119,14 @@ impl App {
                 };
                 Action::None
             }
+            // Left and Right switch agent tabs while the output frame is focused.
+            KeyCode::Left | KeyCode::Right if self.focus == FrameFocus::Output => {
+                if let Some(tabs) = &mut self.run.tabs {
+                    tabs.step(if key.code == KeyCode::Left { -1 } else { 1 });
+                    self.scroll = 0;
+                }
+                Action::None
+            }
             _ if self.run.stopping => match key.code {
                 // A second q interrupts: the current task is cancelled and the
                 // loop stops, but the app keeps running.

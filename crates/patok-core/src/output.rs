@@ -6,7 +6,7 @@
 //! by both an orchestrator [`Notice`](crate::event::EngineEvent::Notice) and
 //! an agent's `Stderr`/`Error` events.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
 use crate::event::{AgentEvent, AgentSlot, EngineEvent, NoticeLevel, SessionOutcome, TaskOutcome};
@@ -59,6 +59,14 @@ pub struct Pane {
     pub lines: VecDeque<OutLine>,
     /// Whether the last line is a streaming line that deltas append to.
     open: bool,
+    /// Partial line buffers per slot for multi-agent streaming.
+    /// Buffering exists because interleaved deltas from different agents
+    /// would otherwise merge into one line. Headless output requires that
+    /// only the last line ever grows, so we buffer deltas per slot and
+    /// flush when a complete line is available.
+    partial: BTreeMap<AgentSlot, String>,
+    /// Number of lines evicted from the front due to OUTPUT_LIMIT.
+    evicted: usize,
 }
 
 impl Pane {
@@ -72,6 +80,11 @@ impl Pane {
         self.open
     }
 
+    /// Returns the number of evicted lines.
+    pub fn evicted(&self) -> usize {
+        self.evicted
+    }
+
     /// Pushes one completed line, closing the streaming line.
     pub fn push(&mut self, line: OutLine) {
         self.open = false;
@@ -81,6 +94,7 @@ impl Pane {
     fn add(&mut self, line: OutLine) {
         if self.lines.len() == OUTPUT_LIMIT {
             self.lines.pop_front();
+            self.evicted += 1;
         }
         self.lines.push_back(line);
     }
@@ -105,6 +119,127 @@ impl Pane {
             }
             self.open = true;
         }
+    }
+
+    /// Applies event output to the pane, handling per-slot buffering for multi-agent execution.
+    ///
+    /// - `slot == None`: push the lines and call `append`, exactly as before (backward compatible).
+    /// - `slot == Some`, delta: add it to `partial[slot]`, then push each completed line as a labelled
+    ///   `LineKind::Text` line with `LineOrigin::Agent`.
+    /// - `slot == Some`, lines: first flush `partial[slot]`. Then, for lines with `origin == Agent`,
+    ///   split on `\n` and push each non-empty piece with the label. `Orchestrator`-origin lines
+    ///   (started and finished status) already name the agent, so push them unprefixed.
+    pub fn apply(&mut self, out: EventLines) {
+        let slot = out.slot;
+
+        match slot {
+            None => {
+                // Original behavior: push lines and append delta
+                for line in out.lines {
+                    self.push(line);
+                }
+                if let Some(chunk) = out.append {
+                    self.append(LineOrigin::Agent, &chunk);
+                }
+            }
+            Some(slot) => {
+                // Multi-agent: buffer deltas and label lines
+
+                // First, flush any partial content for this slot if we have complete lines
+                if let Some(chunk) = out.append {
+                    // Take ownership of current partial content, if any
+                    let current = self.partial.remove(&slot);
+                    let new_content = format!("{}{}", current.as_deref().unwrap_or(""), chunk);
+
+                    // Check if the content contains newlines that complete lines
+                    let parts: Vec<&str> = new_content.split('\n').collect();
+                    if parts.len() > 1 {
+                        // We have completed lines
+                        let completed: Vec<String> = parts[..parts.len() - 1]
+                            .iter()
+                            .filter(|s| !s.is_empty())
+                            .map(|s| s.to_string())
+                            .collect();
+
+                        for line_text in completed {
+                            let labelled = Self::label_line(slot, &line_text);
+                            self.push(OutLine {
+                                kind: LineKind::Text,
+                                origin: LineOrigin::Agent,
+                                text: labelled,
+                            });
+                        }
+
+                        // Keep the last incomplete part
+                        let last_part = parts[parts.len() - 1].to_string();
+                        if !last_part.is_empty() {
+                            self.partial.insert(slot, last_part);
+                        }
+                    } else {
+                        // No newlines, buffer it
+                        self.partial.insert(slot, new_content);
+                    }
+                }
+
+                // Process completed lines from out.lines
+                for line in out.lines {
+                    // Flush any partial content for this slot first
+                    if let Some(partial_text) = self.partial.get(&slot) {
+                        if !partial_text.is_empty() {
+                            let labelled = Self::label_line(slot, partial_text);
+                            self.push(OutLine {
+                                kind: LineKind::Text,
+                                origin: LineOrigin::Agent,
+                                text: labelled,
+                            });
+                        }
+                        self.partial.remove(&slot);
+                    }
+
+                    // For Agent-origin lines, label them; Orchestrator lines already name the agent
+                    if line.origin == LineOrigin::Agent {
+                        // Split on newlines and push each piece
+                        for piece in line.text.split('\n') {
+                            if !piece.is_empty() {
+                                let labelled = Self::label_line(slot, piece);
+                                self.push(OutLine {
+                                    kind: line.kind,
+                                    origin: LineOrigin::Agent,
+                                    text: labelled,
+                                });
+                            }
+                        }
+                    } else {
+                        // Orchestrator-origin lines (started/finished) already have the agent name
+                        self.push(line);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Flushes all partial buffers, writing any incomplete lines as-is.
+    /// Returns whether a line was pushed.
+    pub fn flush_partial(&mut self) -> bool {
+        let partial = std::mem::take(&mut self.partial);
+        let pushed = !partial.is_empty();
+        for (slot, text) in partial {
+            self.push(OutLine {
+                kind: LineKind::Text,
+                origin: LineOrigin::Agent,
+                text: Self::label_line(slot, &text),
+            });
+        }
+        pushed
+    }
+
+    /// Labels a line with the slot identifier: `[1] `, `[2] `, or `[orchestrator] `.
+    fn label_line(slot: AgentSlot, text: &str) -> String {
+        let prefix = match slot {
+            AgentSlot::Agent(n) => format!("[{n}] "),
+            AgentSlot::Orchestrator => "[orchestrator] ".to_string(),
+        };
+        format!("{prefix}{text}")
     }
 }
 
@@ -211,6 +346,9 @@ pub struct EventLines {
     /// streaming line, an append keeps it open unless the chunk ends a
     /// line, and an event with no output leaves it alone.
     pub open: bool,
+    /// The slot this output belongs to, if any. Used for per-agent tabs and
+    /// labelled output in multi-agent execution.
+    pub slot: Option<AgentSlot>,
 }
 
 /// What one engine event adds to the output pane: the completed lines to
@@ -230,22 +368,35 @@ pub fn event_lines(event: &EngineEvent, open: bool) -> EventLines {
             model,
             slot,
             ..
-        } => line(
-            LineOrigin::Orchestrator,
-            LineKind::Status,
-            started_line_with_slot(agent, provider, model.as_deref(), *slot),
-        ),
+        } => {
+            let mut result = line(
+                LineOrigin::Orchestrator,
+                LineKind::Status,
+                started_line_with_slot(agent, provider, model.as_deref(), *slot),
+            );
+            result.slot = *slot;
+            result
+        }
         EngineEvent::AgentFinished {
             agent,
             outcome,
             duration_ms,
             slot,
             ..
-        } => line(
-            LineOrigin::Orchestrator,
-            LineKind::Status,
-            finished_line_with_slot(agent, *outcome, Duration::from_millis(*duration_ms), *slot),
-        ),
+        } => {
+            let mut result = line(
+                LineOrigin::Orchestrator,
+                LineKind::Status,
+                finished_line_with_slot(
+                    agent,
+                    *outcome,
+                    Duration::from_millis(*duration_ms),
+                    *slot,
+                ),
+            );
+            result.slot = *slot;
+            result
+        }
         EngineEvent::TaskFinished {
             id,
             outcome,
@@ -288,7 +439,11 @@ pub fn event_lines(event: &EngineEvent, open: bool) -> EventLines {
             };
             line(LineOrigin::Orchestrator, kind, text.clone())
         }
-        EngineEvent::Agent { event, .. } => agent_lines(event, open),
+        EngineEvent::Agent { event, slot } => {
+            let mut result = agent_lines(event, open);
+            result.slot = *slot;
+            result
+        }
         // The run-state events add no lines: phase, flags, the active agent,
         // the task list and the pipeline rail live in the caller's state.
         EngineEvent::PhaseChanged { .. }
@@ -313,6 +468,7 @@ fn agent_lines(event: &AgentEvent, open: bool) -> EventLines {
             lines: vec![],
             append: Some(text.clone()),
             open: append_open(open, text),
+            slot: None,
         },
         AgentEvent::Text { text } => line(LineOrigin::Agent, LineKind::Text, text.clone()),
         AgentEvent::Thinking { text } => line(LineOrigin::Agent, LineKind::Thinking, text.clone()),
@@ -349,6 +505,7 @@ fn line(origin: LineOrigin, kind: LineKind, text: String) -> EventLines {
         lines: vec![OutLine { kind, origin, text }],
         append: None,
         open: false,
+        slot: None,
     }
 }
 
@@ -358,6 +515,7 @@ fn no_lines(open: bool) -> EventLines {
         lines: vec![],
         append: None,
         open,
+        slot: None,
     }
 }
 
@@ -389,6 +547,7 @@ mod tests {
             }],
             append: None,
             open: false,
+            slot: None,
         }
     }
 

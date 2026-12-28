@@ -18,6 +18,7 @@ use super::common::{
 use crate::app::App;
 use crate::geom::wrap_chunks;
 use crate::markdown::markdown_lines;
+use crate::tabs::AgentTabs;
 use crate::theme::Theme;
 use crate::view::FrameFocus;
 
@@ -197,6 +198,18 @@ pub fn format_elapsed(elapsed: Duration) -> String {
 
 pub(super) fn render_output(frame: &mut Frame, app: &App, area: Rect, collapsed: bool) {
     let theme = app.theme();
+    app.layout.tab_areas.borrow_mut().clear();
+    let tabs = app.run.tabs.as_ref();
+    let tab = tabs.and_then(|group| group.selected_tab());
+    // The title names the selected tab's agent; an orchestrator that has not
+    // started yet has none, so the run's readout stands in.
+    let (provider, model) = match tab {
+        Some(tab) if !tab.provider.is_empty() => (
+            tab.provider.as_str(),
+            tab.model.as_deref().unwrap_or_default(),
+        ),
+        _ => (app.run.provider.as_str(), app.run.model.as_str()),
+    };
     let timer = app.session_elapsed().map(format_elapsed);
     // The agent type name keeps its fixed agent colour in every theme (T11.1,
     // T24.1, T110.1); the frame title is the one surface that keeps the
@@ -210,8 +223,8 @@ pub(super) fn render_output(frame: &mut Frame, app: &App, area: Rect, collapsed:
     };
     let (left, right) = output_title_spans(
         &agent_display(&app.run.agent),
-        provider_display_name(&app.run.provider),
-        &app.run.model,
+        provider_display_name(provider),
+        model,
         timer.as_deref(),
         title_width,
         title_colour,
@@ -234,17 +247,76 @@ pub(super) fn render_output(frame: &mut Frame, app: &App, area: Rect, collapsed:
     frame.render_widget(block, area);
     // The focused frame reserves its bottom inner row for the key hints strip
     // (T71.1); the unfocused frame keeps the full inner area and no strip.
-    let (content, hints_row) = split_hints_row(inner, app.focus == FrameFocus::Output);
+    let (mut content, hints_row) = split_hints_row(inner, app.focus == FrameFocus::Output);
+    if let Some(group) = tabs
+        && content.height > 1
+    {
+        render_tabs(
+            frame,
+            app,
+            group,
+            Rect {
+                height: 1,
+                ..content
+            },
+        );
+        content.y += 1;
+        content.height -= 1;
+    }
     let max_scroll = render_pane(
         frame,
         theme,
-        &app.run.output,
+        tab.map_or(&app.run.output, |tab| &tab.pane),
         app.scroll,
         "no output yet",
         content,
     );
     app.layout.max_scroll.set(max_scroll);
-    render_hints_strip(frame, hints_row, &output_hints(), theme);
+    let mut hints = output_hints();
+    if tabs.is_some() {
+        hints.insert(0, "←→ agents");
+    }
+    render_hints_strip(frame, hints_row, &hints, theme);
+}
+
+/// Draws the one-row tab strip and records each drawn tab's rect. Leading tabs
+/// scroll off until the selected one fits.
+fn render_tabs(frame: &mut Frame, app: &App, group: &AgentTabs, row: Rect) {
+    let theme = app.theme();
+    let labels: Vec<String> = group
+        .tabs
+        .iter()
+        .map(|tab| format!(" {} ", tab.label()))
+        .collect();
+    let widths: Vec<usize> = labels.iter().map(|l| l.chars().count()).collect();
+    let selected = group
+        .tabs
+        .iter()
+        .position(|tab| tab.slot == group.selected)
+        .unwrap_or(0);
+    let mut first = 0;
+    while first < selected && widths[first..=selected].iter().sum::<usize>() > row.width.into() {
+        first += 1;
+    }
+    let mut x = row.x;
+    for (tab, label) in group.tabs.iter().zip(labels).skip(first) {
+        let left = row.right().saturating_sub(x);
+        if left == 0 {
+            break;
+        }
+        let width = u16::try_from(label.chars().count())
+            .unwrap_or(u16::MAX)
+            .min(left);
+        let area = Rect { x, width, ..row };
+        let style = if tab.slot == group.selected {
+            Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+        } else {
+            Style::new().fg(theme.muted_text)
+        };
+        frame.render_widget(Paragraph::new(Line::styled(label, style)), area);
+        app.layout.tab_areas.borrow_mut().push((tab.slot, area));
+        x += width;
+    }
 }
 
 /// Draws agent output scrolled up `scroll` visual lines from the bottom; returns the largest useful scroll.

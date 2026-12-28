@@ -115,6 +115,17 @@ impl App {
                     if let Some(frame) = frame {
                         self.focus = frame;
                     }
+                    let clicked = self
+                        .layout
+                        .tab_areas
+                        .borrow()
+                        .iter()
+                        .find(|(_, area)| area.contains(position))
+                        .map(|(slot, _)| *slot);
+                    if let (Some(slot), Some(tabs)) = (clicked, &mut self.run.tabs) {
+                        tabs.select(slot);
+                        self.scroll = 0;
+                    }
                     Action::None
                 }
             }

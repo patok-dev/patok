@@ -308,6 +308,16 @@ Enable either option in the settings overlay: add `groupwise_research = true` or
 `groupwise_plan = true` under `[daemon]` in your config, or toggle them in the
 overlay's Pipeline section.
 
+## Agent tabs
+
+When a role runs two or more agents, the output frame shows one tab per agent
+(`1 claude-sonnet`, `2 vibe`, ...) plus `orchestrator`. With the frame focused,
+Left and Right switch tabs; clicking a tab does too. The view moves to the
+orchestrator tab when it starts, unless you picked a tab. One agent means no tabs.
+
+In headless mode, each agent output line of such a run starts with `[1]`, `[2]`
+or `[orchestrator]`, and is printed once the line is complete.
+
 ## Review
 
 Reviewers are read-only: they can read, list and search files, but they change

@@ -6,7 +6,9 @@ use std::ffi::OsString;
 use std::time::{Duration, Instant, SystemTime};
 
 use patok_config::{EnumSpelling, SettingValue, Theme as ThemeKey, TuiSettings};
-use patok_core::event::{AgentRole, ModelCatalogStatus, Phase, ProviderCatalog, Snapshot, Usage};
+use patok_core::event::{
+    AgentRole, AgentSlot, ModelCatalogStatus, Phase, ProviderCatalog, Snapshot, Usage,
+};
 use patok_core::output::{LineKind, LineOrigin, Pane};
 use patok_core::pipeline::PipelineState;
 use patok_core::scenario::{ProjectScan, Scenario};
@@ -327,6 +329,8 @@ pub struct RunState {
     /// IDs of tasks appended since the last key press or build start; shown highlighted.
     pub(crate) new_tasks: Vec<String>,
     pub output: Pane,
+    /// Per-agent tabs for multi-agent execution.
+    pub tabs: Option<crate::tabs::AgentTabs>,
 }
 
 /// The session timer's clock (T42.1): the active session's start, the
@@ -451,6 +455,9 @@ pub struct LayoutCache {
     /// The whole screen's rect at the last render; the terminal modal sizes
     /// its first PTY from it.
     pub screen: Cell<Rect>,
+    /// The agent tabs' rects at the last render, for mouse hit-testing;
+    /// cleared on every output render so no stale rect survives.
+    pub tab_areas: std::cell::RefCell<Vec<(AgentSlot, Rect)>>,
 }
 
 /// The stop dialog's state (Esc pressed while a build runs, T46.1): its
@@ -680,6 +687,7 @@ impl App {
                 tasks: snapshot.tasks,
                 new_tasks: Vec::new(),
                 output: Pane::default(),
+                tabs: None,
             },
             clock: SessionClock::new(),
             layout: LayoutCache::default(),

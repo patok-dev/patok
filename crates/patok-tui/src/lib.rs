@@ -22,6 +22,7 @@ mod run;
 mod settings;
 mod status;
 mod submit;
+mod tabs;
 mod task_change;
 mod terminal;
 mod theme;
@@ -65,6 +66,8 @@ pub use pipeline::{RailDetail, TileId, rail_detail, rail_tile_rects};
 pub use run::{restart, save_theme, shutdown_progress};
 #[cfg(any(test, feature = "test-support"))]
 pub use settings::{ShellSettings, to_proto};
+#[cfg(any(test, feature = "test-support"))]
+pub use tabs::{AgentTabs, Tab};
 #[cfg(any(test, feature = "test-support"))]
 pub use theme::{Theme, theme_modal_groups};
 #[cfg(any(test, feature = "test-support"))]

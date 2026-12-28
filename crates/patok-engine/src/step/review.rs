@@ -25,6 +25,14 @@ use crate::step::agent_run::{
 use crate::step::fanout::{MemberResult, Proposals, announce_members, collect};
 use serde::Serialize;
 
+/// Formats an AgentSlot for display: "2" for Agent(2), "orchestrator" for Orchestrator.
+fn slot_display(slot: AgentSlot) -> String {
+    match slot {
+        AgentSlot::Agent(n) => n.to_string(),
+        AgentSlot::Orchestrator => "orchestrator".to_string(),
+    }
+}
+
 /// Session parameters for running a reviewer.
 pub(crate) struct Reviewer<'a> {
     pub(crate) provider: Arc<dyn Provider>,
@@ -756,7 +764,7 @@ async fn one_review<A: Agent>(
                 capture: true,
                 could_not_start: format!(
                     "review agent {} for {}: could not start",
-                    slot.map(|s| format!("{:?}", s)).unwrap_or_default(),
+                    slot.map(slot_display).unwrap_or_default(),
                     task.id
                 ),
                 default_failure: "review failed".into(),
@@ -764,7 +772,7 @@ async fn one_review<A: Agent>(
                 failure_level: NoticeLevel::Warning,
                 failure_prefix: format!(
                     "review agent {} for {}: ",
-                    slot.map(|s| format!("{:?}", s)).unwrap_or_default(),
+                    slot.map(slot_display).unwrap_or_default(),
                     task.id
                 ),
                 failure_suffix: "; skipping it".to_string(),
