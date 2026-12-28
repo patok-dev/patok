@@ -242,6 +242,7 @@ static PIPELINE_SECTION: LazyLock<Vec<Row>> = LazyLock::new(|| {
         daemon_row("skip_review_for_simple"),
         daemon_row("review_confidence_threshold"),
         daemon_row("review_multipass_threshold"),
+        daemon_row("groupwise_research"),
         daemon_row("groupwise_review"),
         daemon_row("review_in_loop"),
         daemon_row("confidence_threshold"),

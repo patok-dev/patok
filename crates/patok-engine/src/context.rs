@@ -250,6 +250,17 @@ impl SessionContext {
         self.inner.task_list.pending_ids()
     }
 
+    /// The pending tasks in the task file, in file order.
+    pub(crate) fn pending_tasks(&self) -> Vec<Task> {
+        self.inner.task_list.pending_tasks()
+    }
+
+    /// The group research report path for the given group number.
+    pub(crate) fn group_research_path(&self, number: &str) -> PathBuf {
+        self.data_dir()
+            .join(format!("group-research-{number}.json"))
+    }
+
     /// The task file before a gap discovery round, read under the file lock
     /// (T77.1); `None` on a read error.
     pub(crate) async fn read_before(&self) -> Option<String> {

@@ -140,6 +140,9 @@
       "minimum": 0,
       "type": "integer"
     },
+    "groupwise_research": {
+      "type": "boolean"
+    },
     "groupwise_review": {
       "type": "boolean"
     },
@@ -361,6 +364,7 @@
     "skip_research_for_simple",
     "skip_review_for_simple",
     "review_confidence_threshold",
+    "groupwise_research",
     "groupwise_review",
     "review_in_loop",
     "review_multipass_threshold",

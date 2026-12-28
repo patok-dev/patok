@@ -278,6 +278,22 @@ drops out when its connection ends.
 daemon alive. It still shuts down on its idle timeout as if nothing were
 attached.
 
+## Groupwise research
+
+With `groupwise_research` enabled, patok runs one research session for each group
+(tasks with the same leading number) before its first task, and reuses that
+report for the group's other tasks. This avoids redundant research across tasks
+that belong together. The default is off.
+
+The saved report lives in `<data_dir>/group-research-<number>.json`, holding
+the report text and the covered (task ID, description hash) pairs. It is reused
+when the task's ID and description hash match; otherwise a new session runs for
+the changed group. A group of only Simple-classified tasks with
+`skip_research_for_simple` on is skipped entirely.
+
+Enable it in the settings overlay: add `groupwise_research = true` under `[daemon]`
+in your config, or toggle it in the overlay's Pipeline section.
+
 ## Uninstall
 
 Remove the binary and the per-user data directory:

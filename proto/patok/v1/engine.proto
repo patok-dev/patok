@@ -545,6 +545,8 @@ message SettingsChange {
     bool auto_push_enabled = 51;
     // Per-role extra agents (SPEC section 2): whole-list replacement.
     RoleExtraAgents role_extra_agents = 52;
+    // Research each group once and reuse that report for the group's other tasks.
+    bool groupwise_research = 53;
   }
 }
 

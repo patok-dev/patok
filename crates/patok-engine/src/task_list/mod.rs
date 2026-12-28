@@ -125,6 +125,15 @@ impl TaskList {
             .collect()
     }
 
+    /// The pending tasks in the task file, in file order.
+    pub(crate) fn pending_tasks(&self) -> Vec<Task> {
+        file::load(&self.path)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|t| t.is_pending())
+            .collect()
+    }
+
     /// The file text before an append-style run, created with a header when
     /// missing, read under a try-lock of the file lock so a concurrent update
     /// rejects the run's start instead of waiting. Errors are user-facing

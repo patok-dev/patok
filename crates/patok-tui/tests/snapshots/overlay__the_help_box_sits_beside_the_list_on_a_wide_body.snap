@@ -22,7 +22,7 @@ expression: screen
 │      │      reviewer provider  ‹ claude ›                                                █│                                      ││      │
 │      │      reviewer model  sonnet                                                       █│                                      ││      │
 │      │      reviewer extra agents  none · Enter to add                                   █│                                      ││      │
-│      │      discovery provider  ‹ claude ›                                               █│                                      ││      │
+│      │      discovery provider  ‹ claude ›                                               ││                                      ││      │
 │      │      discovery model  opus                                                        ││                                      ││      │
 │      │      discovery extra agents  none · Enter to add                                  ││                                      ││      │
 │      │  ▾ Pipeline                                                                       ││                                      ││      │
@@ -32,9 +32,9 @@ expression: screen
 │      │      [ ] skip review for simple                                                   ││                                      ││      │
 │      │      review confidence threshold  5                                               ││                                      ││      │
 │      │      review multipass threshold  8                                                ││                                      ││      │
+│      │      [ ] groupwise research                                                       ││                                      ││      │
 │      │      [ ] groupwise review                                                         ││                                      ││      │
-│      │      [ ] review in loop                                                           ││                                      ││      │
-│      │      confidence threshold  0.5                                                    │└──────────────────────────────────────┘│      │
+│      │      [ ] review in loop                                                           │└──────────────────────────────────────┘│      │
 │      │                                                                                                                            │      │
 │      │ ↑↓ move · Enter/Space edit · ←→ fold/cycle                                                                   [ Esc ] Close │      │
 │      └────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘      │

@@ -1,5 +1,6 @@
 //! The per-task research step and the research-report helpers it shares
-//! with the queue-creation research step.
+//! with the queue-creation research step. Groupwise research (one report per
+//! group of tasks with the same leading number) is implemented here.
 
 use patok_core::complexity::{self, Complexity};
 use patok_core::event::NoticeLevel;
@@ -8,6 +9,7 @@ use patok_core::task::Task;
 use crate::agents::{Agent, ResearchAgent};
 use crate::artifact;
 use crate::context::SessionContext;
+use crate::pipeline::group::SavedGroupReport;
 use crate::step::agent_run::{AgentPrompt, StageExit, StageStart, StageWords, run_stage};
 use serde::Serialize;
 
@@ -32,10 +34,13 @@ pub(crate) enum ResearchOutcome {
 /// session with the research allowlist runs before the task is planned. A
 /// report on disk younger than ten minutes is reused without a session
 /// (across restarts); a Simple-classified task skips the step when the
-/// `skip_research_for_simple` key is on. A failed session is non-blocking
-/// (the pipeline continues without a report); a cancelled one ends the
-/// task. The shell is told the research agent is active for the whole
-/// step (T11.1).
+/// `skip_research_for_simple` key is on. When `groupwise_research` is on
+/// and the task has a group number, one session runs for the entire group
+/// (all pending tasks with that number) before its first task, and the
+/// report is reused for the group's other tasks, with a preamble noting
+/// the group coverage. A failed session is non-blocking (the pipeline
+/// continues without a report); a cancelled one ends the task. The shell
+/// is told the research agent is active for the whole step (T11.1).
 pub(crate) struct ResearchStep<'a> {
     ctx: &'a SessionContext,
 }
@@ -45,15 +50,59 @@ impl<'a> ResearchStep<'a> {
         Self { ctx }
     }
 
+    /// Returns `Some(number)` when groupwise research is on and `task` has a group number.
+    fn group_number(&self, task: &Task) -> Option<String> {
+        self.ctx
+            .settings()
+            .groupwise_research
+            .then(|| task.group_number().map(|s| s.to_string()))
+            .flatten()
+    }
+
+    /// Returns the pending tasks of the given group number, in file order.
+    /// The current task is included and appears once using the passed-in object.
+    fn group_tasks(&self, number: &str) -> Vec<Task> {
+        let all_pending = self.ctx.pending_tasks();
+        all_pending
+            .into_iter()
+            .filter(|t| t.group_number() == Some(number.to_string()))
+            .collect()
+    }
+
     /// The outcome when no session runs: a reusable report or the Simple
     /// skip. Pure: no notices, no writes, so `run` can redo it as its first
     /// check.
     fn without_session(&self, task: &Task) -> Option<ResearchOutcome> {
-        // A fresh report on disk is reused: no session.
+        // Groupwise research mode: try to reuse the group report first.
+        if let Some(number) = self.group_number(task) {
+            let path = self.ctx.group_research_path(&number);
+            if let Some(saved) = SavedGroupReport::load(&path)
+                && saved.covers(task)
+            {
+                // Prepend the group context preamble
+                let preamble = format!(
+                    "This report covers all pending tasks of group {} at once. \
+Your task is only {}; use what bears on it.\n\n",
+                    number, task.id
+                );
+                return Some(ResearchOutcome::Report(preamble + &saved.report));
+            }
+            // Group mode but no reusable report: check if we should skip
+            let group_tasks = self.group_tasks(&number);
+            if self.ctx.settings().skip_research_for_simple
+                && group_tasks
+                    .iter()
+                    .all(|t| complexity::classify(&t.description) == Complexity::Simple)
+            {
+                return Some(ResearchOutcome::Skipped);
+            }
+            return None;
+        }
+
+        // Standard per-task mode: reuse per-task report or skip for simple.
         if let Some(report) = reusable_research_report(self.ctx, &task.id) {
             return Some(ResearchOutcome::Report(report));
         }
-        // A Simple task skips the step when the key says so.
         if self.ctx.settings().skip_research_for_simple
             && complexity::classify(&task.description) == Complexity::Simple
         {
@@ -64,7 +113,9 @@ impl<'a> ResearchStep<'a> {
 
     /// Whether `run` would start a research session for `task` (the build
     /// pipeline asks before its research-tile update; the check is
-    /// deterministic next to `run`'s own).
+    /// deterministic next to `run`'s own). In group mode, a reused report
+    /// leaves the tile inactive but still counts as `R` (the report is
+    /// returned with the group preamble).
     pub(crate) fn runs_session(&self, task: &Task) -> bool {
         self.without_session(task).is_none()
     }
@@ -79,7 +130,22 @@ impl<'a> ResearchStep<'a> {
             }
             return outcome;
         }
-        let agent = ResearchAgent::new(task);
+
+        // Check if we're in group mode
+        let group_number = self.group_number(task);
+        let is_group_mode = group_number.is_some();
+
+        // Get the group tasks before the session starts, so the saved hashes match what the agent saw
+        let group_tasks = group_number
+            .as_ref()
+            .map(|n| self.group_tasks(n))
+            .unwrap_or_default();
+
+        let agent = if is_group_mode {
+            ResearchAgent::group(group_tasks.clone())
+        } else {
+            ResearchAgent::new(task)
+        };
         let (provider, model) = self.ctx.for_role(agent.role());
         let (exit, record) = run_stage(
             self.ctx,
@@ -131,10 +197,46 @@ impl<'a> ResearchStep<'a> {
             record.failure("empty report").write(&outcome);
             return outcome;
         }
-        write_research_report(self.ctx, &task.id, &report);
-        let outcome = ResearchOutcome::Report(report);
-        record.write(&outcome);
-        outcome
+
+        // In group mode, save both the task directory report and the shared group report
+        if is_group_mode {
+            let number = group_number.as_ref().unwrap();
+            // Write the readable copy to the task directory
+            write_research_report(self.ctx, &format!("group-{number}"), &report);
+            // Save the group report with the covered task hashes
+            let covered: Vec<(String, String)> = group_tasks
+                .iter()
+                .map(|t| (t.id.clone(), t.description_hash()))
+                .collect();
+            let saved = SavedGroupReport {
+                covered,
+                report: report.clone(),
+            };
+            let path = self.ctx.group_research_path(number);
+            if let Err(error) = saved.save(&path) {
+                self.ctx.notice(
+                    NoticeLevel::Warning,
+                    format!(
+                        "cannot write group research record {}: {error}",
+                        path.display()
+                    ),
+                );
+            }
+            // Return the report with the group preamble
+            let preamble = format!(
+                "This report covers all pending tasks of group {} at once. \
+Your task is only {}; use what bears on it.\n\n",
+                number, task.id
+            );
+            let outcome = ResearchOutcome::Report(preamble + &report);
+            record.write(&outcome);
+            outcome
+        } else {
+            write_research_report(self.ctx, &task.id, &report);
+            let outcome = ResearchOutcome::Report(report);
+            record.write(&outcome);
+            outcome
+        }
     }
 }
 

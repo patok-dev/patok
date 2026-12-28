@@ -992,7 +992,7 @@ fn down_scrolls_only_once_the_cursor_is_four_rows_above_the_bottom() {
     assert!(!screen.contains("Close settings"), "{screen}");
     // From the margin on, each Down advances the offset by one, keeping the
     // cursor exactly 4 rows above the bottom edge (viewport row 15).
-    for (focus, scroll) in (16..=44).map(|focus| (focus, focus - 15)) {
+    for (focus, scroll) in (16..=45).map(|focus| (focus, focus - 15)) {
         press(&mut app, KeyCode::Down);
         let screen = draw(&app, W, H);
         assert_eq!(app.overlay.focus, focus);
@@ -1000,13 +1000,13 @@ fn down_scrolls_only_once_the_cursor_is_four_rows_above_the_bottom() {
         assert_eq!(focus - scroll, 15);
         assert_cursor_visible(&app, &screen, 20);
     }
-    // The list-end clamp: the offset stops at 29 and the cursor rides the last
+    // The list-end clamp: the offset stops at 30 and the cursor rides the last
     // rows down to the bottom edge.
-    for focus in 45..=48 {
+    for focus in 46..=49 {
         press(&mut app, KeyCode::Down);
         let screen = draw(&app, W, H);
         assert_eq!(app.overlay.focus, focus);
-        assert_eq!(app.overlay.scroll.get(), 29, "focus {focus}");
+        assert_eq!(app.overlay.scroll.get(), 30, "focus {focus}");
         assert_cursor_visible(&app, &screen, 20);
     }
     assert!(draw(&app, W, H).contains("update channel"));
@@ -1016,25 +1016,25 @@ fn down_scrolls_only_once_the_cursor_is_four_rows_above_the_bottom() {
 fn up_scrolls_only_once_the_cursor_is_four_rows_below_the_top() {
     let mut app = open();
     // Walk to the last row first, drawing every step; the offset ends at its
-    // maximum (29) with the last entry row in view.
-    for _ in 0..48 {
+    // maximum (30) with the last entry row in view.
+    for _ in 0..49 {
         press(&mut app, KeyCode::Down);
         draw(&app, W, H);
     }
-    assert_eq!(app.overlay.focus, 48);
-    assert_eq!(app.overlay.scroll.get(), 29);
+    assert_eq!(app.overlay.focus, 49);
+    assert_eq!(app.overlay.scroll.get(), 30);
     // Up from the bottom keeps the view stationary while the cursor has room:
     // it climbs from viewport row 19 down to 4 -- 4 rows below the top edge.
-    for focus in (33..=47).rev() {
+    for focus in (35..=48).rev() {
         press(&mut app, KeyCode::Up);
         let screen = draw(&app, W, H);
         assert_eq!(app.overlay.focus, focus);
-        assert_eq!(app.overlay.scroll.get(), 29, "focus {focus}");
+        assert_eq!(app.overlay.scroll.get(), 30, "focus {focus}");
         assert_cursor_visible(&app, &screen, 20);
     }
     // Past the margin the offset decreases one row per Up press, keeping the
     // cursor exactly 4 rows below the top edge (viewport row 4).
-    for (focus, scroll) in (4..=32).rev().map(|focus| (focus, focus - 4)) {
+    for (focus, scroll) in (4..=34).rev().map(|focus| (focus, focus - 4)) {
         press(&mut app, KeyCode::Up);
         let screen = draw(&app, W, H);
         assert_eq!(app.overlay.focus, focus);
@@ -1102,7 +1102,7 @@ fn hovering_the_bottom_row_scrolls_the_list_like_the_down_key() {
         assert!(app.overlay.focus - app.overlay.scroll.get() < usize::from(list.height));
     }
     assert_eq!(app.overlay.focus, len - 1);
-    assert_eq!(app.overlay.scroll.get(), 29);
+    assert_eq!(app.overlay.scroll.get(), 30);
 
     // The hovered row's selection marker is on screen at the walk's end.
     let screen = draw(&app, W, H);
@@ -1203,11 +1203,11 @@ fn the_margin_holds_with_sections_folded() {
 fn the_cursor_stays_visible_after_jumps_and_folds() {
     let mut app = open();
     // At H = 24 the list is 12 rows (a 20-row body minus the help box under it,
-    // T85.1) and the expanded row model 49 rows, so a PageDown jumps the cursor
+    // T85.1) and the expanded row model 50 rows, so a PageDown jumps the cursor
     // far past the stationary band; every draw must pull the stale offset along.
     let screen = draw(&app, W, 24);
     assert_cursor_visible(&app, &screen, 12);
-    for (focus, scroll) in [(10, 3), (20, 13), (30, 23), (40, 33), (48, 37)] {
+    for (focus, scroll) in [(10, 3), (20, 13), (30, 23), (40, 33), (49, 38)] {
         press(&mut app, KeyCode::PageDown);
         let screen = draw(&app, W, 24);
         assert_eq!(app.overlay.focus, focus);
@@ -1251,8 +1251,8 @@ fn the_cursor_stays_visible_after_jumps_and_folds() {
         press(&mut app, KeyCode::Down);
     }
     let screen = draw(&app, W, 24);
-    assert_eq!(app.overlay.visible().len(), 49);
-    assert_eq!(app.overlay.scroll.get(), 37);
+    assert_eq!(app.overlay.visible().len(), 50);
+    assert_eq!(app.overlay.scroll.get(), 38);
     assert_cursor_visible(&app, &screen, 12);
 }
 

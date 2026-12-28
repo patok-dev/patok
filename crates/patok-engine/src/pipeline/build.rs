@@ -274,8 +274,8 @@ impl<'a> BuildPipeline<'a> {
 
     /// Deletes the open-group record when the group's last task completed its
     /// review validated; a failed review keeps it so the rerun still diffs
-    /// the whole group. A task outside the current group (or without a
-    /// leading number) closes nothing.
+    /// the whole group. Also deletes the group research record. A task
+    /// outside the current group (or without a leading number) closes nothing.
     fn close_group(&self, task: &Task) {
         let number = task.group_number();
         if number.is_none() || self.ctx.group_number() != number {
@@ -284,6 +284,15 @@ impl<'a> BuildPipeline<'a> {
         let path = self.ctx.open_group_path();
         if let Err(error) = group::OpenGroup::clear(path) {
             tracing::warn!("cannot delete the open group {}: {error}", path.display());
+        }
+        // Delete the group research record regardless of the groupwise_research setting,
+        // so no stale file is left after a toggle.
+        let group_research_path = self.ctx.group_research_path(&number.unwrap());
+        if let Err(error) = group::SavedGroupReport::clear(&group_research_path) {
+            tracing::warn!(
+                "cannot delete the group research record {}: {error}",
+                group_research_path.display()
+            );
         }
     }
 

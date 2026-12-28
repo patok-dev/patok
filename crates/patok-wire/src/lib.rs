@@ -537,6 +537,7 @@ daemon_wire_table! {
         [bool "skip_research_for_simple" SkipResearchForSimple]
         [bool "skip_review_for_simple" SkipReviewForSimple]
         [uint "review_confidence_threshold" ReviewConfidenceThreshold]
+        [bool "groupwise_research" GroupwiseResearch]
         [bool "groupwise_review" GroupwiseReview]
         [bool "review_in_loop" ReviewInLoop]
         [uint "review_multipass_threshold" ReviewMultipassThreshold]

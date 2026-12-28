@@ -17,23 +17,44 @@ read-only shell commands, but you must not edit any project files. \
 Return your research report as your final message, opening with the investigation questions \
 you pursued and then the answers to them.";
 
+/// The shared report rules: questions, answers with citations, and additional findings.
+const REPORT_RULES: &str = "1. Open with a numbered list of 3 to 5 investigation questions you pursued -- \
+questions about what the codebase currently does (existing conventions, the files and modules \
+the task touches, test and build conventions), not about how to implement the task, and each \
+answerable from this project alone.\n\
+2. Answer every question with what exists today, citing the file paths and lines your \
+answer rests on. Answer \"not found\" when the project has nothing to show; never speculate.\n\
+3. End with a brief additional-findings section: anything worth knowing that no \
+question captured.\n\n\
+Report what exists, not what should exist. The report is your final message.";
+
 fn research(task: &Task) -> String {
     format!(
         "Investigate the task below and return a research report for the planner who will plan it.\n\n\
          Task {id}: {description}\n\n\
          The full task list is in {TASK_FILE} for context; treat it as read-only.\n\n\
-         Your report, returned as your final message:\n\
-         1. Open with a numbered list of 3 to 5 investigation questions you pursued -- \
-questions about what the codebase currently does (existing conventions, the files and modules \
-the task touches, test and build conventions), not about how to implement the task, and each \
-answerable from this project alone.\n\
-         2. Answer every question with what exists today, citing the file paths and lines your \
-answer rests on. Answer \"not found\" when the project has nothing to show; never speculate.\n\
-         3. End with a brief additional-findings section: anything worth knowing that no \
-question captured.\n\n\
-         Report what exists, not what should exist. The report is your final message.",
+         Your report, returned as your final message:\n\n{rules}",
         id = task.id,
         description = task.description,
+        rules = REPORT_RULES,
+    )
+}
+
+/// The group research prompt: one report covering all pending tasks of the group.
+fn group_research(tasks: &[Task]) -> String {
+    let task_lines: String = tasks
+        .iter()
+        .map(|t| format!("T{}: {}", t.id, t.description))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "Investigate the group of tasks below and return a research report for the planner.\n\n\
+         Tasks:\n\
+         {task_lines}\n\n\
+         The full task list is in {TASK_FILE} for context; treat it as read-only.\n\n\
+         Your report, returned as your final message, covers all tasks of the group at once,\n         for planners who will take them one at a time.\n\n{rules}",
+        task_lines = task_lines,
+        rules = REPORT_RULES,
     )
 }
 
@@ -97,12 +118,20 @@ fn research_queue_scan() -> String {
 /// warning stays in the stage, so this agent's own gate is trivial
 /// acceptance.
 pub(crate) struct ResearchAgent {
-    task: Task,
+    tasks: Vec<Task>,
 }
 
 impl ResearchAgent {
     pub(crate) fn new(task: &Task) -> Self {
-        Self { task: task.clone() }
+        Self {
+            tasks: vec![task.clone()],
+        }
+    }
+
+    /// Creates a research agent for a group of tasks. The agent investigates
+    /// all tasks together and produces one report covering all of them.
+    pub(crate) fn group(tasks: Vec<Task>) -> Self {
+        Self { tasks }
     }
 }
 
@@ -118,7 +147,11 @@ impl Agent for ResearchAgent {
     }
 
     fn user_prompt(&self) -> String {
-        research(&self.task)
+        if self.tasks.len() == 1 {
+            research(&self.tasks[0])
+        } else {
+            group_research(&self.tasks)
+        }
     }
 
     fn label(&self) -> String {
@@ -274,5 +307,42 @@ Finish with your research report as your final message, opening with the investi
             assert!(p.contains(&queue_guidelines()));
             assert!(!p.contains("<M+1>"));
         }
+    }
+
+    #[test]
+    fn the_group_research_prompt_lists_all_tasks_and_asks_for_one_report() {
+        let tasks = vec![
+            Task {
+                id: "T1.1".into(),
+                origin: Some('T'),
+                description: "first description".into(),
+                done: false,
+                line: 1,
+                raw: "- [ ] T1.1: first description".into(),
+            },
+            Task {
+                id: "T1.2".into(),
+                origin: Some('T'),
+                description: "second description".into(),
+                done: false,
+                line: 2,
+                raw: "- [ ] T1.2: second description".into(),
+            },
+        ];
+        let p = group_research(&tasks);
+        assert!(p.contains("Tasks:"));
+        assert!(p.contains("T1.1: first description"));
+        assert!(p.contains("T1.2: second description"));
+        assert!(p.contains("covers all tasks of the group at once"));
+        assert!(p.contains("for planners who will take them one at a time"));
+        assert!(p.contains("3 to 5 investigation questions"));
+        assert!(!p.contains("\\n"));
+    }
+
+    #[test]
+    fn report_rules_are_shared() {
+        assert!(REPORT_RULES.contains("3 to 5 investigation questions"));
+        assert!(REPORT_RULES.contains("citing the file paths and lines"));
+        assert!(REPORT_RULES.contains("additional-findings section"));
     }
 }
