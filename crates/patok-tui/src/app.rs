@@ -647,6 +647,8 @@ pub struct App {
     /// attach snapshot and updated by every `ModelCatalogChanged`. Read by the model
     /// picker (T4.3); a provider without an entry has not been discovered.
     pub model_catalog: BTreeMap<String, ProviderCatalog>,
+    /// The selected non-default profile name, or `None` for the default profile.
+    pub profile: Option<String>,
 }
 
 impl App {
@@ -713,6 +715,7 @@ impl App {
                 .into_iter()
                 .map(|catalog| (catalog.provider.clone(), catalog))
                 .collect(),
+            profile: snapshot.profile.clone(),
         };
         for event in snapshot.recent {
             app.apply(event);
@@ -735,6 +738,9 @@ impl App {
             app.clock.session_start.get_or_insert(now);
             app.clock.overall_start.get_or_insert(now);
         }
+        // After replaying recent events, restore the snapshot profile to ensure an
+        // older replayed event does not override the current one.
+        app.profile = snapshot.profile.clone();
         app.focus = app.state_focus();
         app
     }

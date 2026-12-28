@@ -120,8 +120,8 @@ impl Engine {
         field: &str,
         value: SettingValue,
     ) -> Result<ApplyTiming, String> {
-        let central = self.central();
-        let profile = central.settings.profile.clone();
+        // Capture the profile name before holding the lock, so the guard drops at the end of the statement
+        let profile = { self.central().settings.profile.clone() };
 
         if profile.as_ref().is_some_and(|p| !p.is_empty()) && patok_config::is_profile_key(field) {
             // Save to the active profile
@@ -149,22 +149,26 @@ impl Engine {
     /// - For add: create a new profile with the current profile's effective settings
     /// - For rename/delete: reject if the profile is defined in an override file
     /// - Selecting a non-existent profile is accepted (the config will warn on reload)
-    pub fn apply_profile_action(&self, action: patok_core::settings::ProfileAction) -> Result<(), String> {
+    pub fn apply_profile_action(
+        &self,
+        action: patok_core::settings::ProfileAction,
+    ) -> Result<(), String> {
         use patok_core::settings::ProfileAction::*;
 
-        let central = self.central();
-        
+        // Check dirty and override state in a block so the guard drops before reload
+        let (dirty, has_override) = {
+            let central = self.central();
+            (central.dirty, central.overrides.contains_key("profile"))
+        };
+
         // Reject if overlay has dirty changes
-        if central.dirty {
+        if dirty {
             return Err("Save or discard the drafted changes first".to_string());
         }
 
         // Reject if profile is overridden
-        if central.overrides.contains_key("profile") {
-            return Err(format!(
-                "profile is set by \"{}\" and cannot be changed",
-                central.overrides.get("profile").map(|s| s.as_str()).unwrap_or("override")
-            ));
+        if has_override {
+            return Err("profile is set by an override and cannot be changed".to_string());
         }
 
         // Load fresh daemon config to get current state
@@ -188,17 +192,13 @@ impl Engine {
                     }
                 }
                 // Set the profile field
-                select_daemon_profile(
-                    &self.inner.config.config_files,
-                    profile_name.as_deref(),
-                )
-                .map_err(|error| error.message)?;
+                select_daemon_profile(&self.inner.config.config_files, profile_name.as_deref())
+                    .map_err(|error| error.message)?;
             }
             Add(name) => {
                 // Validate the profile name
                 let existing_profiles: Vec<String> = loaded.profiles.keys().cloned().collect();
-                let validated_name = validate_profile_name(&name, &existing_profiles)
-                    .map_err(|e| e)?;
+                let validated_name = validate_profile_name(&name, &existing_profiles)?;
 
                 // Get the current profile's keys and values
                 // If there's an active profile, use its keys; otherwise use default_keys
@@ -245,8 +245,7 @@ impl Engine {
             Rename { from, to } => {
                 // Validate the new name
                 let existing_profiles: Vec<String> = loaded.profiles.keys().cloned().collect();
-                let validated_to = validate_profile_name(&to, &existing_profiles)
-                    .map_err(|e| e)?;
+                let validated_to = validate_profile_name(&to, &existing_profiles)?;
 
                 // Check if the profile exists
                 let trimmed_from = from.trim();
@@ -255,55 +254,48 @@ impl Engine {
                 }
 
                 // Check if the profile is defined in an override file
-                if let Some(profile_info) = loaded.profiles.get(trimmed_from) {
-                    if !profile_info.override_files.is_empty() {
-                        return Err(format!(
-                            "profile \"{}\" is defined in {} and cannot be renamed",
-                            trimmed_from,
-                            profile_info.override_files.join(", ")
-                        ));
-                    }
+                if let Some(profile_info) = loaded.profiles.get(trimmed_from)
+                    && !profile_info.override_files.is_empty()
+                {
+                    return Err(format!(
+                        "profile \"{}\" is defined in {} and cannot be renamed",
+                        trimmed_from,
+                        profile_info.override_files.join(", ")
+                    ));
                 }
 
-                rename_daemon_profile(
-                    &self.inner.config.config_files,
-                    &from,
-                    &validated_to,
-                )
-                .map_err(|error| error.message)?;
+                rename_daemon_profile(&self.inner.config.config_files, &from, &validated_to)
+                    .map_err(|error| error.message)?;
             }
             Delete(name) => {
                 let trimmed = name.trim();
-                
+
                 // Check if the profile exists
                 if !loaded.profiles.contains_key(trimmed) {
                     return Err(format!("profile \"{}\" does not exist", trimmed));
                 }
 
                 // Check if the profile is defined in an override file
-                if let Some(profile_info) = loaded.profiles.get(trimmed) {
-                    if !profile_info.override_files.is_empty() {
-                        return Err(format!(
-                            "profile \"{}\" is defined in {} and cannot be deleted",
-                            trimmed,
-                            profile_info.override_files.join(", ")
-                        ));
-                    }
+                if let Some(profile_info) = loaded.profiles.get(trimmed)
+                    && !profile_info.override_files.is_empty()
+                {
+                    return Err(format!(
+                        "profile \"{}\" is defined in {} and cannot be deleted",
+                        trimmed,
+                        profile_info.override_files.join(", ")
+                    ));
                 }
 
                 // Check if this is the active profile
-                if let Some(ref active) = loaded.settings.profile {
-                    if active.trim() == trimmed {
-                        // Delete will also clear the profile selection
-                        // This is allowed per the plan
-                    }
+                if let Some(ref active) = loaded.settings.profile
+                    && active.trim() == trimmed
+                {
+                    // Delete will also clear the profile selection
+                    // This is allowed per the plan
                 }
 
-                delete_daemon_profile(
-                    &self.inner.config.config_files,
-                    &name,
-                )
-                .map_err(|error| error.message)?;
+                delete_daemon_profile(&self.inner.config.config_files, &name)
+                    .map_err(|error| error.message)?;
             }
         }
 
@@ -347,11 +339,19 @@ impl Engine {
         for warning in warnings {
             tracing::warn!("{warning}");
         }
-        let (changed, overrides_changed, assigned, profiles_changed, active_profile) = {
+        let (
+            changed,
+            overrides_changed,
+            assigned,
+            profiles_changed,
+            active_profile,
+            _old_active_profile,
+        ) = {
             let mut central = self.central();
             let old_settings = std::mem::replace(&mut central.settings, new.clone());
             let old_overrides = std::mem::replace(&mut central.overrides, overrides.clone());
             let old_profiles = std::mem::replace(&mut central.profiles, profiles.clone());
+            let old_active_profile = old_settings.profile.clone();
             if self.inner.resolver.is_some() {
                 central.provider_name = new.builder_provider.to_string();
                 central.model = new.builder_model.clone().filter(|m| !m.is_empty());
@@ -360,8 +360,9 @@ impl Engine {
                 daemon_changed_fields(&old_settings, &new),
                 old_overrides != overrides,
                 newly_assigned_kinds(&old_settings, &new),
-                old_profiles != profiles,
+                old_profiles != profiles || old_active_profile != new.profile,
                 new.profile.clone(),
+                old_active_profile,
             )
         };
         let mut state = self.state();
@@ -375,7 +376,12 @@ impl Engine {
         // the next build-loop start.
         // Emit OverridesChanged first if the override map changed
         if overrides_changed {
-            self.emit_locked(&mut state, EngineEvent::OverridesChanged { overrides: overrides.clone() });
+            self.emit_locked(
+                &mut state,
+                EngineEvent::OverridesChanged {
+                    overrides: overrides.clone(),
+                },
+            );
         }
         // Emit ProfilesChanged if profiles or active profile changed
         if profiles_changed {

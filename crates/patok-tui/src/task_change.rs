@@ -160,7 +160,7 @@ mod tests {
     fn app_with(text: &str) -> App {
         App::new(
             Snapshot {
-                project_dir: "/home/user/demo".into(),
+                project_dir: "/home/Zeal/dev/context/patok-review/src/patok".into(),
                 phase: Phase::Startup,
                 tasks: patok_core::task::parse(text),
                 current_task: None,
@@ -170,6 +170,8 @@ mod tests {
                 model: String::new(),
                 settings: BTreeMap::new(),
                 overrides: Default::default(),
+                profiles: vec![],
+                profile: None,
                 pipeline: PipelineState::today(),
                 model_catalog: Vec::new(),
                 recent: vec![],

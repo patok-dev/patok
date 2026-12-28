@@ -394,6 +394,8 @@ mod tests {
                 model: String::new(),
                 settings: Default::default(),
                 overrides: Default::default(),
+                profiles: vec![],
+                profile: None,
                 pipeline: Default::default(),
                 model_catalog: Vec::new(),
                 recent: vec![],

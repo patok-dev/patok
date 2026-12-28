@@ -120,6 +120,8 @@ mod tests {
                 model: String::new(),
                 settings: BTreeMap::new(),
                 overrides: Default::default(),
+                profiles: vec![],
+                profile: None,
                 pipeline: PipelineState::today(),
                 model_catalog: Vec::new(),
                 recent: vec![],

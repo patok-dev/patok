@@ -29,9 +29,9 @@ pub use daemon::{
 };
 use patok_providers::ProviderName;
 pub use persist::{
-    PersistError, create_daemon_profile, daemon_apply_timing, daemon_changed_fields, daemon_readout,
-    delete_daemon_profile, rename_daemon_profile, select_daemon_profile, set_daemon_field,
-    set_daemon_profile_field, set_tui_field,
+    PersistError, create_daemon_profile, daemon_apply_timing, daemon_changed_fields,
+    daemon_readout, delete_daemon_profile, rename_daemon_profile, select_daemon_profile,
+    set_daemon_field, set_daemon_profile_field, set_tui_field,
 };
 pub use review::Severity;
 pub use schema::{daemon_json_schema, tui_json_schema};

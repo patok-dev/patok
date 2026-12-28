@@ -1733,10 +1733,10 @@ pub fn load_daemon(
 
     // Track override source for the profile field itself before consuming top_level_layers
     for (source, layer) in &top_level_layers {
-        if layer.profile.is_some() {
-            if let Some(source_str) = source {
-                overrides.insert("profile".to_string(), source_str.clone());
-            }
+        if layer.profile.is_some()
+            && let Some(source_str) = source
+        {
+            overrides.insert("profile".to_string(), source_str.clone());
         }
     }
 
@@ -1751,7 +1751,7 @@ pub fn load_daemon(
         }
         merged = merge(merged, layer);
     }
-    
+
     // Save the merged top-level layer before profile application for default_keys
     let merged_before_profile = merged.clone();
 
@@ -1888,30 +1888,33 @@ pub fn load_daemon(
     for (profile_name, profile_parts) in &all_profiles {
         let mut keys = Vec::new();
         let mut override_files = Vec::new();
-        
+
         // Merge the profile layers and collect keys
         let mut profile_merged = DaemonLayer::default();
         for (source, layer) in profile_parts {
             // Collect override files (non-None sources)
-            if let Some(file) = source {
-                if !override_files.contains(file) {
-                    override_files.push(file.clone());
-                }
+            if let Some(file) = source
+                && !override_files.contains(file)
+            {
+                override_files.push(file.clone());
             }
             profile_merged = merge(profile_merged, layer.clone());
         }
-        
+
         // Collect which keys this profile sets
         for &key in &PROFILE_KEYS {
             if layer_sets(&profile_merged, key) {
                 keys.push(key.to_string());
             }
         }
-        
-        profiles_map.insert(profile_name.clone(), ProfileInfo {
-            keys,
-            override_files,
-        });
+
+        profiles_map.insert(
+            profile_name.clone(),
+            ProfileInfo {
+                keys,
+                override_files,
+            },
+        );
     }
 
     // Build default_keys: keys set in the top-level merged layer before profile application

@@ -653,7 +653,9 @@ pub fn discover_models_from_proto(command: &DiscoverModels) -> &str {
 use patok_proto::{ProfileCommand, RenameProfile};
 
 /// The `ProfileCommand` for the given action, the shell direction.
-pub fn profile_to_proto(action: patok_core::settings::ProfileAction) -> Option<command_request::Action> {
+pub fn profile_to_proto(
+    action: patok_core::settings::ProfileAction,
+) -> Option<command_request::Action> {
     use patok_core::settings::ProfileAction::*;
     match action {
         Select(profile) => Some(command_request::Action::Profile(ProfileCommand {
@@ -665,10 +667,9 @@ pub fn profile_to_proto(action: patok_core::settings::ProfileAction) -> Option<c
             action: Some(patok_proto::profile_command::Action::Add(name)),
         })),
         Rename { from, to } => Some(command_request::Action::Profile(ProfileCommand {
-            action: Some(patok_proto::profile_command::Action::Rename(RenameProfile {
-                from,
-                to,
-            })),
+            action: Some(patok_proto::profile_command::Action::Rename(
+                RenameProfile { from, to },
+            )),
         })),
         Delete(name) => Some(command_request::Action::Profile(ProfileCommand {
             action: Some(patok_proto::profile_command::Action::Delete(name)),
@@ -683,20 +684,20 @@ pub fn profile_from_proto(command: &ProfileCommand) -> Option<patok_core::settin
     match &command.action {
         Some(patok_proto::profile_command::Action::Select(s)) => {
             let name = s.trim().to_string();
-            Some(Select(if name.is_empty() || name.eq_ignore_ascii_case("default") {
-                None
-            } else {
-                Some(name)
-            }))
+            Some(Select(
+                if name.is_empty() || name.eq_ignore_ascii_case("default") {
+                    None
+                } else {
+                    Some(name)
+                },
+            ))
         }
         Some(patok_proto::profile_command::Action::Add(s)) => Some(Add(s.trim().to_string())),
         Some(patok_proto::profile_command::Action::Rename(r)) => Some(Rename {
             from: r.from.trim().to_string(),
             to: r.to.trim().to_string(),
         }),
-        Some(patok_proto::profile_command::Action::Delete(s)) => {
-            Some(Delete(s.trim().to_string()))
-        }
+        Some(patok_proto::profile_command::Action::Delete(s)) => Some(Delete(s.trim().to_string())),
         None => None,
     }
 }

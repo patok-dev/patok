@@ -5,7 +5,9 @@ mod support;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use patok_core::event::{AgentEvent, EngineEvent, Phase, SessionOutcome, TaskOutcome, Usage};
+use patok_core::event::{
+    AgentEvent, EngineEvent, Phase, SessionOutcome, Snapshot, TaskOutcome, Usage,
+};
 use patok_core::pipeline::PipelineState;
 use patok_core::task;
 use patok_tui::{
@@ -557,6 +559,110 @@ fn the_rail_follows_the_terminal_width() {
     }
     // The line only clips below the minimum.
     assert_eq!(first(30), "─ Stopped ─── R > P > B > R");
+}
+
+/// A snapshot profile starts the first row with the profile segment.
+#[test]
+fn a_snapshot_profile_starts_the_first_row_with_profile() {
+    let app = App::new(
+        support::snapshot("## Phase 1\n- [ ] T1.1: x\n")
+            .profile(Some("cheap"))
+            .build(),
+        "0.1.0".into(),
+    );
+    let drawn = draw(&app, 80, 14);
+    let first_line = drawn.lines().next().unwrap();
+    assert!(first_line.starts_with("─ Stopped ─ sprint ─ cheap ───"));
+}
+
+/// A 12-character profile name shows as truncated (9 chars + …).
+#[test]
+fn a_twelve_char_profile_shows_as_truncated() {
+    let app = App::new(
+        support::snapshot("## Phase 1\n- [ ] T1.1: x\n")
+            .profile(Some("twelve-chars"))
+            .build(),
+        "0.1.0".into(),
+    );
+    let drawn = draw(&app, 80, 14);
+    let first_line = drawn.lines().next().unwrap();
+    assert!(first_line.contains("twelve-ch…"));
+}
+
+/// A ProfilesChanged event with active profile updates the rail.
+#[test]
+fn profiles_changed_with_active_updates_the_rail() {
+    let mut app = app();
+    // Initially no profile
+    let drawn = draw(&app, 80, 14);
+    let first_line = drawn.lines().next().unwrap();
+    assert!(!first_line.contains("cheap"));
+
+    // Apply ProfilesChanged with active profile
+    app.apply(EngineEvent::ProfilesChanged {
+        profiles: vec!["alpha".into(), "cheap".into()],
+        active: Some("cheap".into()),
+    });
+    let drawn = draw(&app, 80, 14);
+    let first_line = drawn.lines().next().unwrap();
+    assert!(first_line.contains("─ cheap"));
+}
+
+/// A ProfilesChanged event with active None removes the profile segment.
+#[test]
+fn profiles_changed_with_none_removes_the_profile_segment() {
+    let mut app = App::new(
+        support::snapshot("## Phase 1\n- [ ] T1.1: x\n")
+            .profile(Some("cheap"))
+            .build(),
+        "0.1.0".into(),
+    );
+    // Initially has profile
+    let drawn = draw(&app, 80, 14);
+    let first_line = drawn.lines().next().unwrap();
+    assert!(first_line.contains("─ cheap"));
+
+    // Apply ProfilesChanged with no active profile
+    app.apply(EngineEvent::ProfilesChanged {
+        profiles: vec!["alpha".into(), "cheap".into()],
+        active: None,
+    });
+    let drawn = draw(&app, 80, 14);
+    let first_line = drawn.lines().next().unwrap();
+    assert!(!first_line.contains("cheap"));
+}
+
+/// A snapshot profile wins over a different one in a replayed recent event.
+#[test]
+fn a_snapshot_profile_wins_over_replayed_event() {
+    let app = App::new(
+        Snapshot {
+            project_dir: "/home/user/demo".into(),
+            phase: Phase::Startup,
+            tasks: task::parse("## Phase 1\n- [ ] T1.1: x\n"),
+            current_task: None,
+            planning: false,
+            discovering: false,
+            provider: String::new(),
+            model: String::new(),
+            settings: BTreeMap::new(),
+            overrides: BTreeMap::new(),
+            profiles: vec!["old".into(), "new".into()],
+            profile: Some("new".into()),
+            pipeline: PipelineState::today(),
+            model_catalog: Vec::new(),
+            recent: vec![EngineEvent::ProfilesChanged {
+                profiles: vec!["old".into(), "new".into()],
+                active: Some("old".into()),
+            }],
+        },
+        "0.1.0".into(),
+    );
+    // The snapshot profile should win, not the replayed event's old profile
+    let drawn = draw(&app, 80, 14);
+    let first_line = drawn.lines().next().unwrap();
+    assert!(first_line.contains("─ new"));
+    assert!(!first_line.contains("─ old"));
 }
 
 #[test]

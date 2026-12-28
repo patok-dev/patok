@@ -972,8 +972,8 @@ fn assert_cursor_visible(app: &App, screen: &str, height: usize) {
 fn down_scrolls_only_once_the_cursor_is_four_rows_above_the_bottom() {
     let mut app = open();
     // At W = 100, H = 40 the modal's body is 28 rows; the help box under the
-    // list (T85.1) leaves the list 20 rows, and the expanded row model is 43
-    // rows (after removing orchestrator_provider and orchestrator_model), so the bottom edge of the viewport is viewport row 19 and the
+    // list (T85.1) leaves the list 20 rows, and the expanded row model is 49
+    // rows (including the five extra_agents rows), so the bottom edge of the viewport is viewport row 19 and the
     // 4-row margin sits at row 15.
     let screen = draw(&app, W, H);
     assert_eq!(app.overlay.scroll.get(), 0);
@@ -992,7 +992,7 @@ fn down_scrolls_only_once_the_cursor_is_four_rows_above_the_bottom() {
     assert!(!screen.contains("Close settings"), "{screen}");
     // From the margin on, each Down advances the offset by one, keeping the
     // cursor exactly 4 rows above the bottom edge (viewport row 15).
-    for (focus, scroll) in (16..=39).map(|focus| (focus, focus - 15)) {
+    for (focus, scroll) in (16..=44).map(|focus| (focus, focus - 15)) {
         press(&mut app, KeyCode::Down);
         let screen = draw(&app, W, H);
         assert_eq!(app.overlay.focus, focus);
@@ -1000,13 +1000,13 @@ fn down_scrolls_only_once_the_cursor_is_four_rows_above_the_bottom() {
         assert_eq!(focus - scroll, 15);
         assert_cursor_visible(&app, &screen, 20);
     }
-    // The list-end clamp: the offset stops at 24 and the cursor rides the last
+    // The list-end clamp: the offset stops at 29 and the cursor rides the last
     // rows down to the bottom edge.
-    for focus in 40..=43 {
+    for focus in 45..=48 {
         press(&mut app, KeyCode::Down);
         let screen = draw(&app, W, H);
         assert_eq!(app.overlay.focus, focus);
-        assert_eq!(app.overlay.scroll.get(), 24, "focus {focus}");
+        assert_eq!(app.overlay.scroll.get(), 29, "focus {focus}");
         assert_cursor_visible(&app, &screen, 20);
     }
     assert!(draw(&app, W, H).contains("update channel"));
@@ -1016,25 +1016,25 @@ fn down_scrolls_only_once_the_cursor_is_four_rows_above_the_bottom() {
 fn up_scrolls_only_once_the_cursor_is_four_rows_below_the_top() {
     let mut app = open();
     // Walk to the last row first, drawing every step; the offset ends at its
-    // maximum (26) with the last entry row in view.
-    for _ in 0..43 {
+    // maximum (29) with the last entry row in view.
+    for _ in 0..48 {
         press(&mut app, KeyCode::Down);
         draw(&app, W, H);
     }
-    assert_eq!(app.overlay.focus, 43);
-    assert_eq!(app.overlay.scroll.get(), 24);
+    assert_eq!(app.overlay.focus, 48);
+    assert_eq!(app.overlay.scroll.get(), 29);
     // Up from the bottom keeps the view stationary while the cursor has room:
     // it climbs from viewport row 19 down to 4 -- 4 rows below the top edge.
-    for focus in (28..=42).rev() {
+    for focus in (33..=47).rev() {
         press(&mut app, KeyCode::Up);
         let screen = draw(&app, W, H);
         assert_eq!(app.overlay.focus, focus);
-        assert_eq!(app.overlay.scroll.get(), 24, "focus {focus}");
+        assert_eq!(app.overlay.scroll.get(), 29, "focus {focus}");
         assert_cursor_visible(&app, &screen, 20);
     }
     // Past the margin the offset decreases one row per Up press, keeping the
     // cursor exactly 4 rows below the top edge (viewport row 4).
-    for (focus, scroll) in (4..=27).rev().map(|focus| (focus, focus - 4)) {
+    for (focus, scroll) in (4..=32).rev().map(|focus| (focus, focus - 4)) {
         press(&mut app, KeyCode::Up);
         let screen = draw(&app, W, H);
         assert_eq!(app.overlay.focus, focus);
@@ -1062,7 +1062,7 @@ fn hovering_the_bottom_row_scrolls_the_list_like_the_down_key() {
     let mut app = open();
     draw(&app, W, H);
     // At W = 100, H = 40 the help box under the list (T85.1) leaves the list
-    // 20 rows over the 44-row expanded model (after removing orchestrator rows).
+    // 20 rows over the 49-row expanded model.
     let list = app.overlay.list.get();
     assert_eq!(list.height, 20);
     let len = app.overlay.visible().len();
@@ -1102,7 +1102,7 @@ fn hovering_the_bottom_row_scrolls_the_list_like_the_down_key() {
         assert!(app.overlay.focus - app.overlay.scroll.get() < usize::from(list.height));
     }
     assert_eq!(app.overlay.focus, len - 1);
-    assert_eq!(app.overlay.scroll.get(), 24);
+    assert_eq!(app.overlay.scroll.get(), 29);
 
     // The hovered row's selection marker is on screen at the walk's end.
     let screen = draw(&app, W, H);
@@ -1112,7 +1112,7 @@ fn hovering_the_bottom_row_scrolls_the_list_like_the_down_key() {
 #[test]
 fn the_margin_holds_with_sections_folded() {
     let mut app = open();
-    // Fold the Pipeline section: 35 visible rows in a 12-row list (the 20-row
+    // Fold the Pipeline section: 40 visible rows in a 12-row list (the 20-row
     // body of a full-screen modal at H = 24 minus the help box under it,
     // T85.1), so the margin band is viewport rows 4..=7.
     focus_header(&mut app, 1);
@@ -1133,9 +1133,9 @@ fn the_margin_holds_with_sections_folded() {
     // section longer than the band.
     assert!(matches!(
         app.overlay.focused(),
-        Entry::Row(row) if row.key == "builder_provider"
+        Entry::Row(row) if row.key == "planner_model"
     ));
-    for (focus, scroll) in (8..=30).map(|focus| (focus, focus - 7)) {
+    for (focus, scroll) in (8..=35).map(|focus| (focus, focus - 7)) {
         press(&mut app, KeyCode::Down);
         let screen = draw(&app, W, 24);
         assert_eq!(app.overlay.focus, focus);
@@ -1146,27 +1146,27 @@ fn the_margin_holds_with_sections_folded() {
         // contributes its header alone, so the walk crosses straight from the
         // Pipeline header to the Timeouts header without landing on a hidden
         // row.
-        if focus == 13 {
+        if focus == 18 {
             assert_eq!(app.overlay.focused(), Entry::Header(1));
         }
-        if focus == 14 {
+        if focus == 19 {
             assert_eq!(app.overlay.focused(), Entry::Header(2));
         }
     }
-    // Focus 31-32: scroll clamps to 23 (max) because 31 - 7 = 24 > 23
-    for focus in [31, 32] {
+    // Focus 36-37: scroll clamps to 28 (max) because 36 - 7 = 29 > 28
+    for focus in [36, 37] {
         press(&mut app, KeyCode::Down);
         let screen = draw(&app, W, 24);
         assert_eq!(app.overlay.focus, focus);
-        assert_eq!(app.overlay.scroll.get(), 23, "focus {focus}");
+        assert_eq!(app.overlay.scroll.get(), 28, "focus {focus}");
         assert_cursor_visible(&app, &screen, 12);
     }
-    // The clamp: the offset stops at 23 and the cursor rides to the bottom edge.
-    for focus in 33..=34 {
+    // The clamp: the offset stops at 28 and the cursor rides to the bottom edge.
+    for focus in 38..=39 {
         press(&mut app, KeyCode::Down);
         let screen = draw(&app, W, 24);
         assert_eq!(app.overlay.focus, focus);
-        assert_eq!(app.overlay.scroll.get(), 23, "focus {focus}");
+        assert_eq!(app.overlay.scroll.get(), 28, "focus {focus}");
         assert_cursor_visible(&app, &screen, 12);
     }
     assert!(matches!(
@@ -1175,14 +1175,14 @@ fn the_margin_holds_with_sections_folded() {
     ));
     // And back up: stationary to viewport row 4, then decreasing with the same
     // 4-row margin below the top edge.
-    for focus in (28..=33).rev() {
+    for focus in (33..=38).rev() {
         press(&mut app, KeyCode::Up);
         let screen = draw(&app, W, 24);
         assert_eq!(app.overlay.focus, focus);
-        assert_eq!(app.overlay.scroll.get(), 23, "focus {focus}");
+        assert_eq!(app.overlay.scroll.get(), 28, "focus {focus}");
         assert_cursor_visible(&app, &screen, 12);
     }
-    for (focus, scroll) in (4..=27).rev().map(|focus| (focus, focus - 4)) {
+    for (focus, scroll) in (4..=32).rev().map(|focus| (focus, focus - 4)) {
         press(&mut app, KeyCode::Up);
         let screen = draw(&app, W, 24);
         assert_eq!(app.overlay.focus, focus);
@@ -1203,18 +1203,18 @@ fn the_margin_holds_with_sections_folded() {
 fn the_cursor_stays_visible_after_jumps_and_folds() {
     let mut app = open();
     // At H = 24 the list is 12 rows (a 20-row body minus the help box under it,
-    // T85.1) and the expanded row model 44 rows (after removing orchestrator rows), so a PageDown jumps the cursor
+    // T85.1) and the expanded row model 49 rows, so a PageDown jumps the cursor
     // far past the stationary band; every draw must pull the stale offset along.
     let screen = draw(&app, W, 24);
     assert_cursor_visible(&app, &screen, 12);
-    for (focus, scroll) in [(10, 3), (20, 13), (30, 23), (40, 32), (43, 32)] {
+    for (focus, scroll) in [(10, 3), (20, 13), (30, 23), (40, 33), (48, 37)] {
         press(&mut app, KeyCode::PageDown);
         let screen = draw(&app, W, 24);
         assert_eq!(app.overlay.focus, focus);
         assert_eq!(app.overlay.scroll.get(), scroll, "focus {focus}");
         assert_cursor_visible(&app, &screen, 12);
     }
-    // Folding Pipeline while scrolled to the bottom shortens the list to 35
+    // Folding Pipeline while scrolled to the bottom shortens the list to 40
     // rows: walking the focus to the header and back down with the keys keeps
     // every step visible, and the offset clamps into the shortened range.
     let header = app
@@ -1231,9 +1231,9 @@ fn the_cursor_stays_visible_after_jumps_and_folds() {
         press(&mut app, KeyCode::Down);
     }
     let screen = draw(&app, W, 24);
-    assert_eq!(app.overlay.visible().len(), 35);
-    assert_eq!(app.overlay.focus, 34);
-    assert_eq!(app.overlay.scroll.get(), 23);
+    assert_eq!(app.overlay.visible().len(), 40);
+    assert_eq!(app.overlay.focus, 39);
+    assert_eq!(app.overlay.scroll.get(), 28);
     assert_cursor_visible(&app, &screen, 12);
     // Unfolding grows the list again; walking back down to the very bottom
     // keeps the cursor visible, back at the maximum offset.
@@ -1251,8 +1251,8 @@ fn the_cursor_stays_visible_after_jumps_and_folds() {
         press(&mut app, KeyCode::Down);
     }
     let screen = draw(&app, W, 24);
-    assert_eq!(app.overlay.visible().len(), 44);
-    assert_eq!(app.overlay.scroll.get(), 32);
+    assert_eq!(app.overlay.visible().len(), 49);
+    assert_eq!(app.overlay.scroll.get(), 37);
     assert_cursor_visible(&app, &screen, 12);
 }
 
@@ -1417,7 +1417,8 @@ fn hjkl_type_as_characters_in_the_open_editors() {
     assert_eq!(app.overlay.editor.as_ref().unwrap().buffer, "opushjkl");
     assert_eq!(app.overlay.focus, focus);
     assert_eq!(app.overlay.visible(), before);
-    let screen = draw(&app, W, H);
+    // A screen tall enough for the whole list, so both headers are in view.
+    let screen = draw(&app, W, 105);
     assert!(screen.contains("▾ Provider and model"), "{screen}");
     assert!(screen.contains("▾ Pipeline"), "{screen}");
 

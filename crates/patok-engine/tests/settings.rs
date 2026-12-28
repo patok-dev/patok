@@ -465,3 +465,106 @@ async fn a_legacy_project_root_config_is_migrated_on_the_first_load() {
         "the legacy file is untouched"
     );
 }
+
+/// A profile selection emits ProfilesChanged and does not deadlock.
+#[tokio::test]
+async fn a_profile_selection_emits_profiles_changed() {
+    let fixture = Fixture::new(TASKS);
+    // Create the parent directory for the user config
+    std::fs::create_dir_all(fixture.user_config().parent().unwrap()).unwrap();
+
+    // Write a config with two profiles
+    let config_content = r#"
+[daemon.profiles.a]
+builder_provider = "mock"
+
+[daemon.profiles.b]
+builder_provider = "mock"
+"#;
+    std::fs::write(fixture.user_config(), config_content).unwrap();
+
+    let engine = Engine::new(
+        defaults_config(&fixture),
+        Arc::new(MockProvider::new(vec![])),
+    );
+    let mut attachment = engine.attach().unwrap();
+
+    // Select profile "a" - should emit ProfilesChanged with active: Some("a")
+    engine
+        .apply_profile_action(patok_core::settings::ProfileAction::Select(Some(
+            "a".into(),
+        )))
+        .unwrap();
+
+    let events = collect_until(&mut attachment.events, |event| {
+        matches!(event, EngineEvent::ProfilesChanged { active: Some(name), .. } if name == "a")
+    })
+    .await;
+
+    // Find the ProfilesChanged event
+    let profiles_changed = events.iter().find_map(|event| match event {
+        EngineEvent::ProfilesChanged { profiles, active } => {
+            Some((profiles.clone(), active.clone()))
+        }
+        _ => None,
+    });
+    assert!(
+        profiles_changed.is_some(),
+        "No ProfilesChanged event emitted: {events:#?}"
+    );
+    let (profiles, active) = profiles_changed.unwrap();
+    assert_eq!(active, Some("a".into()));
+    assert!(profiles.contains(&"a".into()));
+    assert!(profiles.contains(&"b".into()));
+
+    // Select profile "b" - should emit another ProfilesChanged
+    let mut attachment2 = engine.attach().unwrap();
+    engine
+        .apply_profile_action(patok_core::settings::ProfileAction::Select(Some(
+            "b".into(),
+        )))
+        .unwrap();
+
+    let events2 = collect_until(&mut attachment2.events, |event| {
+        matches!(event, EngineEvent::ProfilesChanged { active: Some(name), .. } if name == "b")
+    })
+    .await;
+
+    let profiles_changed2 = events2.iter().find_map(|event| match event {
+        EngineEvent::ProfilesChanged { profiles, active } => {
+            Some((profiles.clone(), active.clone()))
+        }
+        _ => None,
+    });
+    assert!(
+        profiles_changed2.is_some(),
+        "No ProfilesChanged event emitted for second selection: {events2:#?}"
+    );
+    let (_, active2) = profiles_changed2.unwrap();
+    assert_eq!(active2, Some("b".into()));
+
+    // Select None (default profile) - should emit ProfilesChanged with active: None
+    let mut attachment3 = engine.attach().unwrap();
+    engine
+        .apply_profile_action(patok_core::settings::ProfileAction::Select(None))
+        .unwrap();
+
+    let events3 = collect_until(&mut attachment3.events, |event| {
+        matches!(event, EngineEvent::ProfilesChanged { active: None, .. })
+    })
+    .await;
+
+    let profiles_changed3 = events3.iter().find_map(|event| match event {
+        EngineEvent::ProfilesChanged {
+            profiles: _,
+            active,
+        } => Some(active.clone()),
+        _ => None,
+    });
+    assert!(
+        profiles_changed3.is_some(),
+        "No ProfilesChanged event emitted for None selection: {events3:#?}"
+    );
+    let active3 = profiles_changed3.unwrap();
+    assert_eq!(active3, None);
+}

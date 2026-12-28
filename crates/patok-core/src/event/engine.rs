@@ -381,6 +381,8 @@ mod tests {
                 .into_iter()
                 .collect(),
             overrides: BTreeMap::new(),
+            profiles: vec![],
+            profile: None,
             pipeline: PipelineState::today(),
             model_catalog: vec![ProviderCatalog {
                 provider: "codex".into(),

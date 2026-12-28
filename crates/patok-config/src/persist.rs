@@ -753,7 +753,7 @@ pub fn create_daemon_profile(
     // Add all entries to the profile table
     for (field_name, value) in entries {
         // Validate that this is a profile key
-        if !crate::daemon::is_profile_key(*field_name) {
+        if !crate::daemon::is_profile_key(field_name) {
             return Err(PersistError::new(format!(
                 "cannot set non-profile key \"{}\" in profile \"{}\"; only the 15 role keys are allowed",
                 field_name, trimmed
@@ -761,16 +761,21 @@ pub fn create_daemon_profile(
         }
 
         // Get the field kind
-        let kind = crate::daemon::daemon_field(*field_name)
+        let kind = crate::daemon::daemon_field(field_name)
             .ok_or_else(|| PersistError::new(format!("unknown daemon setting `{}`", field_name)))?;
 
         // Convert SettingValue to TOML Value
-        let toml_value = match validate_and_convert_to_toml("daemon.profiles", field_name, &kind, value.clone())? {
+        let toml_value = match validate_and_convert_to_toml(
+            "daemon.profiles",
+            field_name,
+            &kind,
+            value.clone(),
+        )? {
             Some(v) => v,
             None => continue, // Skip unset
         };
 
-        profile_table.insert(*field_name, Item::Value(toml_value));
+        profile_table.insert(field_name, Item::Value(toml_value));
     }
 
     // Set the profile field
@@ -841,7 +846,9 @@ pub fn rename_daemon_profile(
     };
 
     // Get profiles table
-    let profiles_table = daemon_table.get_mut("profiles").and_then(|p| p.as_table_mut());
+    let profiles_table = daemon_table
+        .get_mut("profiles")
+        .and_then(|p| p.as_table_mut());
     let Some(profiles_table) = profiles_table else {
         return Err(PersistError::new("daemon.profiles table not found"));
     };
@@ -849,7 +856,7 @@ pub fn rename_daemon_profile(
     // Find and rename all matching profile tables (match by trimmed key)
     let mut profile_item: Option<Item> = None;
     let mut profile_key: Option<String> = None;
-    
+
     for (key, item) in profiles_table.iter() {
         if key.trim() == trimmed_from {
             profile_key = Some(key.to_string());
@@ -873,19 +880,18 @@ pub fn rename_daemon_profile(
 
     // Remove the old entry
     profiles_table.remove(&from_key);
-    
+
     // Insert with the new name
     profiles_table.insert(trimmed_to, item);
 
     // Update the profile field if it points to the old name
-    if let Some(profile_item) = daemon_table.get_mut("profile") {
-        if let Some(profile_value) = profile_item.as_value().and_then(|v| v.as_str()) {
-            if profile_value.trim() == trimmed_from {
-                // Preserve any trailing comment by reconstructing the item
-                // For now, just replace the value
-                *profile_item = Item::Value(Value::from(trimmed_to.to_string()));
-            }
-        }
+    if let Some(profile_item) = daemon_table.get_mut("profile")
+        && let Some(profile_value) = profile_item.as_value().and_then(|v| v.as_str())
+        && profile_value.trim() == trimmed_from
+    {
+        // Preserve any trailing comment by reconstructing the item
+        // For now, just replace the value
+        *profile_item = Item::Value(Value::from(trimmed_to.to_string()));
     }
 
     // Clean up: if profiles table is now empty, we keep it (it might have other profiles)
@@ -901,15 +907,10 @@ pub fn rename_daemon_profile(
 
 /// Deletes a daemon profile by name.
 /// Removes the profile table, and also removes the `profile` field if it names this profile.
-pub fn delete_daemon_profile(
-    files: &ConfigFiles,
-    name: &str,
-) -> Result<(), PersistError> {
+pub fn delete_daemon_profile(files: &ConfigFiles, name: &str) -> Result<(), PersistError> {
     let trimmed = name.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") {
-        return Err(PersistError::new(
-            "cannot delete the default profile",
-        ));
+        return Err(PersistError::new("cannot delete the default profile"));
     }
 
     let file_path = files.user_global.as_deref().ok_or_else(|| {
@@ -939,7 +940,9 @@ pub fn delete_daemon_profile(
     };
 
     // Get profiles table
-    let profiles_table = daemon_table.get_mut("profiles").and_then(|p| p.as_table_mut());
+    let profiles_table = daemon_table
+        .get_mut("profiles")
+        .and_then(|p| p.as_table_mut());
     let Some(profiles_table) = profiles_table else {
         return Err(PersistError::new("daemon.profiles table not found"));
     };
@@ -947,7 +950,7 @@ pub fn delete_daemon_profile(
     // Find and remove all matching profile tables (match by trimmed key)
     let mut found = false;
     let mut keys_to_remove: Vec<String> = Vec::new();
-    
+
     for (key, _) in profiles_table.iter() {
         if key.trim() == trimmed {
             keys_to_remove.push(key.to_string());
@@ -972,12 +975,11 @@ pub fn delete_daemon_profile(
     }
 
     // Update the profile field if it points to the deleted profile
-    if let Some(profile_item) = daemon_table.get_mut("profile") {
-        if let Some(profile_value) = profile_item.as_value().and_then(|v| v.as_str()) {
-            if profile_value.trim() == trimmed {
-                daemon_table.remove("profile");
-            }
-        }
+    if let Some(profile_item) = daemon_table.get_mut("profile")
+        && let Some(profile_value) = profile_item.as_value().and_then(|v| v.as_str())
+        && profile_value.trim() == trimmed
+    {
+        daemon_table.remove("profile");
     }
 
     let edited = doc.to_string();
@@ -998,7 +1000,7 @@ fn validate_and_convert_to_toml(
     value: SettingValue,
 ) -> Result<Option<Value>, PersistError> {
     use patok_core::settings::SettingValue::*;
-    
+
     // For OptStr fields, handle empty string specially
     match kind {
         FieldKind::OptStr => {

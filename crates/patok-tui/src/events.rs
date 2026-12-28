@@ -146,6 +146,9 @@ impl App {
             EngineEvent::OverridesChanged { overrides } => {
                 self.set_overrides(crate::overlay::Schema::Daemon, overrides);
             }
+            EngineEvent::ProfilesChanged { active, .. } => {
+                self.profile = active;
+            }
             EngineEvent::Notice { .. } => {}
         }
         for line in out.lines {
@@ -223,6 +226,8 @@ mod tests {
                 model: String::new(),
                 settings: BTreeMap::new(),
                 overrides: Default::default(),
+                profiles: vec![],
+                profile: None,
                 pipeline: PipelineState::today(),
                 model_catalog: Vec::new(),
                 recent: vec![],
@@ -299,6 +304,8 @@ mod tests {
                 model: String::new(),
                 settings: BTreeMap::new(),
                 overrides: Default::default(),
+                profiles: vec![],
+                profile: None,
                 pipeline: PipelineState::today(),
                 model_catalog: Vec::new(),
                 recent: vec![
@@ -335,6 +342,8 @@ mod tests {
                 model: String::new(),
                 settings: BTreeMap::new(),
                 overrides: Default::default(),
+                profiles: vec![],
+                profile: None,
                 pipeline: PipelineState::today(),
                 model_catalog: Vec::new(),
                 recent: vec![EngineEvent::AgentChanged {
@@ -405,6 +414,8 @@ mod tests {
                 model: String::new(),
                 settings: BTreeMap::new(),
                 overrides: Default::default(),
+                profiles: vec![],
+                profile: None,
                 pipeline: PipelineState::today(),
                 model_catalog: vec![pending.clone()],
                 recent: vec![],

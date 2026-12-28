@@ -37,6 +37,8 @@ pub fn snapshot(tasks: &str) -> SnapshotBuilder {
             model: String::new(),
             settings: BTreeMap::new(),
             overrides: BTreeMap::new(),
+            profiles: vec![],
+            profile: None,
             pipeline: PipelineState::today(),
             model_catalog: Vec::new(),
             recent: vec![],
@@ -88,6 +90,12 @@ impl SnapshotBuilder {
     /// Override sources for daemon settings.
     pub fn overrides(mut self, overrides: BTreeMap<String, String>) -> Self {
         self.snapshot.overrides = overrides;
+        self
+    }
+
+    /// The selected profile name.
+    pub fn profile(mut self, profile: Option<&str>) -> Self {
+        self.snapshot.profile = profile.map(|s| s.to_string());
         self
     }
 
