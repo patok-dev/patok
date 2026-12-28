@@ -688,7 +688,7 @@ fn theme_row_at_maps_positions_onto_rows() {
 fn the_save_path_persists_the_theme_a_fresh_load_resolves() {
     let dir = tempfile::tempdir().unwrap();
     let files = ConfigFiles {
-        user_global: None,
+        user_global: Some(dir.path().join("config.toml")),
         user_local: Some(dir.path().join("config.local.toml")),
     };
     let (mut shell, warnings) = ShellSettings::with_files(files.clone(), dir.path(), None);
@@ -697,12 +697,12 @@ fn the_save_path_persists_the_theme_a_fresh_load_resolves() {
     // Browsing alone writes nothing: the preview never touches a config file.
     let mut app = open();
     press_down_to(&mut app, "gruvbox_dark");
-    assert!(!dir.path().join("config.local.toml").exists());
+    assert!(!dir.path().join("config.toml").exists());
 
     // The driver's save path (what Enter and a click reach).
     patok_tui::save_theme(&mut shell, &mut app, ThemeKey::GruvboxDark);
     assert_eq!(app.status.as_deref(), Some("Theme saved."));
-    let text = std::fs::read_to_string(dir.path().join("config.local.toml")).unwrap();
+    let text = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
     assert!(text.contains("theme = \"gruvbox_dark\""), "{text}");
 
     // A fresh load of the same files resolves it: what a restart, the settings

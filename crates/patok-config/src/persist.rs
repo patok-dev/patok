@@ -1,26 +1,23 @@
-//! Persistence of a settings change: read-modify-write on the
-//! field's resolved layer file, touching only the `[daemon]` or `[tui]` table the field
-//! belongs to so the rest of the file survives. Daemon fields resolve to the
-//! project-local `patok.config.toml` (in the project's slot of the projects dir); tui
-//! fields resolve to the user-local `config.local.toml`. Writes validate types and
-//! reject unknown field names;
+//! Persistence of a settings change: read-modify-write on the user-wide `config.toml`,
+//! editing only the changed key of the `[daemon]` or `[tui]` table so comments, layout
+//! and the other settings survive. The override files are never written. Writes
+//! validate types and reject unknown field names;
 //! optional-string fields written as the empty string become null (the key is removed).
 //! The daemon field registry itself (`daemon_field`, `DAEMON_FIELDS`,
 //! `IMMEDIATE_DAEMON_FIELDS`, `daemon_field_value`) is generated from the field table
 //! in `daemon.rs`; this module keeps the write path and the readout built on top of it.
 
-use std::path::Path;
-
+use super::ConfigFiles;
 use super::daemon::{
     DAEMON_FIELDS, DaemonSettings, FieldKind, IMMEDIATE_DAEMON_FIELDS, daemon_field,
     daemon_field_value,
 };
 use super::tui::Theme;
-use super::{ConfigFiles, project_file};
 use patok_core::settings::{ApplyTiming, EnumSpelling, SettingValue};
 use patok_core::update::UpdateChannel;
 use patok_core::utils::atomic_write::write_atomic;
 use patok_providers::ProviderName;
+use toml_edit::{ImDocument, Item, Table, Value};
 
 /// A persistence failure; `message` is user-facing.
 #[derive(Debug, thiserror::Error)]
@@ -95,7 +92,7 @@ fn validate(
     name: &str,
     kind: &FieldKind,
     value: SettingValue,
-) -> Result<Option<toml::Value>, PersistError> {
+) -> Result<Option<Value>, PersistError> {
     let got = type_name(&value);
     let reject = |expect: &str| {
         Err(PersistError::new(format!(
@@ -192,110 +189,174 @@ fn type_name(value: &SettingValue) -> String {
 }
 
 /// A non-negative whole number as a TOML value; the checked fields never exceed i64.
-fn integer(u: u64) -> Result<toml::Value, std::num::TryFromIntError> {
-    Ok(toml::Value::Integer(i64::try_from(u)?))
+fn integer(u: u64) -> Result<Value, std::num::TryFromIntError> {
+    Ok(Value::from(i64::try_from(u)?))
 }
 
-/// Writes `value` to the daemon field `name` in the project-local `patok.config.toml`
-/// (the resolved layer of every daemon-schema field, inside the project's slot of the
-/// projects dir), touching only its `[daemon]`
-/// table. `warnings` receives the warning when an invalid target file is replaced.
+/// Writes `value` to the daemon field `name` in the user-wide `config.toml`, touching
+/// only that key of its `[daemon]` table. The override files (`config.local.toml`, the
+/// project's `patok.config.toml`) are never written.
 pub fn set_daemon_field(
-    data_dir: &Path,
+    files: &ConfigFiles,
     name: &str,
     value: SettingValue,
-    warnings: &mut Vec<String>,
 ) -> Result<(), PersistError> {
     let kind = daemon_field(name)
         .ok_or_else(|| PersistError::new(format!("unknown daemon setting `{name}`")))?;
     let value = validate("daemon", name, &kind, value)?;
-    write_field(&project_file(data_dir), "daemon", name, value, warnings)
+    write_field(files, "daemon", name, value)
 }
 
-/// Writes `value` to the tui field `name` in the user-local `config.local.toml` (the
-/// resolved layer of every tui-schema field), touching only its `[tui]` table.
+/// Writes `value` to the tui field `name` in the user-wide `config.toml`, touching only
+/// that key of its `[tui]` table. The override files are never written.
 pub fn set_tui_field(
     files: &ConfigFiles,
     name: &str,
     value: SettingValue,
-    warnings: &mut Vec<String>,
 ) -> Result<(), PersistError> {
     let kind = tui_field(name)
         .ok_or_else(|| PersistError::new(format!("unknown tui setting `{name}`")))?;
     let value = validate("tui", name, &kind, value)?;
-    let target = files.user_local.clone().ok_or_else(|| {
-        PersistError::new(
-            "cannot resolve the user-local config file: neither XDG_CONFIG_HOME nor HOME is set",
-        )
-    })?;
-    write_field(&target, "tui", name, value, warnings)
+    write_field(files, "tui", name, value)
 }
 
-/// Read-modify-write on `path`: the existing document is parsed (an unreadable or
-/// unparseable file is replaced, with a warning that the other settings in it are lost),
-/// only `table`'s `name` key is set (or removed for `None`), and the document is written
-/// back atomically.
+/// Read-modify-write on the user-wide config file: only `table`'s `name` key is set (or
+/// removed for `None`), comments and layout are kept, and the result is written back
+/// atomically. A missing file is an empty document; a file that cannot be read or edited
+/// safely is left untouched and reported.
 fn write_field(
-    path: &Path,
+    files: &ConfigFiles,
     table: &str,
     name: &str,
-    value: Option<toml::Value>,
-    warnings: &mut Vec<String>,
+    value: Option<Value>,
 ) -> Result<(), PersistError> {
-    let mut doc: toml::Table = match std::fs::read_to_string(path) {
-        Ok(text) if text.trim().is_empty() => toml::Table::new(),
-        Ok(text) => match text.parse() {
-            Ok(doc) => doc,
-            Err(e) => {
-                warnings.push(format!(
-                    "replacing unparseable config {}: {}; every other setting in that file is lost",
-                    path.display(),
-                    e.to_string().trim_end()
-                ));
-                toml::Table::new()
+    let path = files.user_global.as_deref().ok_or_else(|| {
+        PersistError::new(
+            "cannot resolve the user config file: neither XDG_CONFIG_HOME nor HOME is set",
+        )
+    })?;
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => {
+            return Err(PersistError::new(format!(
+                "cannot read {}: {e}",
+                path.display()
+            )));
+        }
+    };
+    let edited = edit_document(&text, table, name, value)
+        .map_err(|reason| PersistError::new(format!("cannot edit {}: {reason}", path.display())))?;
+    let Some(edited) = edited else {
+        return Ok(());
+    };
+    // Write through a symlink (a dotfile managed elsewhere) instead of replacing it.
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    write_atomic(&target, &edited)
+        .map_err(|e| PersistError::new(format!("cannot write {}: {e}", path.display())))
+}
+
+/// The text of `text` with `table.name` set to `value`, or removed for `None`;
+/// `Ok(None)` when there is nothing to remove.
+fn edit_document(
+    text: &str,
+    table: &str,
+    name: &str,
+    value: Option<Value>,
+) -> Result<Option<String>, String> {
+    let parsed = ImDocument::parse(text).map_err(|e| e.to_string().trim_end().to_string())?;
+    let existing = match parsed.get(table) {
+        Some(item) => Some(
+            item.as_table_like()
+                .ok_or_else(|| format!("`{table}` must be a table"))?,
+        ),
+        None => None,
+    };
+    let entry = existing.and_then(|t| t.get_key_value(name));
+    if entry.is_some_and(|(_, item)| !item.is_value()) {
+        return Err(format!("`{table}.{name}` is a table, not a value"));
+    }
+    let Some(value) = value else {
+        let Some((key, item)) = entry else {
+            return Ok(None);
+        };
+        if parsed.get(table).is_some_and(Item::is_value) {
+            // An inline table: its entries share one line.
+            let mut doc = parsed.into_mut();
+            if let Some(owned) = doc.get_mut(table).and_then(Item::as_inline_table_mut) {
+                let was_last = owned.iter().last().is_some_and(|(key, _)| key == name);
+                // The last entry holds the space before the closing brace.
+                if let Some(removed) = owned.remove(name)
+                    && was_last
+                    && let Some((_, last)) = owned.iter_mut().last()
+                    && let Some(suffix) = removed.decor().suffix()
+                {
+                    last.decor_mut().set_suffix(suffix.clone());
+                }
+            }
+            return Ok(Some(keep_line_endings(text, doc.to_string())));
+        }
+        // Cut the entry's own lines out of the original text: removing the key from the
+        // document would take the comment lines above it along.
+        let (Some(key), Some(value)) = (key.span(), item.span()) else {
+            return Err(format!("cannot locate `{table}.{name}`"));
+        };
+        let start = text[..key.start].rfind('\n').map_or(0, |i| i + 1);
+        let end = text[value.end..]
+            .find('\n')
+            .map_or(text.len(), |i| value.end + i + 1);
+        return Ok(Some(format!("{}{}", &text[..start], &text[end..])));
+    };
+    let mut doc = parsed.into_mut();
+    match doc.get_mut(table).and_then(Item::as_table_like_mut) {
+        Some(owned) => match owned.get_mut(name).and_then(Item::as_value_mut) {
+            Some(old) => {
+                // The decor holds the spacing and the trailing comment.
+                let decor = old.decor().clone();
+                *old = value;
+                *old.decor_mut() = decor;
+            }
+            None => {
+                owned.insert(name, Item::Value(value));
             }
         },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => toml::Table::new(),
-        Err(e) => {
-            warnings.push(format!(
-                "replacing unreadable config {}: {e}; every other setting in that file is lost",
-                path.display()
-            ));
-            toml::Table::new()
-        }
-    };
-    let owned = doc
-        .entry(table.to_string())
-        .or_insert_with(|| toml::Value::Table(toml::Table::new()));
-    let owned_table = match owned {
-        toml::Value::Table(t) => t,
-        other => {
-            warnings.push(format!(
-                "replacing the `{table}` table of {}: it must be a table, got {other}",
-                path.display()
-            ));
-            *other = toml::Value::Table(toml::Table::new());
-            other.as_table_mut().expect("just replaced with a table")
-        }
-    };
-    match value {
-        Some(value) => {
-            owned_table.insert(name.to_string(), value);
-        }
         None => {
-            owned_table.remove(name);
+            let mut added = Table::new();
+            added.insert(name, Item::Value(value));
+            // Comments at the end of the file stay above the new table.
+            let trailing = doc.trailing().as_str().unwrap_or_default().trim_end();
+            if !trailing.is_empty() {
+                let prefix = format!("{trailing}\n\n");
+                added.decor_mut().set_prefix(prefix);
+                doc.set_trailing("");
+            }
+            doc.insert(table, Item::Table(added));
         }
     }
-    let text = toml::to_string(&doc)
-        .map_err(|e| PersistError::new(format!("cannot serialize {}: {e}", path.display())))?;
-    write_atomic(path, &text)
-        .map_err(|e| PersistError::new(format!("cannot write {}: {e}", path.display())))
+    Ok(Some(keep_line_endings(text, doc.to_string())))
+}
+
+/// `toml_edit` writes LF line endings; a CRLF file stays CRLF.
+fn keep_line_endings(original: &str, edited: String) -> String {
+    if original.contains("\r\n") {
+        edited.replace("\r\n", "\n").replace('\n', "\r\n")
+    } else {
+        edited
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use patok_providers::ProviderName;
+
+    /// Config files under `dir`: the user-wide file plus a user-local override path.
+    pub(super) fn files_in(dir: &std::path::Path) -> ConfigFiles {
+        ConfigFiles {
+            user_global: Some(dir.join("config.toml")),
+            user_local: Some(dir.join("config.local.toml")),
+        }
+    }
 
     #[test]
     fn apply_timing_follows_the_registry() {
@@ -391,12 +452,10 @@ mod tests {
     #[test]
     fn provider_fields_validate_like_the_disk_parser() {
         let dir = tempfile::tempdir().unwrap();
-        let mut warnings = Vec::new();
         let error = set_daemon_field(
-            dir.path(),
+            &files_in(dir.path()),
             "builder_provider",
             SettingValue::Str("bogus".into()),
-            &mut warnings,
         )
         .unwrap_err();
         assert_eq!(
@@ -405,10 +464,9 @@ mod tests {
              got \"bogus\""
         );
         let error = set_daemon_field(
-            dir.path(),
+            &files_in(dir.path()),
             "research_provider",
             SettingValue::Str("copilot".into()),
-            &mut warnings,
         )
         .unwrap_err();
         assert_eq!(
@@ -416,39 +474,35 @@ mod tests {
             "daemon.research_provider must be one of `claude`, `codex`, `vibe`, `mistral`, \
              got \"copilot\""
         );
-        assert!(!dir.path().join("patok.config.toml").exists());
+        assert!(!dir.path().join("config.toml").exists());
         // Aliases persist normalized, as submitted.
         set_daemon_field(
-            dir.path(),
+            &files_in(dir.path()),
             "builder_provider",
             SettingValue::Str("vibe".into()),
-            &mut warnings,
         )
         .unwrap();
         set_daemon_field(
-            dir.path(),
+            &files_in(dir.path()),
             "research_provider",
             SettingValue::Str(" Codex ".into()),
-            &mut warnings,
         )
         .unwrap();
-        let text = std::fs::read_to_string(dir.path().join("patok.config.toml")).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
         assert!(text.contains("builder_provider = \"vibe\""), "{text}");
         assert!(text.contains("research_provider = \"codex\""), "{text}");
-        assert!(warnings.is_empty(), "{warnings:?}");
     }
 
     #[test]
     fn a_positive_uint_field_rejects_zero_like_the_disk_parser() {
         let dir = tempfile::tempdir().unwrap();
-        let mut warnings = Vec::new();
         for field in [
             "agent_timeout_secs",
             "discovery_cooldown_secs",
             "discovery_cooldown_cap_secs",
         ] {
-            let error = set_daemon_field(dir.path(), field, SettingValue::Uint(0), &mut warnings)
-                .unwrap_err();
+            let error =
+                set_daemon_field(&files_in(dir.path()), field, SettingValue::Uint(0)).unwrap_err();
             assert!(
                 error.message.contains("greater than zero"),
                 "{field}: {}",
@@ -460,12 +514,11 @@ mod tests {
                 error.message
             );
         }
-        assert!(!dir.path().join("patok.config.toml").exists());
+        assert!(!dir.path().join("config.toml").exists());
         set_daemon_field(
-            dir.path(),
+            &files_in(dir.path()),
             "agent_timeout_secs",
             SettingValue::Uint(120),
-            &mut warnings,
         )
         .unwrap();
     }
@@ -473,40 +526,35 @@ mod tests {
     #[test]
     fn an_empty_or_blank_role_model_removes_the_key_and_a_model_is_still_saved() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("patok.config.toml");
+        let path = dir.path().join("config.toml");
         std::fs::write(
             &path,
             "[daemon]\nbuilder_model = \"opus\"\nagent_timeout_secs = 120\n",
         )
         .unwrap();
-        let mut warnings = Vec::new();
         set_daemon_field(
-            dir.path(),
+            &files_in(dir.path()),
             "builder_model",
             SettingValue::Str(String::new()),
-            &mut warnings,
         )
         .unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(!text.contains("builder_model"), "{text}");
         assert!(text.contains("agent_timeout_secs = 120"), "{text}");
-        assert!(warnings.is_empty(), "{warnings:?}");
 
         set_daemon_field(
-            dir.path(),
+            &files_in(dir.path()),
             "builder_model",
             SettingValue::Str("sonnet".into()),
-            &mut warnings,
         )
         .unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("builder_model = \"sonnet\""), "{text}");
 
         set_daemon_field(
-            dir.path(),
+            &files_in(dir.path()),
             "builder_model",
             SettingValue::Str("   ".into()),
-            &mut warnings,
         )
         .unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
@@ -518,31 +566,23 @@ mod tests {
     fn unset_removes_the_key_and_keeps_the_rest_of_the_file() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
-            dir.path().join("patok.config.toml"),
+            dir.path().join("config.toml"),
             "[daemon]\nagent_timeout_secs = 120\nrun_mode = \"continuous\"\n",
         )
         .unwrap();
-        let mut warnings = Vec::new();
         set_daemon_field(
-            dir.path(),
+            &files_in(dir.path()),
             "agent_timeout_secs",
             SettingValue::Unset,
-            &mut warnings,
         )
         .unwrap();
-        let text = std::fs::read_to_string(dir.path().join("patok.config.toml")).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
         assert!(!text.contains("agent_timeout_secs"), "{text}");
         assert!(text.contains("run_mode = \"continuous\""), "{text}");
-        assert!(warnings.is_empty(), "{warnings:?}");
 
         // An unknown name is rejected before the value is even looked at.
-        let error = set_daemon_field(
-            dir.path(),
-            "no_such_key",
-            SettingValue::Unset,
-            &mut warnings,
-        )
-        .unwrap_err();
+        let error = set_daemon_field(&files_in(dir.path()), "no_such_key", SettingValue::Unset)
+            .unwrap_err();
         assert!(
             error.message.contains("unknown daemon setting"),
             "{}",
@@ -550,17 +590,10 @@ mod tests {
         );
 
         // The tui schema behaves the same: unset restores the "auto" state of truecolor.
-        let files = crate::ConfigFiles {
-            user_global: None,
-            user_local: Some(dir.path().join("config.local.toml")),
-        };
-        std::fs::write(
-            files.user_local.clone().unwrap(),
-            "[tui]\ntruecolor = false\n",
-        )
-        .unwrap();
-        set_tui_field(&files, "truecolor", SettingValue::Unset, &mut warnings).unwrap();
-        let text = std::fs::read_to_string(files.user_local.clone().unwrap()).unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[tui]\ntruecolor = false\n").unwrap();
+        set_tui_field(&files_in(dir.path()), "truecolor", SettingValue::Unset).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
         assert!(!text.contains("truecolor"), "{text}");
     }
 
@@ -602,21 +635,19 @@ mod tests {
 
 #[cfg(test)]
 mod research_key_tests {
+    use super::tests::files_in;
     use super::*;
 
     #[test]
     fn the_renamed_research_key_persists_and_reports() {
         let dir = tempfile::tempdir().unwrap();
-        let mut warnings = Vec::new();
         set_daemon_field(
-            dir.path(),
+            &files_in(dir.path()),
             "skip_research_for_simple",
             SettingValue::Bool(false),
-            &mut warnings,
         )
         .unwrap();
-        assert!(warnings.is_empty(), "{warnings:?}");
-        let text = std::fs::read_to_string(dir.path().join("patok.config.toml")).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
         assert!(text.contains("skip_research_for_simple = false"), "{text}");
         // The readout and the diff see the renamed field.
         let settings = DaemonSettings {
@@ -630,6 +661,196 @@ mod research_key_tests {
         assert_eq!(
             daemon_changed_fields(&DaemonSettings::default(), &settings),
             ["skip_research_for_simple"]
+        );
+    }
+}
+
+/// The user-wide file is edited in place: whole file contents are compared.
+#[cfg(test)]
+mod layout_tests {
+    use super::tests::files_in;
+    use super::*;
+
+    const HAND_WRITTEN: &str = "\
+# patok settings
+
+# how long an agent may stay silent
+[daemon] # engine side
+agent_timeout_secs   = 120 # two minutes
+# keep going
+run_mode = \"continuous\"
+
+# looks
+[tui]
+theme = 'dark'
+";
+
+    /// The user-wide file after `edit`, starting from `before`.
+    fn edited(before: &str, edit: impl FnOnce(&ConfigFiles)) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, before).unwrap();
+        edit(&files_in(dir.path()));
+        std::fs::read_to_string(path).unwrap()
+    }
+
+    fn daemon(before: &str, name: &str, value: SettingValue) -> String {
+        edited(before, |files| {
+            set_daemon_field(files, name, value).unwrap()
+        })
+    }
+
+    #[test]
+    fn changing_a_value_keeps_comments_blank_lines_and_order() {
+        assert_eq!(
+            daemon(HAND_WRITTEN, "agent_timeout_secs", SettingValue::Uint(300)),
+            HAND_WRITTEN.replace("= 120 #", "= 300 #")
+        );
+    }
+
+    #[test]
+    fn adding_a_key_keeps_the_existing_text() {
+        assert_eq!(
+            daemon(HAND_WRITTEN, "plan_enabled", SettingValue::Bool(true)),
+            HAND_WRITTEN.replace("\"continuous\"\n", "\"continuous\"\nplan_enabled = true\n")
+        );
+    }
+
+    #[test]
+    fn adding_a_missing_table_keeps_the_existing_text() {
+        let set = |before| daemon(before, "plan_enabled", SettingValue::Bool(true));
+        assert_eq!(
+            set("[tui]\ntheme = \"dark\" # mine\n"),
+            "[tui]\ntheme = \"dark\" # mine\n\n[daemon]\nplan_enabled = true\n"
+        );
+        assert_eq!(
+            set("# only a comment\n"),
+            "# only a comment\n\n[daemon]\nplan_enabled = true\n"
+        );
+        assert_eq!(set(""), "[daemon]\nplan_enabled = true\n");
+    }
+
+    #[test]
+    fn dotted_inline_and_implicit_tables_are_edited_in_place() {
+        let set = |before| daemon(before, "plan_enabled", SettingValue::Bool(true));
+        assert_eq!(
+            set("daemon.run_mode = \"sprint\"\n"),
+            "daemon.run_mode = \"sprint\"\ndaemon.plan_enabled = true\n"
+        );
+        assert_eq!(
+            set("daemon = { plan_enabled = false }\n"),
+            "daemon = { plan_enabled = true }\n"
+        );
+        let text = set("[daemon.profiles.cheap]\nbuilder_model = \"haiku\"\n");
+        let doc: toml::Table = text.parse().unwrap();
+        assert_eq!(
+            doc["daemon"]["plan_enabled"].as_bool(),
+            Some(true),
+            "{text}"
+        );
+        assert!(text.contains("[daemon.profiles.cheap]\nbuilder_model = \"haiku\"\n"));
+    }
+
+    #[test]
+    fn crlf_line_endings_are_kept() {
+        assert_eq!(
+            daemon(
+                "# c\r\n[daemon]\r\nplan_enabled = false\r\n",
+                "plan_enabled",
+                SettingValue::Bool(true)
+            ),
+            "# c\r\n[daemon]\r\nplan_enabled = true\r\n"
+        );
+    }
+
+    #[test]
+    fn unset_keeps_the_comments_above_the_removed_key() {
+        let unset = |before, name| daemon(before, name, SettingValue::Unset);
+        assert_eq!(
+            unset(HAND_WRITTEN, "run_mode"),
+            HAND_WRITTEN.replace("run_mode = \"continuous\"\n", "")
+        );
+        assert_eq!(
+            unset(HAND_WRITTEN, "agent_timeout_secs"),
+            HAND_WRITTEN.replace("agent_timeout_secs   = 120 # two minutes\n", "")
+        );
+        assert_eq!(
+            unset("[daemon]\n# last\nplan_enabled = true", "plan_enabled"),
+            "[daemon]\n# last\n"
+        );
+        assert_eq!(
+            unset(
+                "daemon = { run_mode = \"sprint\", plan_enabled = true }\n",
+                "plan_enabled"
+            ),
+            "daemon = { run_mode = \"sprint\" }\n"
+        );
+    }
+
+    #[test]
+    fn unset_of_an_absent_key_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        set_daemon_field(&files_in(dir.path()), "run_mode", SettingValue::Unset).unwrap();
+        assert!(!dir.path().join("config.toml").exists());
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_edited_safely_is_left_untouched() {
+        for before in [
+            "[daemon\nrun_mode = 1\n",
+            "daemon = 3 # oops\n",
+            "[[daemon]]\n",
+            "[daemon.run_mode]\na = 1\n",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("config.toml");
+            std::fs::write(&path, before).unwrap();
+            for value in [SettingValue::Str("sprint".into()), SettingValue::Unset] {
+                let error = set_daemon_field(&files_in(dir.path()), "run_mode", value).unwrap_err();
+                assert!(
+                    error.message.contains(path.to_string_lossy().as_ref()),
+                    "{}",
+                    error.message
+                );
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+            }
+        }
+    }
+
+    #[test]
+    fn without_a_user_wide_file_the_save_fails_instead_of_using_an_override() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = ConfigFiles {
+            user_global: None,
+            ..files_in(dir.path())
+        };
+        let error = set_tui_field(&files, "theme", SettingValue::Str("dark".into())).unwrap_err();
+        assert!(
+            error.message.contains("XDG_CONFIG_HOME"),
+            "{}",
+            error.message
+        );
+        assert!(!dir.path().join("config.local.toml").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_config_file_stays_a_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("dotfiles.toml");
+        std::fs::write(&real, "# mine\n").unwrap();
+        let link = dir.path().join("config.toml");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        set_tui_field(
+            &files_in(dir.path()),
+            "preview_wrap",
+            SettingValue::Bool(false),
+        )
+        .unwrap();
+        assert!(link.symlink_metadata().unwrap().is_symlink());
+        assert_eq!(
+            std::fs::read_to_string(real).unwrap(),
+            "# mine\n\n[tui]\npreview_wrap = false\n"
         );
     }
 }

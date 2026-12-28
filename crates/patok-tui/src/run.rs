@@ -822,7 +822,7 @@ async fn next_pty(pty: &mut Option<tokio::sync::mpsc::Receiver<PtyEvent>>) -> Op
 async fn start_build(client: &mut EngineClient<Channel>, app: &mut App) {
     app.status = crate::driver::submit(
         |command| client.submit_command(command),
-        command_request::Action::StartBuild(StartBuild {}),
+        command_request::Action::StartBuild(StartBuild { sprint: false }),
         "start failed",
     )
     .await
@@ -863,8 +863,8 @@ async fn cancel_soft_stop(client: &mut EngineClient<Channel>, app: &mut App) {
 
 /// Persists the theme picker's choice (T43.1): the same path the settings
 /// overlay's theme row takes -- validated exactly as an on-disk field, written
-/// to the user-local `config.local.toml` (the resolved layer of every tui
-/// field), re-merged -- with no engine round trip, since the theme is a
+/// to the user-wide `config.toml`, re-merged -- with no engine round trip,
+/// since the theme is a
 /// tui-schema field. A failed write restores the theme the picker opened with,
 /// so the shell matches the file that is still on disk.
 pub fn save_theme(shell_settings: &mut ShellSettings, app: &mut App, theme: ThemeKey) {
@@ -1142,8 +1142,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (settings, warnings) = ShellSettings::with_files(
             ConfigFiles {
-                user_global: None,
-                user_local: Some(dir.path().join("config.local.toml")),
+                user_global: Some(dir.path().join("config.toml")),
+                user_local: None,
             },
             dir.path(),
             None,
@@ -1716,7 +1716,7 @@ mod tests {
         );
         assert_eq!(shell.settings().update_channel, UpdateChannel::Dev);
         assert_eq!(app.tui.update_channel, UpdateChannel::Dev);
-        let text = std::fs::read_to_string(temp.path().join("config.local.toml")).unwrap();
+        let text = std::fs::read_to_string(temp.path().join("config.toml")).unwrap();
         assert!(text.contains("update_channel = \"dev\""), "{text}");
     }
 

@@ -1763,18 +1763,12 @@ enabled = false
             // reloading the file reports the sample back.
             let project = tempfile::tempdir().unwrap();
             let data = tempfile::tempdir().unwrap();
-            let mut warnings = Vec::new();
-            set_daemon_field(data.path(), field, sample.clone(), &mut warnings).unwrap();
-            assert!(warnings.is_empty(), "{field}: {warnings:?}");
-            let loaded = load_daemon(
-                &ConfigFiles {
-                    user_global: None,
-                    user_local: None,
-                },
-                project.path(),
-                data.path(),
-                &DaemonEnv::default(),
-            );
+            let saved = ConfigFiles {
+                user_global: Some(data.path().join("config.toml")),
+                user_local: None,
+            };
+            set_daemon_field(&saved, field, sample.clone()).unwrap();
+            let loaded = load_daemon(&saved, project.path(), data.path(), &DaemonEnv::default());
             assert!(loaded.warnings.is_empty(), "{field}: {:?}", loaded.warnings);
             assert!(loaded.errors.is_empty(), "{field}: {:?}", loaded.errors);
             assert_eq!(
@@ -1838,13 +1832,15 @@ enabled = false
     #[test]
     fn the_confidence_threshold_range_is_enforced_identically_on_both_paths() {
         let dir = tempfile::tempdir().unwrap();
-        let mut warnings = Vec::new();
+        let files = ConfigFiles {
+            user_global: Some(dir.path().join("config.toml")),
+            user_local: None,
+        };
         for rejected in [1.5, -0.5] {
             let error = set_daemon_field(
-                dir.path(),
+                &files,
                 "confidence_threshold",
                 SettingValue::Float(rejected),
-                &mut warnings,
             )
             .unwrap_err();
             assert_eq!(
@@ -1854,21 +1850,19 @@ enabled = false
                 )
             );
             assert!(
-                !dir.path().join("patok.config.toml").exists(),
+                !dir.path().join("config.toml").exists(),
                 "the rejected value must not be written"
             );
         }
         // The inclusive bounds stay writable on the write path.
         for accepted in [0.0, 1.0] {
             set_daemon_field(
-                dir.path(),
+                &files,
                 "confidence_threshold",
                 SettingValue::Float(accepted),
-                &mut warnings,
             )
             .unwrap();
         }
-        assert!(warnings.is_empty(), "{warnings:?}");
 
         // The parse path warns with the same constraint wording and falls back to
         // the default.

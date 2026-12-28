@@ -312,7 +312,10 @@ enum AddTasksKind {
   ADD_TASKS_SCAN = 2;
 }
 
-message StartBuild {}
+message StartBuild {
+  // Run this build session in sprint mode; nothing is saved.
+  bool sprint = 1;
+}
 
 message RunDiscovery {}
 
@@ -520,11 +523,10 @@ message CommandResponse {
 message SettingsChangeResult {
   enum Layer {
     LAYER_UNSPECIFIED = 0;
-    USER_GLOBAL = 1;    // config.toml
+    // config.toml -- the target of every settings change.
+    USER_GLOBAL = 1;
     USER_LOCAL = 2;     // config.local.toml
-    // patok.config.toml -- the default target for every daemon-schema
-    // field today (Part III, section 2).
-    PROJECT_LOCAL = 3;
+    PROJECT_LOCAL = 3;  // patok.config.toml
   }
   Layer written_layer = 1;
 

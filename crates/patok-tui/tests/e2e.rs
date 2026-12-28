@@ -75,7 +75,9 @@ async fn attach_build_reattach_and_soft_stop_keeps_the_engine_running() {
 
     let response = client
         .submit_command(CommandRequest {
-            action: Some(command_request::Action::StartBuild(StartBuild {})),
+            action: Some(command_request::Action::StartBuild(StartBuild {
+                sprint: false,
+            })),
         })
         .await
         .unwrap()
@@ -190,7 +192,9 @@ async fn attach_build_reattach_and_soft_stop_keeps_the_engine_running() {
     );
     let response = client
         .submit_command(CommandRequest {
-            action: Some(command_request::Action::StartBuild(StartBuild {})),
+            action: Some(command_request::Action::StartBuild(StartBuild {
+                sprint: false,
+            })),
         })
         .await
         .unwrap()
@@ -259,7 +263,9 @@ async fn soft_stop_during_a_build_keeps_the_shell_running_and_a_new_build_starts
     // Start the build and wait until the first task is running.
     let response = client
         .submit_command(CommandRequest {
-            action: Some(command_request::Action::StartBuild(StartBuild {})),
+            action: Some(command_request::Action::StartBuild(StartBuild {
+                sprint: false,
+            })),
         })
         .await
         .unwrap()
@@ -333,7 +339,9 @@ async fn soft_stop_during_a_build_keeps_the_shell_running_and_a_new_build_starts
     assert_eq!(app.on_key(enter), patok_tui::Action::StartBuild);
     let response = client
         .submit_command(CommandRequest {
-            action: Some(command_request::Action::StartBuild(StartBuild {})),
+            action: Some(command_request::Action::StartBuild(StartBuild {
+                sprint: false,
+            })),
         })
         .await
         .unwrap()
@@ -429,7 +437,9 @@ async fn choosing_interrupt_from_the_stop_modal_keeps_the_shell_running_and_a_ne
     // Start the build and wait until the first task is running.
     let response = client
         .submit_command(CommandRequest {
-            action: Some(command_request::Action::StartBuild(StartBuild {})),
+            action: Some(command_request::Action::StartBuild(StartBuild {
+                sprint: false,
+            })),
         })
         .await
         .unwrap()
@@ -555,7 +565,9 @@ async fn choosing_interrupt_from_the_stop_modal_keeps_the_shell_running_and_a_ne
     );
     let response = client
         .submit_command(CommandRequest {
-            action: Some(command_request::Action::StartBuild(StartBuild {})),
+            action: Some(command_request::Action::StartBuild(StartBuild {
+                sprint: false,
+            })),
         })
         .await
         .unwrap()
@@ -651,7 +663,9 @@ async fn a_cancelled_soft_stop_continues_the_loop_over_grpc() {
     // Start the build and wait until the first task is running.
     let response = client
         .submit_command(CommandRequest {
-            action: Some(command_request::Action::StartBuild(StartBuild {})),
+            action: Some(command_request::Action::StartBuild(StartBuild {
+                sprint: false,
+            })),
         })
         .await
         .unwrap()
@@ -1102,7 +1116,9 @@ async fn the_plan_stage_shows_the_planner_then_the_builder_for_one_task() {
 
     let response = client
         .submit_command(CommandRequest {
-            action: Some(command_request::Action::StartBuild(StartBuild {})),
+            action: Some(command_request::Action::StartBuild(StartBuild {
+                sprint: false,
+            })),
         })
         .await
         .unwrap()
@@ -1222,7 +1238,9 @@ async fn a_session_end_reaches_an_attached_client_with_the_agent_and_duration() 
 
     let response = client
         .submit_command(CommandRequest {
-            action: Some(command_request::Action::StartBuild(StartBuild {})),
+            action: Some(command_request::Action::StartBuild(StartBuild {
+                sprint: false,
+            })),
         })
         .await
         .unwrap()
@@ -1358,7 +1376,9 @@ async fn a_discovery_round_shows_the_chip_and_adds_its_task_to_the_list() {
 
     let response = client
         .submit_command(CommandRequest {
-            action: Some(command_request::Action::StartBuild(StartBuild {})),
+            action: Some(command_request::Action::StartBuild(StartBuild {
+                sprint: false,
+            })),
         })
         .await
         .unwrap()
@@ -1628,7 +1648,9 @@ async fn the_frame_focus_follows_the_engine_state() {
 
     let response = client
         .submit_command(CommandRequest {
-            action: Some(command_request::Action::StartBuild(StartBuild {})),
+            action: Some(command_request::Action::StartBuild(StartBuild {
+                sprint: false,
+            })),
         })
         .await
         .unwrap()
@@ -1693,7 +1715,7 @@ async fn a_settings_change_round_trips_over_grpc_and_updates_the_shell() {
     let (version, snapshot) = snapshot_of(updates.message().await.unwrap().unwrap());
     let mut app = patok_tui::App::new(snapshot, version);
 
-    // A valid change: accepted, written to the project-local layer, with its apply timing.
+    // A valid change: accepted, written to the user-wide file, with its apply timing.
     let response = client
         .submit_command(CommandRequest {
             action: Some(command_request::Action::SettingsChange(SettingsChange {
@@ -1710,13 +1732,14 @@ async fn a_settings_change_round_trips_over_grpc_and_updates_the_shell() {
     let result = response.settings_change_result.unwrap();
     assert_eq!(
         result.written_layer,
-        settings_change_result::Layer::ProjectLocal as i32
+        settings_change_result::Layer::UserGlobal as i32
     );
     assert_eq!(
         result.apply_timing,
         settings_change_result::ApplyTiming::NextUnitOfWork as i32
     );
-    let text = std::fs::read_to_string(setup.config.data_dir.join("patok.config.toml")).unwrap();
+    let text =
+        std::fs::read_to_string(setup.config.data_dir.join("user/patok/config.toml")).unwrap();
     assert!(text.contains("builder_model = \"sonnet\""), "{text}");
 
     // The broadcast reaches the attached shell and syncs its display.
@@ -1910,7 +1933,7 @@ async fn the_settings_overlay_drafts_saves_and_discards_changes() {
         Some(&SettingValue::Bool(false))
     );
     assert!(app.overlay.dirty());
-    let config_file = setup.config.data_dir.join("patok.config.toml");
+    let config_file = setup.config.data_dir.join("user/patok/config.toml");
     // Nothing was persisted while editing: no config file appeared.
     assert!(!config_file.exists());
     let screen = draw(&app);
@@ -2112,7 +2135,7 @@ async fn shift_tab_flips_the_run_mode_over_grpc() {
     );
 
     // The driver submits it through the settings-change flow (the same path
-    // `change_setting` takes): accepted, written to the project-local layer,
+    // `change_setting` takes): accepted, written to the user-wide file,
     // with the run-mode field's apply timing.
     let change = to_proto("run_mode", SettingValue::Str("continuous".into())).unwrap();
     let response = client
@@ -2128,7 +2151,7 @@ async fn shift_tab_flips_the_run_mode_over_grpc() {
     let result = response.settings_change_result.unwrap();
     assert_eq!(
         result.written_layer,
-        settings_change_result::Layer::ProjectLocal as i32
+        settings_change_result::Layer::UserGlobal as i32
     );
     assert_eq!(
         result.apply_timing,
@@ -2147,8 +2170,8 @@ async fn shift_tab_flips_the_run_mode_over_grpc() {
         "{screen}"
     );
 
-    // The value persists to the resolved project-local file: a restart keeps it.
-    let config_file = setup.config.data_dir.join("patok.config.toml");
+    // The value persists to the user-wide file: a restart keeps it.
+    let config_file = setup.config.data_dir.join("user/patok/config.toml");
     let saved = std::fs::read_to_string(&config_file).unwrap();
     assert!(saved.contains("run_mode = \"continuous\""), "{saved}");
 
@@ -2218,7 +2241,9 @@ async fn inject_task_over_the_wire_mid_build_appends_and_runs_next() {
 
     let response = client
         .submit_command(CommandRequest {
-            action: Some(command_request::Action::StartBuild(StartBuild {})),
+            action: Some(command_request::Action::StartBuild(StartBuild {
+                sprint: false,
+            })),
         })
         .await
         .unwrap()

@@ -88,7 +88,11 @@ impl EngineApi for Service {
         request: Request<CommandRequest>,
     ) -> Result<Response<CommandResponse>, Status> {
         let response = match request.into_inner().action {
-            Some(command_request::Action::StartBuild(_)) => outcome(self.engine.start_build()),
+            Some(command_request::Action::StartBuild(start)) => outcome(if start.sprint {
+                self.engine.start_sprint_build()
+            } else {
+                self.engine.start_build()
+            }),
             Some(command_request::Action::AddTasks(add)) => {
                 // Which agent runs the append (T69.1): the planner expands a
                 // user request; the two research kinds run the research
@@ -315,14 +319,14 @@ fn move_direction(direction: i32) -> Option<MoveDirection> {
     }
 }
 
-/// A settings change applied by the engine: every daemon-schema field resolves to the
-/// project-local `patok.config.toml` today.
+/// A settings change applied by the engine: every change is written to the user-wide
+/// `config.toml`.
 fn settings_accepted(timing: settings_change_result::ApplyTiming) -> CommandResponse {
     CommandResponse {
         accepted: true,
         error: String::new(),
         settings_change_result: Some(SettingsChangeResult {
-            written_layer: settings_change_result::Layer::ProjectLocal as i32,
+            written_layer: settings_change_result::Layer::UserGlobal as i32,
             apply_timing: timing as i32,
         }),
     }

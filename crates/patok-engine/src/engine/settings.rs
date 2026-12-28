@@ -76,22 +76,17 @@ impl Engine {
         ))
     }
 
-    /// Applies one settings-overlay change to a daemon-schema field: validated exactly as an on-disk field, persisted to the resolved layer
-    /// (`patok.config.toml` in the project's slot of the projects dir), re-merged into
-    /// the central config and broadcast back field
-    /// by field. Returns when the change takes effect; errors are user-facing rejection
+    /// Applies one settings-overlay change to a daemon-schema field: validated exactly as
+    /// an on-disk field, persisted to the user-wide `config.toml`, re-merged into the
+    /// central config and broadcast back field by field. Returns when the change takes effect; errors are user-facing rejection
     /// reasons.
     pub fn apply_settings_change(
         &self,
         field: &str,
         value: SettingValue,
     ) -> Result<ApplyTiming, String> {
-        let mut warnings = Vec::new();
-        set_daemon_field(&self.inner.config.data_dir, field, value, &mut warnings)
+        set_daemon_field(&self.inner.config.config_files, field, value)
             .map_err(|error| error.message)?;
-        for warning in &warnings {
-            tracing::warn!("{warning}");
-        }
         let timing = daemon_apply_timing(field).unwrap_or(ApplyTiming::NextUnitOfWork);
         self.reload_config();
         Ok(timing)

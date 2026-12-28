@@ -28,8 +28,8 @@ fn config_change(events: &[EngineEvent], field: &str) -> Option<(SettingValue, A
     })
 }
 
-fn project_config(fixture: &Fixture) -> String {
-    std::fs::read_to_string(fixture.project_config()).unwrap()
+fn user_config(fixture: &Fixture) -> String {
+    std::fs::read_to_string(fixture.user_config()).unwrap()
 }
 
 /// A config whose values match the file defaults, so a submitted change is the only diff
@@ -61,9 +61,9 @@ async fn a_valid_settings_change_updates_the_config_the_file_and_broadcasts() {
         .unwrap();
     assert_eq!(timing, ApplyTiming::NextUnitOfWork);
 
-    // The central config and the resolved file carry the new value.
+    // The central config and the user-wide file carry the new value.
     assert_eq!(engine.settings().agent_timeout_secs, 120);
-    let text = project_config(&fixture);
+    let text = user_config(&fixture);
     assert!(text.contains("[daemon]"), "{text}");
     assert!(text.contains("agent_timeout_secs = 120"), "{text}");
 
@@ -97,13 +97,13 @@ async fn an_empty_builder_model_change_clears_the_model() {
         .apply_settings_change("builder_model", SettingValue::Str("sonnet".into()))
         .unwrap();
     assert_eq!(engine.settings().builder_model.as_deref(), Some("sonnet"));
-    assert!(project_config(&fixture).contains("builder_model = \"sonnet\""));
+    assert!(user_config(&fixture).contains("builder_model = \"sonnet\""));
 
     engine
         .apply_settings_change("builder_model", SettingValue::Str(String::new()))
         .unwrap();
     assert_eq!(engine.settings().builder_model, None);
-    let text = project_config(&fixture);
+    let text = user_config(&fixture);
     assert!(!text.contains("builder_model"), "{text}");
 
     let events = collect_until(&mut attachment.events, |event| {
@@ -134,9 +134,9 @@ async fn a_run_mode_settings_change_updates_the_config_the_file_and_broadcasts()
         .unwrap();
     assert_eq!(timing, ApplyTiming::NextUnitOfWork);
 
-    // The central config and the resolved project-local file carry the new mode.
+    // The central config and the user-wide file carry the new mode.
     assert_eq!(engine.settings().run_mode, RunMode::Continuous);
-    let text = project_config(&fixture);
+    let text = user_config(&fixture);
     assert!(text.contains("[daemon]"), "{text}");
     assert!(text.contains("run_mode = \"continuous\""), "{text}");
 
@@ -159,6 +159,38 @@ async fn a_run_mode_settings_change_updates_the_config_the_file_and_broadcasts()
         config_change(&events, "builder_provider").is_none(),
         "only the changed field is reported"
     );
+}
+
+#[tokio::test]
+async fn a_settings_change_never_writes_an_override_file() {
+    let fixture = Fixture::new(TASKS);
+    let local = fixture.data_path("config.local.toml");
+    let local_text = "# mine\n[daemon]\nagent_timeout_secs = 45\n";
+    let project_text = "[daemon]\nrun_mode = \"continuous\" # here\n";
+    std::fs::write(&local, local_text).unwrap();
+    std::fs::write(fixture.project_config(), project_text).unwrap();
+    let mut config = fixture.config();
+    config.config_files.user_local = Some(local.clone());
+    let engine = Engine::new(config, Arc::new(MockProvider::new(vec![])));
+
+    engine
+        .apply_settings_change("agent_timeout_secs", SettingValue::Uint(120))
+        .unwrap();
+    engine
+        .apply_settings_change("run_mode", SettingValue::Str("sprint".into()))
+        .unwrap();
+
+    assert_eq!(std::fs::read_to_string(local).unwrap(), local_text);
+    assert_eq!(
+        std::fs::read_to_string(fixture.project_config()).unwrap(),
+        project_text
+    );
+    let saved = user_config(&fixture);
+    assert!(saved.contains("agent_timeout_secs = 120"), "{saved}");
+    assert!(saved.contains("run_mode = \"sprint\""), "{saved}");
+    // The overrides stay in effect.
+    assert_eq!(engine.settings().agent_timeout_secs, 45);
+    assert_eq!(engine.settings().run_mode, RunMode::Continuous);
 }
 
 #[tokio::test]
@@ -192,7 +224,7 @@ async fn an_invalid_settings_change_is_rejected_and_changes_nothing() {
     assert!(error.contains("greater than zero"), "{error}");
 
     // Nothing was written, nothing changed, nothing was broadcast.
-    assert!(!fixture.project_config().exists());
+    assert!(!fixture.user_config().exists());
     assert_eq!(engine.settings().agent_timeout_secs, 30);
     // No event was broadcast.
     assert!(matches!(

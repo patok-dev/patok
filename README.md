@@ -31,6 +31,16 @@ patok does not answer or pre-seed a provider's trust or first-run prompts and
 never edits its config (for example `~/.claude.json`): answer them yourself in
 the terminal. Session resume is not supported.
 
+## Where settings are saved
+
+The settings page saves every change to the user-wide `config.toml`, in
+`$XDG_CONFIG_HOME/patok`, else `~/.config/patok`. Comments and layout in that file are kept.
+
+`config.local.toml` (same directory) and the per-project `patok.config.toml` are overrides
+you edit by hand; patok does not save settings to them. Precedence is global < local <
+project < environment (daemon settings only). Values that earlier versions saved in an
+override file stay there and still win; remove them to use the user-wide value.
+
 ## Models
 
 Each role (`research`, `planner`, `builder`, `reviewer`, `discovery`, `orchestrator`) has

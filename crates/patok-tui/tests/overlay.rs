@@ -2419,8 +2419,12 @@ fn saving_a_vibe_builder_with_its_cleared_model_succeeds() {
 
     let mut app = open();
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("patok.config.toml");
+    let path = dir.path().join("config.toml");
     std::fs::write(&path, "[daemon]\nbuilder_model = \"opus\"\n").unwrap();
+    let files = patok_config::ConfigFiles {
+        user_global: Some(path.clone()),
+        user_local: None,
+    };
 
     focus_field(&mut app, "builder_provider");
     press(&mut app, KeyCode::Right); // claude -> codex
@@ -2438,8 +2442,7 @@ fn saving_a_vibe_builder_with_its_cleared_model_succeeds() {
     let mut changes = Vec::new();
     for (schema, field, value) in app.overlay.pending() {
         changes.push(patok_tui::to_proto(&field, value.clone()).unwrap());
-        let mut warnings = Vec::new();
-        patok_config::set_daemon_field(dir.path(), &field, value.clone(), &mut warnings)
+        patok_config::set_daemon_field(&files, &field, value.clone())
             .unwrap_or_else(|error| panic!("saving `{field}` failed: {error}"));
         app.on_settings_applied(schema, &field, value);
     }

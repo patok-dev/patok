@@ -189,7 +189,10 @@ pub fn setup() -> Setup {
         review_in_loop: false,
         review_confidence: data.path().join("review-history.json"),
         open_group: data.path().join("open-group.json"),
-        config_files: patok_config::ConfigFiles::default(),
+        config_files: patok_config::ConfigFiles {
+            user_global: Some(data.path().join("user/patok/config.toml")),
+            user_local: None,
+        },
     };
     Setup {
         _dirs: vec![project, runtime, data],

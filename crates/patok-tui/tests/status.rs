@@ -59,7 +59,9 @@ async fn status_follows_run_state_and_task_progress() {
     let mut client = connect_retrying(&socket).await;
     let response = client
         .submit_command(CommandRequest {
-            action: Some(command_request::Action::StartBuild(StartBuild {})),
+            action: Some(command_request::Action::StartBuild(StartBuild {
+                sprint: false,
+            })),
         })
         .await
         .unwrap()

@@ -3,25 +3,18 @@
 //! builder so the streamed lines are exactly the ones the frame displays.
 
 use std::io::Write;
-use std::time::Duration;
 
 use crossterm::style::Stylize;
-use patok_config::{RunMode, SettingValue};
 use patok_core::event::{EngineEvent, Phase, TaskOutcome};
 use patok_core::output::{LineKind, OutLine};
 use patok_proto::engine_client::EngineClient;
-use patok_proto::{SettingsChange, StartBuild, command_request, engine_update};
+use patok_proto::{StartBuild, command_request};
 use tokio_util::sync::CancellationToken;
-use tonic::Streaming;
 use tonic::transport::Channel;
 
 use crate::app::App;
 use crate::driver::Update;
-use crate::settings::to_proto;
 use crate::theme::Theme;
-
-/// How long the run-mode restore waits for the engine's confirmation event.
-const RESTORE_CONFIRM: Duration = Duration::from_secs(5);
 
 /// How the headless run ended.
 #[derive(Debug, PartialEq, Eq)]
@@ -34,11 +27,12 @@ pub enum HeadlessOutcome {
     Interrupted,
 }
 
-/// Attaches, forces the build loop into sprint mode, starts the build and streams the
+/// Attaches, starts the build in sprint mode and streams the
 /// agent output frame's content -- agent messages, task lines and agent lifecycle
 /// status lines -- to `out` line by line as it arrives. Ends once every task in the
 /// store is done, the build fails, an engine error stops it, or `interrupt` is
-/// cancelled. The previous run mode is restored on every exit path. With `color`,
+/// cancelled. Sprint mode applies to the started build session only and nothing is
+/// saved; a build already running at attach keeps its own mode. With `color`,
 /// the streamed lines wear the user's theme colours — the same kind-to-colour
 /// mapping the frame renders with; without it the output stays plain.
 pub async fn run_until<W: Write>(
@@ -56,20 +50,6 @@ pub async fn run_until<W: Write>(
         ..Printer::default()
     };
     printer.drain(out, &app)?;
-
-    // Sprint while headless is active: the build loop must run the whole store down
-    // without waiting between tasks. Forced through the settings-change flow so it
-    // validates and persists like a user change, and put back on every exit path.
-    let mut restore = None;
-    if app.run_mode() != RunMode::Sprint.as_str() {
-        let previous = app.run_mode().to_string();
-        // A rejected forcing is an engine error that stops the build before it began.
-        if let Err(error) = set_run_mode(&mut client, RunMode::Sprint.as_str()).await {
-            printer.finish(out)?;
-            return Ok(HeadlessOutcome::Failed(error));
-        }
-        restore = Some(previous);
-    }
 
     // Locally recorded completions: the store's TasksChanged can lag the final
     // PhaseChanged, so the last task's Done is recorded here too.
@@ -94,26 +74,13 @@ pub async fn run_until<W: Write>(
     )
     .await
     {
-        return Ok(exit(
-            out,
-            &mut printer,
-            &mut client,
-            &mut app,
-            &mut updates,
-            restore,
-            outcome,
-        )
-        .await);
+        return Ok(exit(out, &mut printer, outcome));
     }
 
     loop {
         tokio::select! {
             _ = interrupt.cancelled() => {
-                return Ok(exit(
-                    out, &mut printer, &mut client, &mut app, &mut updates, restore,
-                    HeadlessOutcome::Interrupted,
-                )
-                .await);
+                return Ok(exit(out, &mut printer, HeadlessOutcome::Interrupted));
             }
             update = crate::driver::next_update(&mut updates) => match update {
                 Update::Event(event) => {
@@ -147,11 +114,7 @@ pub async fn run_until<W: Write>(
                     )
                     .await
                     {
-                        return Ok(exit(
-                            out, &mut printer, &mut client, &mut app,
-                            &mut updates, restore, outcome,
-                        )
-                        .await);
+                        return Ok(exit(out, &mut printer, outcome));
                     }
                 }
                 // The frame would show a status note; without one the run
@@ -172,15 +135,9 @@ pub async fn run_until<W: Write>(
                             "the engine stopped before the build completed".into()
                         }))
                     };
-                    return Ok(exit(
-                        out, &mut printer, &mut client, &mut app, &mut updates, restore,
-                        outcome,
-                    )
-                    .await);
+                    return Ok(exit(out, &mut printer, outcome));
                 }
                 Update::ConnectionLost(message) => {
-                    // The connection is gone; the restore below cannot reach
-                    // the engine.
                     printer.finish(out)?;
                     return Ok(HeadlessOutcome::Failed(format!(
                         "lost the engine connection: {message}"
@@ -225,7 +182,7 @@ async fn advance(
     }
     match crate::driver::submit(
         |command| client.submit_command(command),
-        command_request::Action::StartBuild(StartBuild {}),
+        command_request::Action::StartBuild(StartBuild { sprint: true }),
         "command failed",
     )
     .await
@@ -250,81 +207,11 @@ fn all_done(app: &App, done: &[String]) -> bool {
             .all(|t| done.contains(&t.id))
 }
 
-/// The shared exit path: the last partial line is terminated, and the previous run
-/// mode is put back so the override never outlives the headless run. Best effort on
-/// the failure paths -- the engine may already be gone.
-async fn exit<W: Write>(
-    out: &mut W,
-    printer: &mut Printer,
-    client: &mut EngineClient<Channel>,
-    app: &mut App,
-    updates: &mut Streaming<patok_proto::EngineUpdate>,
-    restore: Option<String>,
-    outcome: HeadlessOutcome,
-) -> HeadlessOutcome {
-    // The restore first: its confirmation is the last streamed line, and the finish
-    // below terminates it so whatever the caller prints next starts on a fresh line.
-    if let Some(mode) = restore
-        && let Err(error) = restore_mode(client, app, out, printer, updates, &mode).await
-    {
-        eprintln!("headless: could not restore the `{mode}` run mode: {error}");
-    }
+/// The shared exit path: the last partial line is terminated, so whatever the caller
+/// prints next starts on a fresh line.
+fn exit<W: Write>(out: &mut W, printer: &mut Printer, outcome: HeadlessOutcome) -> HeadlessOutcome {
     let _ = printer.finish(out);
     outcome
-}
-
-/// One daemon-schema field change through the engine's settings flow.
-async fn set_run_mode(client: &mut EngineClient<Channel>, mode: &str) -> Result<(), String> {
-    let change = to_proto("run_mode", SettingValue::Str(mode.to_string()))?;
-    crate::driver::submit(
-        |command| client.submit_command(command),
-        command_request::Action::SettingsChange(SettingsChange {
-            change: Some(change),
-        }),
-        "command failed",
-    )
-    .await
-}
-
-/// Puts the previous run mode back and waits for the engine's confirmation event, so
-/// the restore surfaces as a notice line in the output like the forcing did. The
-/// engine may already be stopping (or gone), so every failure ends the wait quietly.
-async fn restore_mode<W: Write>(
-    client: &mut EngineClient<Channel>,
-    app: &mut App,
-    out: &mut W,
-    printer: &mut Printer,
-    updates: &mut Streaming<patok_proto::EngineUpdate>,
-    mode: &str,
-) -> Result<(), String> {
-    set_run_mode(client, mode).await?;
-    let deadline = tokio::time::Instant::now() + RESTORE_CONFIRM;
-    loop {
-        let update = match tokio::time::timeout_at(deadline, updates.message()).await {
-            Ok(Ok(Some(update))) => update,
-            _ => return Err("the engine did not confirm the run-mode restore".into()),
-        };
-        let Some(engine_update::Payload::Event(event)) = update.payload else {
-            continue;
-        };
-        let event = match EngineEvent::from_payload(&event.payload) {
-            Ok(event) => event,
-            Err(_) => continue,
-        };
-        let restored = matches!(
-            &event,
-            EngineEvent::ConfigChanged {
-                field,
-                value: SettingValue::Str(value),
-                ..
-            } if field == "run_mode" && value == mode
-        );
-        app.apply(event);
-        let _ = printer.drain(out, app);
-        if restored {
-            return Ok(());
-        }
-    }
 }
 
 /// Streams the output frame's lines to a writer as they are built: completed lines
@@ -410,8 +297,7 @@ impl Printer {
     }
 
     /// Terminates the still-streaming last line, so it is never left unflushed. The
-    /// line counts as printed from here on: a later drain (the restore confirmation)
-    /// must not write it again.
+    /// line counts as printed from here on: a later drain must not write it again.
     fn finish<W: Write>(&mut self, out: &mut W) -> std::io::Result<()> {
         if !self.partial.is_empty() {
             out.write_all(b"\n")?;

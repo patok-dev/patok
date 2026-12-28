@@ -5,6 +5,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::state::{RunState, State};
 use super::{AttachError, Attachment, Engine};
+use crate::context::SessionContext;
 use crate::session::{Session, SessionKind};
 use crate::task_list::EditFailure;
 use crate::taskfile::{MoveDirection, RemoveOutcome, TaskEditOutcome};
@@ -116,7 +117,24 @@ impl Engine {
     /// context. Errors are user-facing rejection reasons.
     pub fn start_build(&self) -> Result<(), String> {
         let cancel = CancellationToken::new();
-        let mut ctx = self.session_context(cancel.clone())?;
+        let ctx = self.session_context(cancel.clone())?;
+        self.start_build_session(ctx, cancel)
+    }
+
+    /// [`Engine::start_build`] with this one session in sprint mode; the saved and
+    /// central run mode stay as they are.
+    pub fn start_sprint_build(&self) -> Result<(), String> {
+        let cancel = CancellationToken::new();
+        let ctx = self.session_context(cancel.clone())?.with_sprint_mode();
+        self.start_build_session(ctx, cancel)
+    }
+
+    /// The shared body of the build starts, on the session context `ctx`.
+    fn start_build_session(
+        &self,
+        mut ctx: SessionContext,
+        cancel: CancellationToken,
+    ) -> Result<(), String> {
         let path = self.inner.task_list.path();
         let pending = self
             .inner

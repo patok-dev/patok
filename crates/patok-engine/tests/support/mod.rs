@@ -123,7 +123,10 @@ impl Fixture {
             review_in_loop: false,
             review_confidence: self.data.path().join("review-history.json"),
             open_group: self.data.path().join("open-group.json"),
-            config_files: patok_config::ConfigFiles::default(),
+            config_files: patok_config::ConfigFiles {
+                user_global: Some(self.user_config()),
+                user_local: None,
+            },
         }
     }
 
@@ -153,9 +156,8 @@ impl Fixture {
         Engine::new(self.config_review(), Arc::new(provider))
     }
 
-    /// An engine whose daemon settings come from a written project-local
-    /// `patok.config.toml` (the layered configuration of T13.1, in the project's slot
-    /// of the projects dir), with the
+    /// An engine whose daemon settings come from a written user-wide `config.toml`,
+    /// the file settings changes are saved to, with the
     /// given `[daemon]` table; the provider resolves to the mock whatever the
     /// kind. The review stage is on.
     pub fn engine_configured(
@@ -163,8 +165,9 @@ impl Fixture {
         provider: impl Provider + 'static,
         daemon_toml: &str,
     ) -> Engine {
+        std::fs::create_dir_all(self.user_config().parent().unwrap()).unwrap();
         std::fs::write(
-            self.project_config(),
+            self.user_config(),
             format!("[daemon]\nplan_enabled = false\nrun_mode = \"sprint\"\nreview_in_loop = true\npause_between_tasks_secs = 0\npause_between_agents_secs = 0\npause_between_cycles_secs = 0\n{daemon_toml}"),
         )
         .unwrap();
@@ -178,6 +181,11 @@ impl Fixture {
     /// The project-local config file, in the project's slot of the projects dir.
     pub fn project_config(&self) -> PathBuf {
         self.data.path().join("patok.config.toml")
+    }
+
+    /// The user-wide config file, the target of every settings change.
+    pub fn user_config(&self) -> PathBuf {
+        self.data.path().join("user/patok/config.toml")
     }
 
     /// The project data directory's artifact folders (claims, reviews).

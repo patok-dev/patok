@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use patok_config::DaemonSettings;
+use patok_config::{DaemonSettings, RunMode};
 use patok_core::event::{AgentRole, EngineEvent, NoticeLevel, SessionOutcome, TaskOutcome};
 use patok_core::pipeline::Stage;
 use patok_core::task::Task;
@@ -133,6 +133,12 @@ impl SessionContext {
     /// Sets the session directory path for history logging.
     pub(crate) fn with_session_path(mut self, path: std::path::PathBuf) -> Self {
         self.session_path = Some(path);
+        self
+    }
+
+    /// Runs this session in sprint mode whatever the configured run mode is.
+    pub(crate) fn with_sprint_mode(mut self) -> Self {
+        self.settings.run_mode = RunMode::Sprint;
         self
     }
 

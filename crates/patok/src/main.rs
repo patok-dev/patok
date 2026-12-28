@@ -28,9 +28,9 @@ struct Cli {
 enum Command {
     /// Attach to (or start) the engine and open the terminal UI. The default.
     Run,
-    /// Run the build without the terminal UI: force the build loop into sprint
-    /// mode, stream the agent output to stdout line by line, exit 0 once every
-    /// task is done, 1 when the build fails
+    /// Run the build without the terminal UI: run it in sprint mode without
+    /// changing the saved setting, stream the agent output to stdout line by
+    /// line, exit 0 once every task is done, 1 when the build fails
     Headless {
         /// Color the streamed output with the shell's theme colors. Off by
         /// default: the headless output stays plain without the flag.

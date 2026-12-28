@@ -198,19 +198,20 @@ async fn failed_task_exits_failed() {
 }
 
 #[tokio::test]
-async fn forces_sprint_and_restores_the_previous_mode() {
+async fn runs_in_sprint_without_saving_the_mode() {
     let setup = setup();
     std::fs::write(
         setup.config.project_dir.join("TASKS.md"),
         "- [ ] T1.1: add hello\n",
     )
     .unwrap();
-    // The project-local config keeps the loop in continuous mode; the resolved layer
-    // the engine persists the run mode to.
+    // The project-local override keeps the configured mode continuous.
     project_config(
         &setup,
         "plan_enabled = false\nreview_in_loop = false\nrun_mode = \"continuous\"\n",
     );
+    let project_file = setup.config.data_dir.join("patok.config.toml");
+    let before = std::fs::read_to_string(&project_file).unwrap();
     let socket = setup.config.socket_path();
     let provider = MockProvider::new(vec![Step::Event(AgentEvent::Result { text: "ok".into() })]);
     let recorded = provider.clone();
@@ -225,7 +226,7 @@ async fn forces_sprint_and_restores_the_previous_mode() {
     let (outcome, buffer) = run_headless(client, false).await;
 
     assert_eq!(outcome, patok_tui::HeadlessOutcome::Completed);
-    // The forced sprint mode skips the scheduled discovery round the continuous
+    // The session's sprint mode skips the scheduled discovery round the continuous
     // mode would run on the emptied queue (T103.1): exactly the task's own
     // builder session ran, and no discovery line reached the output.
     let recorded_sessions = recorded.sessions();
@@ -235,21 +236,18 @@ async fn forces_sprint_and_restores_the_previous_mode() {
         !buffer.contains("Discovery started"),
         "no discovery lifecycle line: {buffer}"
     );
-    let forced = buffer
-        .find("Setting `run_mode` changed to `sprint`")
-        .expect(&buffer);
-    let restored = buffer
-        .find("Setting `run_mode` changed to `continuous`")
-        .expect(&buffer);
-    let done = buffer.find("✔ T1.1 done").expect(&buffer);
+    assert!(buffer.contains("✔ T1.1 done"), "{buffer}");
     assert!(
-        forced < done && done < restored,
-        "the forcing precedes the build and the restore follows it: {buffer}"
+        !buffer.contains("Setting `run_mode` changed"),
+        "the setting is untouched: {buffer}"
     );
-    let config = std::fs::read_to_string(setup.config.data_dir.join("patok.config.toml")).unwrap();
+    assert_eq!(std::fs::read_to_string(project_file).unwrap(), before);
     assert!(
-        config.contains("run_mode = \"continuous\""),
-        "the config file ends with the previous mode: {config}"
+        !setup
+            .config
+            .data_dir
+            .join("user/patok/config.toml")
+            .exists()
     );
 
     finish(server, &engine).await;
