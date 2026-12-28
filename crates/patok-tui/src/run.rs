@@ -38,6 +38,12 @@ const TICK: Duration = Duration::from_millis(100);
 ///.
 const CONFIG_FILE_POLL_TICKS: u32 = 20;
 
+/// Copies both settings and overrides from ShellSettings into the app.
+fn mirror_shell_settings(app: &mut App, shell_settings: &ShellSettings) {
+    app.tui = shell_settings.settings().clone();
+    app.set_overrides(Schema::Tui, shell_settings.overrides().clone());
+}
+
 /// How the shell session ended.
 #[derive(Debug)]
 pub enum Outcome {
@@ -516,7 +522,7 @@ async fn event_loop(
     for warning in warnings {
         app.shell_notice(warning);
     }
-    app.tui = shell_settings.settings().clone();
+    mirror_shell_settings(app, &shell_settings);
     let mut ticks: u32 = 0;
     // Set in the shutdown arm when the stream completes (either scope: a SOFT
     // stop or a NOW interrupt): the stream is dropped after the `select!`
@@ -551,7 +557,7 @@ async fn event_loop(
                     for warning in warnings {
                         app.shell_notice(warning);
                     }
-                    app.tui = shell_settings.settings().clone();
+                    mirror_shell_settings(app, &shell_settings);
                 }
             }
             key = keys.next() => match key {
@@ -583,6 +589,8 @@ async fn event_loop(
                     }
                     Action::Restart => {
                         restart(terminal, app, client, &mut updates, spawn).await?;
+                        // The restart replaced the app; give it the shell's settings.
+                        mirror_shell_settings(app, &shell_settings);
                         stopped_reason = None;
                     }
                     // The shutdown family (T143.1): the `d` key, the first and
@@ -873,7 +881,7 @@ pub fn save_theme(shell_settings: &mut ShellSettings, app: &mut App, theme: Them
             for warning in warnings {
                 app.shell_notice(warning);
             }
-            app.tui = shell_settings.settings().clone();
+            mirror_shell_settings(app, shell_settings);
             app.on_theme_saved();
         }
         Err(error) => app.on_theme_save_failed(error),
@@ -945,7 +953,7 @@ async fn change_setting<S: SettingsSubmit>(
                 for warning in warnings {
                     app.shell_notice(warning);
                 }
-                app.tui = shell_settings.settings().clone();
+                mirror_shell_settings(app, shell_settings);
                 app.on_settings_applied(schema, field, value);
                 true
             }
@@ -1058,6 +1066,7 @@ mod tests {
                 provider: "claude".into(),
                 model: String::new(),
                 settings: BTreeMap::new(),
+                overrides: Default::default(),
                 pipeline: PipelineState::today(),
                 model_catalog: Vec::new(),
                 recent: vec![],

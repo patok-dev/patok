@@ -182,6 +182,7 @@ mod tests {
                 provider: String::new(),
                 model: String::new(),
                 settings: Default::default(),
+                overrides: Default::default(),
                 pipeline: PipelineState::today(),
                 model_catalog: Vec::new(),
                 recent: vec![],

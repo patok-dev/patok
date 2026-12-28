@@ -10,13 +10,16 @@
 //! persistence registry (field kind, key list, apply timing, effective values) and the
 //! settings-overlay label and help. Adding a setting is one entry.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use schemars::JsonSchema;
 
 use patok_providers::{ProviderKind, ProviderName};
 
-use super::{ConfigFiles, Fields, load_layers, migrate_project_file, project_file};
+use super::{
+    ConfigFiles, Fields, PROJECT_FILE, USER_LOCAL_FILE, migrate_project_file, project_file,
+};
 use patok_core::settings::{EnumSpelling, SettingValue, config_enum};
 
 use patok_core::pipeline::Stage;
@@ -757,6 +760,88 @@ macro_rules! daemon_entry {
     };
     // A key with no label entry contributes nothing.
     (label, $key:ident, [$($rest:tt)*]) => {};
+    // The layer sets check: whether a layer's field is `Some`.
+    (
+        set, $layer:ident, $field:ident,
+        [$(#[$doc:meta])* bool $f:ident $k:literal $($rest:tt)*]
+    ) => {
+        if $field == $k {
+            return $layer.$f.is_some();
+        }
+    };
+    (
+        set, $layer:ident, $field:ident,
+        [$(#[$doc:meta])* uint $f:ident $k:literal $($rest:tt)*]
+    ) => {
+        if $field == $k {
+            return $layer.$f.is_some();
+        }
+    };
+    (
+        set, $layer:ident, $field:ident,
+        [$(#[$doc:meta])* positive_uint $f:ident $k:literal $($rest:tt)*]
+    ) => {
+        if $field == $k {
+            return $layer.$f.is_some();
+        }
+    };
+    (
+        set, $layer:ident, $field:ident,
+        [$(#[$doc:meta])* float_range $f:ident $k:literal $($rest:tt)*]
+    ) => {
+        if $field == $k {
+            return $layer.$f.is_some();
+        }
+    };
+    (
+        set, $layer:ident, $field:ident,
+        [$(#[$doc:meta])* str $f:ident $k:literal $($rest:tt)*]
+    ) => {
+        if $field == $k {
+            return $layer.$f.is_some();
+        }
+    };
+    (
+        set, $layer:ident, $field:ident,
+        [$(#[$doc:meta])* free_str $f:ident $k:literal $($rest:tt)*]
+    ) => {
+        if $field == $k {
+            return $layer.$f.is_some();
+        }
+    };
+    (
+        set, $layer:ident, $field:ident,
+        [$(#[$doc:meta])* opt_str $f:ident $k:literal $($rest:tt)*]
+    ) => {
+        if $field == $k {
+            return $layer.$f.is_some();
+        }
+    };
+    (
+        set, $layer:ident, $field:ident,
+        [$(#[$doc:meta])* enum $f:ident $k:literal $ty:ident $($rest:tt)*]
+    ) => {
+        if $field == $k {
+            return $layer.$f.is_some();
+        }
+    };
+    (
+        set, $layer:ident, $field:ident,
+        [$(#[$doc:meta])* provider $f:ident $k:literal $($rest:tt)*]
+    ) => {
+        if $field == $k {
+            return $layer.$f.is_some();
+        }
+    };
+    (
+        set, $layer:ident, $field:ident,
+        [$(#[$doc:meta])* stages $f:ident $k:literal $($rest:tt)*]
+    ) => {
+        if $field == $k {
+            return $layer.$f.is_some();
+        }
+    };
+    (set, $layer:ident, $field:ident, [$($rest:tt)*]) => {};
 }
 
 /// The table driver: takes the struct-level docs, the entries and the normalization
@@ -899,6 +984,14 @@ macro_rules! daemon_table {
                 daemon_entry! { label, key, $entry }
             )*
             None
+        }
+
+        /// Whether a layer has a non-`None` value for the field named `field`.
+        pub fn layer_sets(layer: &DaemonLayer, field: &str) -> bool {
+            $(
+                daemon_entry! { set, layer, field, $entry }
+            )*
+            false
         }
     };
 }
@@ -1099,6 +1192,10 @@ pub struct DaemonConfig {
     pub warnings: Vec<String>,
     /// Hard errors that must refuse runs: unrecognized provider values.
     pub errors: Vec<String>,
+    /// Override sources: for each daemon field that is set above the user-global
+    /// config, maps the key to the source name (e.g., "config.local.toml",
+    /// "patok.config.toml", or an environment variable name).
+    pub overrides: BTreeMap<String, String>,
 }
 
 /// Loads and merges the daemon schema across the four file layers and the environment.
@@ -1113,16 +1210,60 @@ pub fn load_daemon(
     let mut warnings = Vec::new();
     let mut errors = Vec::new();
     migrate_project_file(project_dir, data_dir, &mut warnings);
-    let merged = load_layers(
-        files,
-        Some(&project_file(data_dir)),
-        "daemon",
-        "tui",
-        &mut warnings,
-        |table, path, warnings| parse_layer(table, path, warnings, &mut errors),
-        merge,
-    );
+
+    // Track which layer sets which field for override source reporting.
+    // Layers are processed from low to high, so later entries override earlier ones.
+    let mut overrides = BTreeMap::new();
+    let project_path = project_file(data_dir);
+
+    let user_global = files.user_global.as_deref();
+    let user_local = files.user_local.as_deref();
+
+    let mut merged = DaemonLayer::default();
+    for path in [user_global, user_local, Some(&project_path)]
+        .into_iter()
+        .flatten()
+    {
+        let Some(table) = crate::read_layer_table(path, "daemon", "tui", &mut warnings) else {
+            continue;
+        };
+        let layer = parse_layer(&table, path, &mut warnings, &mut errors);
+
+        // Record override sources for this layer (skip user_global as the baseline)
+        let source = if *path == project_path {
+            Some(PROJECT_FILE.to_string())
+        } else if user_local == Some(path) {
+            Some(USER_LOCAL_FILE.to_string())
+        } else if user_global == Some(path) {
+            None // user_global is the baseline, not an override
+        } else {
+            Some(
+                path.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+        };
+
+        if let Some(source) = source {
+            for &field in DAEMON_FIELDS {
+                if layer_sets(&layer, field) {
+                    overrides.insert(field.to_string(), source.clone());
+                }
+            }
+        }
+
+        merged = merge(merged, layer);
+    }
+
     let mut settings = materialize(merged);
+
+    // Apply environment overrides and track the winning variable
+    let env_source = apply_env(&mut settings, env, &mut warnings);
+    if let Some(var_name) = env_source {
+        overrides.insert("agent_timeout_secs".to_string(), var_name.to_string());
+    }
+
     // D2: only review enablement is consumed (`review_stage_enabled`), so a
     // disabled research, plan or build entry is inert; warn instead of silently
     // ignoring it.
@@ -1135,11 +1276,12 @@ pub fn load_daemon(
         }
     }
     model_selection_warnings(&settings, &mut warnings);
-    apply_env(&mut settings, env, &mut warnings);
+
     DaemonConfig {
         settings,
         warnings,
         errors,
+        overrides,
     }
 }
 
@@ -1225,12 +1367,13 @@ pub fn daemon_help(key: &str) -> Option<&'static str> {
 
 /// Applies the daemon-schema environment overrides: the agent
 /// timeout, under two variable names (the first valid one winning); empty or invalid
-/// values are ignored with a warning.
+/// values are ignored with a warning. Returns the name of the variable that was applied,
+/// or `None` if no valid override was found.
 pub(crate) fn apply_env(
     settings: &mut DaemonSettings,
     env: &DaemonEnv,
     warnings: &mut Vec<String>,
-) {
+) -> Option<&'static str> {
     let warn = |warnings: &mut Vec<String>, name: &str, value: &str| {
         warnings.push(format!("ignoring invalid {name}={value:?}"));
     };
@@ -1242,11 +1385,12 @@ pub(crate) fn apply_env(
         match value.trim().parse::<u64>() {
             Ok(secs) if secs > 0 => {
                 settings.agent_timeout_secs = secs;
-                break;
+                return Some(name);
             }
             _ => warn(warnings, name, value),
         }
     }
+    None
 }
 
 #[cfg(test)]

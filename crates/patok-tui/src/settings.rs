@@ -3,10 +3,13 @@
 //! since tui-schema settings are not build-loop state -- and reloaded when a config file
 //! changes on disk. Rendering consumes the values in the settings overlay (T15.1).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use patok_config::{ConfigFiles, SettingValue, TuiSettings, load_tui, project_file, set_tui_field};
+use patok_config::{
+    ConfigFiles, SettingValue, TuiSettings, load_tui_sourced, project_file, set_tui_field,
+};
 
 /// The shell's own central in-memory configuration: the merged,
 /// normalized tui settings plus the state needed to detect a hand-edited config file.
@@ -20,6 +23,8 @@ pub struct ShellSettings {
     data_dir: Option<PathBuf>,
     /// Last-seen modification times of the config files, in layer order.
     mtimes: Vec<Option<SystemTime>>,
+    /// Override sources for tui settings: maps field keys to their source names.
+    overrides: BTreeMap<String, String>,
 }
 
 impl ShellSettings {
@@ -39,7 +44,8 @@ impl ShellSettings {
         project_dir: &Path,
         data_dir: Option<PathBuf>,
     ) -> (Self, Vec<String>) {
-        let (settings, warnings) = load_tui(&files, project_dir, data_dir.as_deref());
+        let (settings, overrides, warnings) =
+            load_tui_sourced(&files, project_dir, data_dir.as_deref());
         let mtimes = mtimes(&files, data_dir.as_deref());
         (
             Self {
@@ -48,6 +54,7 @@ impl ShellSettings {
                 project_dir: project_dir.to_path_buf(),
                 data_dir,
                 mtimes,
+                overrides,
             },
             warnings,
         )
@@ -86,9 +93,10 @@ impl ShellSettings {
 
     /// Re-merges all layers into the in-memory settings, refreshing the stored mtimes.
     fn remerge(&mut self) -> (TuiSettings, Vec<String>) {
-        let (settings, warnings) =
-            load_tui(&self.files, &self.project_dir, self.data_dir.as_deref());
+        let (settings, overrides, warnings) =
+            load_tui_sourced(&self.files, &self.project_dir, self.data_dir.as_deref());
         self.settings = settings.clone();
+        self.overrides = overrides;
         // T15.1's overlay: a field the operator is mid-edit on is left alone by this
         // reconciliation until the edit is committed or discarded.
         self.mtimes = mtimes(&self.files, self.data_dir.as_deref());
@@ -97,6 +105,11 @@ impl ShellSettings {
 
     pub fn settings(&self) -> &TuiSettings {
         &self.settings
+    }
+
+    /// The override sources for tui settings: maps field keys to their source names.
+    pub fn overrides(&self) -> &BTreeMap<String, String> {
+        &self.overrides
     }
 }
 

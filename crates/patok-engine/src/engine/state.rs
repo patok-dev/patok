@@ -94,6 +94,8 @@ pub(crate) struct Central {
     pub(crate) provider_name: String,
     /// The configured model override, for display.
     pub(crate) model: Option<String>,
+    /// Override sources: maps daemon field keys to their source names.
+    pub(crate) overrides: BTreeMap<String, String>,
 }
 
 /// Resolves a provider kind at the start of each unit of work.

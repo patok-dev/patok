@@ -683,6 +683,33 @@ impl SettingsOverlay {
         self.keep_focus_across(|overlay| overlay.copy_readout(settings));
     }
 
+    /// Drops the drafts and closes the editor of fields that an override made
+    /// read-only, so nothing is drafted (or later saved) for them.
+    pub(crate) fn lock_fields(&mut self, locked: &BTreeMap<String, String>) {
+        let edited = self.editor.as_ref().map(|editor| editor.field);
+        // Nothing to drop: leave the focus and scroll offset alone.
+        if !self
+            .drafts
+            .keys()
+            .map(String::as_str)
+            .chain(edited)
+            .any(|key| locked.contains_key(key))
+        {
+            return;
+        }
+        self.keep_focus_across(|overlay| {
+            overlay.drafts.retain(|key, _| !locked.contains_key(key));
+            if overlay
+                .editor
+                .as_ref()
+                .is_some_and(|editor| locked.contains_key(editor.field))
+            {
+                overlay.editor = None;
+                overlay.status = None;
+            }
+        });
+    }
+
     /// Spends the draft of an applied field while the readout follows, in one step so
     /// a provider's draft and readout never show a flicker in between.
     pub(crate) fn settle_draft(&mut self, field: &str, settings: &BTreeMap<String, SettingValue>) {

@@ -125,6 +125,15 @@ pub enum EngineEvent {
     ModelCatalogChanged {
         catalog: ProviderCatalog,
     },
+    /// The override source map changed: carries the full map of daemon field keys
+    /// to their override source names. Emitted when override sources change (e.g.,
+    /// when a config file is reloaded or environment variables change), even if
+    /// the effective values are unchanged. Replayed with recent events so a
+    /// reattaching shell sees the current override state.
+    OverridesChanged {
+        #[serde(default)]
+        overrides: BTreeMap<String, String>,
+    },
     Notice {
         level: NoticeLevel,
         text: String,
@@ -148,6 +157,7 @@ impl EngineEvent {
             Self::ConfigChanged { .. } => "config_changed",
             Self::PipelineChanged { .. } => "pipeline_changed",
             Self::ModelCatalogChanged { .. } => "model_catalog_changed",
+            Self::OverridesChanged { .. } => "overrides_changed",
             Self::Notice { .. } => "notice",
         }
     }
@@ -221,6 +231,10 @@ pub struct Snapshot {
     /// `ConfigChanged` events).
     #[serde(default)]
     pub settings: BTreeMap<String, SettingValue>,
+    /// Override sources for daemon settings: maps field keys to the source name
+    /// (e.g., "config.local.toml", "patok.config.toml", or an environment variable name).
+    #[serde(default)]
+    pub overrides: BTreeMap<String, String>,
     /// The pipeline rail: the enabled stage tiles in order
     /// plus the three standalone tiles, as the engine computed it at attach time.
     #[serde(default)]
@@ -348,6 +362,7 @@ mod tests {
             settings: [("run_mode".to_string(), SettingValue::Str("sprint".into()))]
                 .into_iter()
                 .collect(),
+            overrides: BTreeMap::new(),
             pipeline: PipelineState::today(),
             model_catalog: vec![ProviderCatalog {
                 provider: "codex".into(),

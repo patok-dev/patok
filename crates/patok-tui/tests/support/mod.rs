@@ -36,6 +36,7 @@ pub fn snapshot(tasks: &str) -> SnapshotBuilder {
             provider: String::new(),
             model: String::new(),
             settings: BTreeMap::new(),
+            overrides: BTreeMap::new(),
             pipeline: PipelineState::today(),
             model_catalog: Vec::new(),
             recent: vec![],
@@ -81,6 +82,12 @@ impl SnapshotBuilder {
     /// The events a reattaching shell replays.
     pub fn recent(mut self, recent: Vec<EngineEvent>) -> Self {
         self.snapshot.recent = recent;
+        self
+    }
+
+    /// Override sources for daemon settings.
+    pub fn overrides(mut self, overrides: BTreeMap<String, String>) -> Self {
+        self.snapshot.overrides = overrides;
         self
     }
 

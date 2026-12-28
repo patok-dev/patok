@@ -123,8 +123,9 @@ pub(crate) fn render_settings_overlay(frame: &mut Frame, app: &App) {
     // The bottom line's two zones (T59.1): the content key hints on the left,
     // the Close button on the right, in the shared footer renderer.
     app.overlay.footer.set(footer);
-    // A model row that opens the model picker says so (T4.4).
+    // A model row that opens the model picker says so (T4.4); overridden rows are read-only.
     let edit = match app.overlay.focused() {
+        Entry::Row(row) if app.override_source(row.schema, row.key).is_some() => "read-only",
         Entry::Row(row) if app.overlay.model_provider(row).is_some() => "Enter/Space pick model",
         _ => "Enter/Space edit",
     };
@@ -220,6 +221,10 @@ pub(super) fn settings_row_line(
                 .editor
                 .as_ref()
                 .filter(|editor| editor.field == row.key);
+            let is_overridden = override_source(app, row).is_some();
+            let suffix = override_suffix(app, row);
+            let suffix_len = suffix.chars().count();
+
             match row.kind {
                 FieldKind::ReadOnly => {
                     let value = match row.key {
@@ -227,28 +232,41 @@ pub(super) fn settings_row_line(
                         "shell_version" => env!("CARGO_PKG_VERSION").to_string(),
                         _ => String::new(),
                     };
-                    Line::styled(
-                        format!("{row_marker}{}: {value}", row.label),
-                        Style::new().fg(if focused {
-                            theme.highlighted_text
-                        } else {
-                            theme.muted_text
-                        }),
-                    )
+                    let style = Style::new().fg(if focused {
+                        theme.highlighted_text
+                    } else {
+                        theme.muted_text
+                    });
+                    if is_overridden {
+                        Line::styled(
+                            format!("{row_marker}{}: {}{}", row.label, value, suffix),
+                            style,
+                        )
+                    } else {
+                        Line::styled(format!("{row_marker}{}: {}", row.label, value), style)
+                    }
                 }
                 FieldKind::Bool => {
                     let checked = setting_display_value(app, row.key)
                         .and_then(|value| value.as_bool())
                         .unwrap_or(false);
-                    Line::from(format!(
-                        "{row_marker}{} {}",
-                        if checked { "[x]" } else { "[ ]" },
-                        row.label
-                    ))
+                    let checkbox = if checked { "[x]" } else { "[ ]" };
+                    let label = if is_overridden {
+                        format!("{row_marker}{} {}{}", checkbox, row.label, suffix)
+                    } else {
+                        format!("{row_marker}{} {}", checkbox, row.label)
+                    };
+                    Line::from(label)
                 }
                 FieldKind::Enum(values) => {
                     let value = enum_display(app, row.key, values);
-                    Line::from(format!("{row_marker}{}  ‹ {value} ›", row.label))
+                    // For overridden enum rows, drop the cycle markers
+                    let label = if is_overridden {
+                        format!("{row_marker}{}  {}{}", row.label, value, suffix)
+                    } else {
+                        format!("{row_marker}{}  ‹ {value} ›", row.label)
+                    };
+                    Line::from(label)
                 }
                 FieldKind::Number(_) | FieldKind::Text => {
                     // A field whose editor is open renders the buffer (mid-edit
@@ -272,12 +290,21 @@ pub(super) fn settings_row_line(
                     // A narrow body clips the value's head so the tail — where the
                     // block cursor sits when the editor is open — stays inside the
                     // modal's right edge instead of being pushed off screen.
-                    let avail = width
+                    // For overridden rows, subtract the suffix length from available width.
+                    let effective_width = if is_overridden {
+                        width.saturating_sub(suffix_len).max(1)
+                    } else {
+                        width
+                    };
+                    let avail = effective_width
                         .saturating_sub(prefix.chars().count() + usize::from(editor.is_some()))
                         .max(1);
                     let skip = value.chars().count().saturating_sub(avail);
                     let shown: String = value.chars().skip(skip).collect();
                     let mut spans = vec![Span::raw(prefix), Span::raw(shown)];
+                    if is_overridden {
+                        spans.push(Span::raw(suffix));
+                    }
                     if editor.is_some() {
                         // The block cursor at the end of the buffer, wearing
                         // the highlighted-text foreground (T138.1), the colour
@@ -298,6 +325,18 @@ pub(super) fn settings_row_line(
         line = line.style(selected_row_style(theme));
     }
     line
+}
+
+/// Returns the override source for a row, if any.
+fn override_source<'a>(app: &'a App, row: &Row) -> Option<&'a str> {
+    app.override_source(row.schema, row.key)
+}
+
+/// Formats the override suffix for a row.
+fn override_suffix(app: &App, row: &Row) -> String {
+    override_source(app, row)
+        .map(|source| format!("  [set by {}]", source))
+        .unwrap_or_default()
 }
 
 /// One entry's current display value: the engine-reported readout for daemon fields,

@@ -635,6 +635,10 @@ pub struct App {
     /// (seeded from the attach snapshot, updated by every `ConfigChanged`), which the
     /// overlay's rows and any run-mode display read from.
     pub settings: BTreeMap<String, SettingValue>,
+    /// Override sources for daemon settings: maps field keys to their source names.
+    pub daemon_overrides: BTreeMap<String, String>,
+    /// Override sources for tui settings: maps field keys to their source names.
+    pub tui_overrides: BTreeMap<String, String>,
     /// The engine-reported pipeline rail: seeded from the
     /// attach snapshot and updated by every `PipelineChanged`; rendered by the pipeline
     /// rail of T50.1.
@@ -701,6 +705,8 @@ impl App {
             model_picker: None,
             tui: TuiSettings::default(),
             settings: snapshot.settings,
+            daemon_overrides: snapshot.overrides.clone(),
+            tui_overrides: BTreeMap::new(),
             pipeline: snapshot.pipeline,
             model_catalog: snapshot
                 .model_catalog
@@ -731,6 +737,35 @@ impl App {
         }
         app.focus = app.state_focus();
         app
+    }
+
+    /// Returns the override source for a setting key in a given schema, if any.
+    pub fn override_source(&self, schema: crate::overlay::Schema, key: &str) -> Option<&str> {
+        match schema {
+            crate::overlay::Schema::Daemon => self.daemon_overrides.get(key).map(|s| s.as_str()),
+            crate::overlay::Schema::Tui => self.tui_overrides.get(key).map(|s| s.as_str()),
+        }
+    }
+
+    /// Sets the override map for a schema, dropping any drafts for keys that
+    /// have just become overridden and closing any open editors on those rows.
+    pub fn set_overrides(&mut self, schema: crate::overlay::Schema, map: BTreeMap<String, String>) {
+        let old_map = match schema {
+            crate::overlay::Schema::Daemon => std::mem::replace(&mut self.daemon_overrides, map),
+            crate::overlay::Schema::Tui => std::mem::replace(&mut self.tui_overrides, map),
+        };
+
+        let new_map = match schema {
+            crate::overlay::Schema::Daemon => &self.daemon_overrides,
+            crate::overlay::Schema::Tui => &self.tui_overrides,
+        };
+        // A newly overridden provider also drops its role's drafted model.
+        for key in new_map.keys().filter(|key| !old_map.contains_key(*key)) {
+            if let Some(role) = key.strip_suffix("_provider") {
+                self.overlay.drafts.remove(&format!("{role}_model"));
+            }
+        }
+        self.overlay.lock_fields(new_map);
     }
 
     /// Compares the engine's reported build version with this shell's own.
@@ -1012,6 +1047,13 @@ impl App {
         let Some(state) = self.model_picker.take() else {
             return Action::None;
         };
+        // An override can appear while the picker is open: the row is read-only.
+        if self
+            .override_source(state.row.schema, state.row.key)
+            .is_some()
+        {
+            return Action::None;
+        }
         match outcome {
             PickerOutcome::Stay | PickerOutcome::Close => {}
             PickerOutcome::Choose(value) => {

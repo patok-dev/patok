@@ -301,6 +301,23 @@ fn bare(code: KeyCode) -> KeyEvent {
 fn overlay_key(app: &mut App, key: KeyEvent) -> Action {
     let entry = app.overlay.focused();
     let current = app.setting_value(entry);
+    // Guard: on an overridden row with no editor open, Enter, Space, Left, Right
+    // and unmodified h/l do nothing (read-only).
+    if app.overlay.editor.is_none()
+        && let Entry::Row(row) = entry
+        && app.override_source(row.schema, row.key).is_some()
+        && matches!(
+            key.code,
+            KeyCode::Enter
+                | KeyCode::Char(' ')
+                | KeyCode::Left
+                | KeyCode::Right
+                | KeyCode::Char('h')
+                | KeyCode::Char('l')
+        )
+    {
+        return Action::None;
+    }
     // Enter/Space on a model row whose role's (draft) provider is known opens
     // the model picker over the overlay (T4.4); an unknown provider keeps the
     // inline editor.
@@ -315,7 +332,11 @@ fn overlay_key(app: &mut App, key: KeyEvent) -> Action {
             .unwrap_or("");
         return app.open_model_picker(row, provider, current);
     }
-    app.overlay.on_key(&mut app.modals, key, current)
+    let action = app.overlay.on_key(&mut app.modals, key, current);
+    // A provider change also drafts its role's model empty; that must not
+    // touch a model row an override makes read-only.
+    app.overlay.lock_fields(&app.daemon_overrides);
+    action
 }
 
 /// The settings overlay's mouse handling (T59.1, T136.1): a click on the
@@ -945,6 +966,7 @@ mod tests {
                 provider: "claude".into(),
                 model: String::new(),
                 settings: BTreeMap::new(),
+                overrides: Default::default(),
                 pipeline: PipelineState::today(),
                 model_catalog: Vec::new(),
                 recent: vec![],
@@ -1260,6 +1282,7 @@ mod tests {
                 ]
                 .into_iter()
                 .collect(),
+                overrides: Default::default(),
                 pipeline: PipelineState::today(),
                 model_catalog: Vec::new(),
                 recent: vec![],

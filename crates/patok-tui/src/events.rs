@@ -143,6 +143,9 @@ impl App {
             EngineEvent::ModelCatalogChanged { catalog } => {
                 self.model_catalog.insert(catalog.provider.clone(), catalog);
             }
+            EngineEvent::OverridesChanged { overrides } => {
+                self.set_overrides(crate::overlay::Schema::Daemon, overrides);
+            }
             EngineEvent::Notice { .. } => {}
         }
         for line in out.lines {
@@ -219,6 +222,7 @@ mod tests {
                 provider: "claude".into(),
                 model: String::new(),
                 settings: BTreeMap::new(),
+                overrides: Default::default(),
                 pipeline: PipelineState::today(),
                 model_catalog: Vec::new(),
                 recent: vec![],
@@ -294,6 +298,7 @@ mod tests {
                 provider: "claude".into(),
                 model: String::new(),
                 settings: BTreeMap::new(),
+                overrides: Default::default(),
                 pipeline: PipelineState::today(),
                 model_catalog: Vec::new(),
                 recent: vec![
@@ -329,6 +334,7 @@ mod tests {
                 provider: "claude".into(),
                 model: String::new(),
                 settings: BTreeMap::new(),
+                overrides: Default::default(),
                 pipeline: PipelineState::today(),
                 model_catalog: Vec::new(),
                 recent: vec![EngineEvent::AgentChanged {
@@ -398,6 +404,7 @@ mod tests {
                 provider: "claude".into(),
                 model: String::new(),
                 settings: BTreeMap::new(),
+                overrides: Default::default(),
                 pipeline: PipelineState::today(),
                 model_catalog: vec![pending.clone()],
                 recent: vec![],

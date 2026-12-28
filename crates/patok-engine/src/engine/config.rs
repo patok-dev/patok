@@ -157,6 +157,7 @@ impl Engine {
             settings,
             provider_name: name,
             model: None,
+            overrides: BTreeMap::new(),
         };
         Self::build(config, Ok(provider), central, None, DaemonEnv::default())
     }
@@ -199,6 +200,7 @@ impl Engine {
             settings,
             provider_name: name.clone(),
             model,
+            overrides: loaded.overrides,
         };
         // An unrecognized provider value refuses runs.
         // The startup resolution is kept for error reporting; every unit of work

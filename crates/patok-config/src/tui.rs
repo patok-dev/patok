@@ -6,8 +6,12 @@ use std::path::Path;
 
 use schemars::JsonSchema;
 
-use super::{ConfigFiles, EnumSpelling, Fields, load_layers, migrate_project_file, project_file};
+use super::{
+    ConfigFiles, EnumSpelling, Fields, PROJECT_FILE, USER_LOCAL_FILE, migrate_project_file,
+    project_file,
+};
 use patok_core::settings::config_enum;
+use std::collections::BTreeMap;
 
 use patok_core::update::UpdateChannel;
 
@@ -95,6 +99,27 @@ impl TuiLayer {
             update_channel: self.update_channel.unwrap_or_default(),
         }
     }
+
+    /// Returns a list of keys that this layer has set (non-None values).
+    pub(crate) fn set_keys(&self) -> Vec<&'static str> {
+        let mut keys = Vec::new();
+        if self.theme.is_some() {
+            keys.push("theme");
+        }
+        if self.truecolor.is_some() {
+            keys.push("truecolor");
+        }
+        if self.preview_wrap.is_some() {
+            keys.push("preview_wrap");
+        }
+        if self.agent_pane_split.is_some() {
+            keys.push("agent_pane_split");
+        }
+        if self.update_channel.is_some() {
+            keys.push("update_channel");
+        }
+        keys
+    }
 }
 
 /// Loads and merges the tui schema across the three file layers. The project layer
@@ -105,21 +130,66 @@ pub fn load_tui(
     project_dir: &Path,
     data_dir: Option<&Path>,
 ) -> (TuiSettings, Vec<String>) {
+    let (settings, _, warnings) = load_tui_sourced(files, project_dir, data_dir);
+    (settings, warnings)
+}
+
+/// Loads and merges the tui schema across the three file layers, returning
+/// the settings, override sources map, and warnings. This is the full
+/// implementation; `load_tui` delegates to it.
+pub fn load_tui_sourced(
+    files: &ConfigFiles,
+    project_dir: &Path,
+    data_dir: Option<&Path>,
+) -> (TuiSettings, BTreeMap<String, String>, Vec<String>) {
     let mut warnings = Vec::new();
     let project_path = data_dir.map(|dir| {
         migrate_project_file(project_dir, dir, &mut warnings);
         project_file(dir)
     });
-    let merged = load_layers(
-        files,
-        project_path.as_deref(),
-        "tui",
-        "daemon",
-        &mut warnings,
-        parse_layer,
-        super::merge::tui,
-    );
-    (merged.materialize(), warnings)
+
+    // Track which layer sets which field for override source reporting.
+    let mut overrides = BTreeMap::new();
+
+    let user_global = files.user_global.as_deref();
+    let user_local = files.user_local.as_deref();
+
+    let mut merged = TuiLayer::default();
+    for path in [user_global, user_local, project_path.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        let Some(table) = super::read_layer_table(path, "tui", "daemon", &mut warnings) else {
+            continue;
+        };
+        let layer = parse_layer(&table, path, &mut warnings);
+
+        // Record override sources for this layer (skip user_global as the baseline)
+        let source = if project_path.as_deref() == Some(path) {
+            Some(PROJECT_FILE.to_string())
+        } else if user_local == Some(path) {
+            Some(USER_LOCAL_FILE.to_string())
+        } else if user_global == Some(path) {
+            None // user_global is the baseline, not an override
+        } else {
+            Some(
+                path.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+        };
+
+        if let Some(source) = source {
+            for key in layer.set_keys() {
+                overrides.insert(key.to_string(), source.clone());
+            }
+        }
+
+        merged = super::merge::tui(merged, layer);
+    }
+
+    (merged.materialize(), overrides, warnings)
 }
 
 /// The help text for one settings-overlay key of the tui schema (T85.1):

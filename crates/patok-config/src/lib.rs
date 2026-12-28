@@ -36,7 +36,7 @@ pub use schema::{daemon_json_schema, tui_json_schema};
 // The primitives patok-core itself uses are defined in `patok_core::settings`; re-exported so
 // the config consumers need one import path.
 pub use patok_core::settings::{ApplyTiming, EnumSpelling, SettingValue};
-pub use tui::{THEME_KEYS, Theme, TuiSettings, load_tui, tui_help};
+pub use tui::{THEME_KEYS, Theme, TuiSettings, load_tui, load_tui_sourced, tui_help};
 // The update channel is an updater concept the config schema also exposes; the single
 // definition lives with the updater in patok-core and is re-exported here so the config
 // consumers need one import path.
@@ -174,41 +174,6 @@ pub(crate) fn read_layer_table(
         }
     }
     owned_table
-}
-
-/// Loads and merges one schema's layers over the empty layer: the user-global
-/// and user-local files, then the project file at `project_path` when one is
-/// given. Each file's `owned` table is parsed by `parse` and merged on top of
-/// the accumulated layers by `merge`; `warnings` collects the shared
-/// skip-and-fallback warnings of `read_layer_table` and `parse`.
-pub(crate) fn load_layers<L, P>(
-    files: &ConfigFiles,
-    project_path: Option<&Path>,
-    owned: &str,
-    ignored: &str,
-    warnings: &mut Vec<String>,
-    mut parse: P,
-    merge: impl Fn(L, L) -> L,
-) -> L
-where
-    L: Default,
-    P: FnMut(&toml::Table, &Path, &mut Vec<String>) -> L,
-{
-    let mut merged = L::default();
-    for path in [
-        files.user_global.as_deref(),
-        files.user_local.as_deref(),
-        project_path,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        let Some(table) = read_layer_table(path, owned, ignored, warnings) else {
-            continue;
-        };
-        merged = merge(merged, parse(&table, path, warnings));
-    }
-    merged
 }
 
 /// Per-field extraction with failure handling: a wrong

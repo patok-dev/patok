@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -103,29 +104,36 @@ impl Engine {
             &self.inner.config.data_dir,
             &self.inner.env,
         );
-        self.swap_settings(loaded.settings, &loaded.warnings);
+        self.swap_settings(loaded.settings, loaded.overrides, &loaded.warnings);
     }
 
     /// Swaps `new` in as the central settings: logs the reload `warnings`, refreshes the
-    /// display fields, reconfigures the discovery schedule and broadcasts one
-    /// `ConfigChanged` per changed field, carrying the field's effective (post-merge,
-    /// post-normalization) value and apply timing. An empty
-    /// diff emits nothing. A provider newly assigned to a role that does not have a
-    /// `Ready` (or running) model discovery gets a background one.
-    fn swap_settings(&self, new: DaemonSettings, warnings: &[String]) {
+    /// display fields, reconfigures the discovery schedule, updates the override sources
+    /// and broadcasts one `ConfigChanged` per changed field, carrying the field's effective
+    /// (post-merge, post-normalization) value and apply timing. An empty diff emits nothing.
+    /// A provider newly assigned to a role that does not have a `Ready` (or running)
+    /// model discovery gets a background one.
+    fn swap_settings(
+        &self,
+        new: DaemonSettings,
+        overrides: BTreeMap<String, String>,
+        warnings: &[String],
+    ) {
         for warning in warnings {
             tracing::warn!("{warning}");
         }
-        let (changed, assigned) = {
+        let (changed, overrides_changed, assigned) = {
             let mut central = self.central();
-            let old = std::mem::replace(&mut central.settings, new.clone());
+            let old_settings = std::mem::replace(&mut central.settings, new.clone());
+            let old_overrides = std::mem::replace(&mut central.overrides, overrides.clone());
             if self.inner.resolver.is_some() {
                 central.provider_name = new.builder_provider.to_string();
                 central.model = new.builder_model.clone().filter(|m| !m.is_empty());
             }
             (
-                daemon_changed_fields(&old, &new),
-                newly_assigned_kinds(&old, &new),
+                daemon_changed_fields(&old_settings, &new),
+                old_overrides != overrides,
+                newly_assigned_kinds(&old_settings, &new),
             )
         };
         let mut state = self.state();
@@ -137,6 +145,10 @@ impl Engine {
         // live, so the rail follows the central mode; the running loop still
         // honors the mode from its session snapshot and picks the change up at
         // the next build-loop start.
+        // Emit OverridesChanged first if the override map changed
+        if overrides_changed {
+            self.emit_locked(&mut state, EngineEvent::OverridesChanged { overrides });
+        }
         let run_mode_changed = changed.iter().any(|field| field == "run_mode");
         for field in changed {
             let Some(value) = daemon_field_value(&new, &field) else {

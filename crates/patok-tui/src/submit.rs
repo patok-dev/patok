@@ -226,6 +226,7 @@ mod tests {
                 provider: "claude".into(),
                 model: String::new(),
                 settings: BTreeMap::new(),
+                overrides: Default::default(),
                 pipeline: PipelineState::today(),
                 model_catalog: Vec::new(),
                 recent: vec![],

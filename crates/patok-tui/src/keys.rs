@@ -236,6 +236,12 @@ impl App {
     /// engine-reported readout, so it updates once the change applies; a running
     /// loop keeps its snapshot until its next unit of work.
     fn flip_run_mode(&mut self) -> Action {
+        // An overridden run mode is read-only: a change would be saved below the
+        // override and never take effect.
+        if let Some(source) = self.override_source(crate::overlay::Schema::Daemon, "run_mode") {
+            self.status = Some(format!("Run mode is set by {source}."));
+            return Action::None;
+        }
         let mode = if self.run_mode() == "sprint" {
             "continuous"
         } else {
@@ -268,6 +274,7 @@ mod tests {
                 provider: "claude".into(),
                 model: String::new(),
                 settings: BTreeMap::new(),
+                overrides: Default::default(),
                 pipeline: PipelineState::today(),
                 model_catalog: Vec::new(),
                 recent: vec![],

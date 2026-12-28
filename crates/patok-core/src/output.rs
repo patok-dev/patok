@@ -253,7 +253,8 @@ pub fn event_lines(event: &EngineEvent, open: bool) -> EventLines {
         | EngineEvent::PlanningChanged { .. }
         | EngineEvent::DiscoveryChanged { .. }
         | EngineEvent::PipelineChanged { .. }
-        | EngineEvent::ModelCatalogChanged { .. } => no_lines(open),
+        | EngineEvent::ModelCatalogChanged { .. }
+        | EngineEvent::OverridesChanged { .. } => no_lines(open),
     }
 }
 
