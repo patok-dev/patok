@@ -537,7 +537,7 @@ daemon_wire_table! {
         [bool "skip_research_for_simple" SkipResearchForSimple]
         [bool "skip_review_for_simple" SkipReviewForSimple]
         [uint "review_confidence_threshold" ReviewConfidenceThreshold]
-        [bool "batch_review" BatchReview]
+        [bool "groupwise_review" GroupwiseReview]
         [bool "review_in_loop" ReviewInLoop]
         [uint "review_multipass_threshold" ReviewMultipassThreshold]
         [float "confidence_threshold" ConfidenceThreshold]
@@ -926,7 +926,11 @@ mod tests {
             "review_confidence_threshold",
             uint(5),
         );
-        maps_to(Change::BatchReview(false), "batch_review", bool(false));
+        maps_to(
+            Change::GroupwiseReview(false),
+            "groupwise_review",
+            bool(false),
+        );
         maps_to(
             Change::OrchestratorMaxIterations(3),
             "orchestrator_max_iterations",
@@ -1056,7 +1060,7 @@ mod tests {
                 Change::SkipResearchForSimple(true),
             ),
             ("skip_review_for_simple", Change::SkipReviewForSimple(true)),
-            ("batch_review", Change::BatchReview(false)),
+            ("groupwise_review", Change::GroupwiseReview(false)),
             ("review_in_loop", Change::ReviewInLoop(true)),
             ("adaptive_pauses", Change::AdaptivePauses(false)),
             ("auto_push_enabled", Change::AutoPushEnabled(true)),
@@ -1124,7 +1128,7 @@ mod tests {
             Change::PlanEnabled(v)
             | Change::SkipResearchForSimple(v)
             | Change::SkipReviewForSimple(v)
-            | Change::BatchReview(v)
+            | Change::GroupwiseReview(v)
             | Change::ReviewInLoop(v)
             | Change::AdaptivePauses(v)
             | Change::AutoPushEnabled(v) => *v,

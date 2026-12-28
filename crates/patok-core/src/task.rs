@@ -43,7 +43,7 @@ impl Task {
     }
 
     /// The leading number of the task ID (`T1.2` -> `Some("1")`): the digits
-    /// before the dot, shared by a batch-review group. `None` for malformed IDs.
+    /// before the dot, shared by a groupwise-review group. `None` for malformed IDs.
     pub fn group_number(&self) -> Option<String> {
         group_number_of(&self.id)
     }
@@ -75,7 +75,7 @@ pub fn next_pending(tasks: &[Task]) -> Option<&Task> {
 }
 
 /// The leading number of a task ID (`T1.2` -> `Some("1")`): the digits
-/// before the dot, shared by a batch-review group. `None` for malformed IDs.
+/// before the dot, shared by a groupwise-review group. `None` for malformed IDs.
 /// The free twin of [`Task::group_number`] for callers that hold only an ID.
 pub fn group_number_of(task_id: &str) -> Option<String> {
     let (digits, _) = task_id.rsplit_once('.')?;

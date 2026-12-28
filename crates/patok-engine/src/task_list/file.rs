@@ -946,7 +946,7 @@ pub fn move_task(
 /// Refusals, checked in this order: the target's own state from [`find_pending`]; no previous
 /// group (the task is in the first group, or alone) is [`TaskEditOutcome::Invalid`]; a previous
 /// group whose numbered task lines are all checked is `Completed`, because a completed group is
-/// closed and batch review and the open-group record must not see new work appear in it; a
+/// closed and groupwise review and the open-group record must not see new work appear in it; a
 /// checked or running task after `p` (a target before the frozen boundary, or a sibling the task
 /// would jump over) is `Completed` or `Running`; the running task's group being the task's or
 /// `p`'s is `Running`. Joining a group that still has a pending task is allowed, even when it
@@ -983,7 +983,7 @@ pub fn indent_task(
         .find(|&i| parsed[i].as_ref().is_some_and(|n| n.major != moved.major))
         .ok_or(TaskEditOutcome::Invalid)?;
     let prev = parsed[p].as_ref().ok_or(TaskEditOutcome::Invalid)?;
-    // A completed group is closed: batch review and the open-group record must not see new work
+    // A completed group is closed: groupwise review and the open-group record must not see new work
     // appear in it.
     if parsed
         .iter()

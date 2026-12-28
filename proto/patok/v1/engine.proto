@@ -509,7 +509,7 @@ message SettingsChange {
     bool skip_research_for_simple = 8;
     bool skip_review_for_simple = 9;
     uint32 review_confidence_threshold = 10;
-    bool batch_review = 11;
+    bool groupwise_review = 11;
     uint32 orchestrator_max_iterations = 15;
     AcceptPolicy orchestrator_accept_policy = 16;
     bool review_in_loop = 17;

@@ -1,4 +1,4 @@
-//! The batch-review group tracking: the batch deferral, the five-position
+//! The groupwise-review group tracking: the group deferral, the five-position
 //! progress indicator and the persistent open-group record with its resume
 //! decision. Everything here is deterministic and unit-tested; the group
 //! wiring in `BuildPipeline` calls into it.
@@ -10,9 +10,9 @@ use serde::{Deserialize, Serialize};
 use patok_core::task::group_number_of;
 
 /// Whether a pending task after the current one shares its leading number, so
-/// batch review defers the current task's review to the group's last task. The
+/// groupwise review defers the current task's review to the group's last task. The
 /// current task's own ID never counts.
-pub(crate) fn batch_deferred(current: &str, pending_after: &[String]) -> bool {
+pub(crate) fn group_deferred(current: &str, pending_after: &[String]) -> bool {
     let Some(number) = group_number_of(current) else {
         return false;
     };
@@ -45,7 +45,7 @@ pub(crate) fn progress(
     token
 }
 
-/// The batch-review group currently open across restarts: the shared leading
+/// The groupwise-review group currently open across restarts: the shared leading
 /// task-ID number, the group's base and last full commit SHAs, the
 /// (task ID, description hash) of every task committed into the group, and
 /// the task directory path of every task run that joined the group.
@@ -106,7 +106,7 @@ impl OpenGroup {
 /// path is recorded in `task_dirs`. A missing record (the group already
 /// closed, or no HEAD when it started) is left alone.
 ///
-/// Whether an interrupted batch-review group resumes or starts fresh.
+/// Whether an interrupted groupwise-review group resumes or starts fresh.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ResumeDecision {
     /// Reuse the open group's base so the review still diffs every commit
@@ -154,13 +154,13 @@ mod tests {
     }
 
     #[test]
-    fn batch_deferral_shares_the_leading_number() {
-        assert!(batch_deferred("T1.1", &["T1.2".into(), "T1.3".into()]));
-        assert!(!batch_deferred("T1.1", &["T2.1".into()]));
+    fn group_deferral_shares_the_leading_number() {
+        assert!(group_deferred("T1.1", &["T1.2".into(), "T1.3".into()]));
+        assert!(!group_deferred("T1.1", &["T2.1".into()]));
         // The current task never defers itself.
-        assert!(!batch_deferred("T1.1", &["T1.1".into()]));
+        assert!(!group_deferred("T1.1", &["T1.1".into()]));
         // A single-task group is never deferred.
-        assert!(!batch_deferred("T1.1", &["T2.1".into(), "T3.1".into()]));
+        assert!(!group_deferred("T1.1", &["T2.1".into(), "T3.1".into()]));
     }
 
     #[test]

@@ -55,7 +55,7 @@ pub struct EngineConfig {
     /// The persistent learned-confidence store file (`review-history.json`), stored globally per user.
     pub review_confidence: PathBuf,
     /// The open-group record (`open-group.json`), stored in the project data
-    /// directory: the batch-review group open across restarts.
+    /// directory: the groupwise-review group open across restarts.
     pub open_group: PathBuf,
     /// The user-layer config files (user-global and user-local); the project-local
     /// `patok.config.toml` is always derived from `data_dir`.

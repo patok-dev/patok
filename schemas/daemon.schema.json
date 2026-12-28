@@ -91,9 +91,6 @@
     "auto_push_remote": {
       "type": "string"
     },
-    "batch_review": {
-      "type": "boolean"
-    },
     "builder_extra_agents": {
       "items": {
         "$ref": "#/$defs/ExtraAgent"
@@ -142,6 +139,9 @@
       "format": "uint64",
       "minimum": 0,
       "type": "integer"
+    },
+    "groupwise_review": {
+      "type": "boolean"
     },
     "history_dir": {
       "type": [
@@ -361,7 +361,7 @@
     "skip_research_for_simple",
     "skip_review_for_simple",
     "review_confidence_threshold",
-    "batch_review",
+    "groupwise_review",
     "review_in_loop",
     "review_multipass_threshold",
     "confidence_threshold",

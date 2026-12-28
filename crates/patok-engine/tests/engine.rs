@@ -4577,7 +4577,7 @@ async fn a_disabled_review_stage_skips_the_review() {
 }
 
 #[tokio::test]
-async fn batch_review_defers_every_task_but_the_last_and_the_last_diff_spans_the_group() {
+async fn groupwise_review_defers_every_task_but_the_last_and_the_last_diff_spans_the_group() {
     let tasks = "- [ ] T1.1: add the first file\n- [ ] T1.2: add the second file\n- [ ] T1.3: add the third file\n";
     let fixture = Fixture::new(tasks);
     let provider = MockProvider::per_session(vec![
@@ -4586,7 +4586,7 @@ async fn batch_review_defers_every_task_but_the_last_and_the_last_diff_spans_the
         builder_with_claims("third.txt", "third\n", "none"),
         review_pass(),
     ]);
-    // The simple-skip rule is off, so only the batch rule defers; the tasks'
+    // The simple-skip rule is off, so only the groupwise rule defers; the tasks'
     // clean builds would otherwise skip their reviews.
     let engine = fixture.engine_configured(provider.clone(), "skip_review_for_simple = false\n");
     let mut attachment = engine.attach().unwrap();
@@ -4596,9 +4596,9 @@ async fn batch_review_defers_every_task_but_the_last_and_the_last_diff_spans_the
 
     // The first two tasks defer their reviews with the recorded reason.
     let deferred =
-        "Review skipped for T1.1: batch review defers the review to the group's last task.";
+        "Review skipped for T1.1: groupwise review defers the review to the group's last task.";
     let deferred2 =
-        "Review skipped for T1.2: batch review defers the review to the group's last task.";
+        "Review skipped for T1.2: groupwise review defers the review to the group's last task.";
     assert!(
         notices(&events)
             .iter()
@@ -4646,10 +4646,10 @@ async fn batch_review_defers_every_task_but_the_last_and_the_last_diff_spans_the
     assert!(reviewer_prompt.contains("## Build Claims"));
 }
 
-/// T107.1: the batch review passes the group's last task, ticks it, and the
+/// T107.1: the groupwise review passes the group's last task, ticks it, and the
 /// orchestrator advances to the next group's task.
 #[tokio::test]
-async fn batch_review_passes_the_groups_last_task_and_advances_to_the_next_group() {
+async fn groupwise_review_passes_the_groups_last_task_and_advances_to_the_next_group() {
     let tasks = "- [ ] T1.1: add the first file\n- [ ] T1.2: add the second file\n- [ ] T2.1: add the third file\n";
     let fixture = Fixture::new(tasks);
     let provider = MockProvider::per_session(vec![
@@ -5905,12 +5905,12 @@ async fn history_lifecycle_markers_create_session_and_task_dirs() {
     assert!(add.join("events.jsonl").exists());
 }
 
-/// T186.1: a batch spanning two sessions writes its review into the last task dir.
+/// T186.1: a group spanning two sessions writes its review into the last task dir.
 /// Session 1: T1.1 and T1.2 run, both reviews fail so the record survives.
 /// Session 2: T1.2 reruns, its review fails, and the review file lands in
-/// the batch's last task dir (the session 2 T1.2 task dir).
+/// the group's last task dir (the session 2 T1.2 task dir).
 #[tokio::test]
-async fn a_batch_spanning_two_sessions_writes_its_review_into_the_last_task_dir() {
+async fn a_group_spanning_two_sessions_writes_its_review_into_the_last_task_dir() {
     let tasks = "- [ ] T1.1: add the first file\n- [ ] T1.2: add the second file\n";
     let fixture = Fixture::new(tasks);
     let provider = MockProvider::per_session(vec![

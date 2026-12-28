@@ -11,7 +11,7 @@ use crate::agents::{
 };
 use crate::artifact;
 use crate::context::SessionContext;
-use crate::pipeline::group::batch_deferred;
+use crate::pipeline::group::group_deferred;
 use crate::step::agent_run::{
     AgentPrompt, ResultRecord, StageExit, StageStart, StageWords, run_stage,
 };
@@ -26,7 +26,7 @@ const DIFF_LIMIT_BYTES: usize = 50 * 1024;
 const CLAIMS_MIN_BYTES: usize = 10;
 
 /// The outcome of one task's review step. A passed or skipped review
-/// carries whether the task was batch-deferred: the deferral is not the
+/// carries whether the task was group-deferred: the deferral is not the
 /// group's last task, so the caller keeps the group's record open for its
 /// real last task; only a passed or skipped review closes the group.
 #[derive(Debug, Serialize)]
@@ -67,7 +67,7 @@ enum ReviewExit {
 /// learned-confidence outcome. `plan` and `claims` are the prior plan and
 /// build-claims artifacts the build flow hands it (`claims` comes from the
 /// build step, not from disk, section 11), and `group_base` is the SHA the
-/// batch-review group diffs across. The step sets no tiles and does not
+/// groupwise-review group diffs across. The step sets no tiles and does not
 /// close the group: both are the caller's. No crash-recovery checkpoint is
 /// written for the step.
 pub(crate) struct ReviewStep<'a> {
@@ -93,12 +93,12 @@ impl<'a> ReviewStep<'a> {
         let pending_after: Vec<String> = ctx.pending_ids();
         let confidence = ReviewConfidence::load(ctx.review_confidence_path());
         // The raw deferral decides the group's close beside the skip rule:
-        // the batch deferral is not the group's last task, and its skip is
+        // the group deferral is not the group's last task, and its skip is
         // not a completed review.
-        let deferred = batch_deferred(&task.id, &pending_after);
+        let deferred = group_deferred(&task.id, &pending_after);
         let inputs = SkipInputs {
             review_in_loop: ctx.settings().review_in_loop,
-            batch_deferred: ctx.settings().batch_review && deferred,
+            group_deferred: ctx.settings().groupwise_review && deferred,
             skip_review_for_simple: ctx.settings().skip_review_for_simple,
             complexity: Some(complexity),
             builder_clean: true,
@@ -112,7 +112,7 @@ impl<'a> ReviewStep<'a> {
                 NoticeLevel::Info,
                 format!("Review skipped for {}: {}.", task.id, reason.reason()),
             );
-            // A skip other than the batch deferral validated the task, so
+            // A skip other than the group deferral validated the task, so
             // the caller closes the group's record for the group's last
             // task; the deferral leaves it open for the group's real last
             // task.
@@ -147,7 +147,7 @@ impl<'a> ReviewStep<'a> {
         };
 
         // The changed files: from the working tree,
-        // and against the batch group's base (passed in by the caller) so
+        // and against the groupwise group's base (passed in by the caller) so
         // the group's last review spans every commit of the group. No files
         // changed fails the review.
         let git = ctx.git();

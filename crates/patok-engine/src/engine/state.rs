@@ -67,9 +67,9 @@ pub(crate) struct State {
     pub(crate) pipeline: PipelineState,
     /// The per-task stage tiles within the running task.
     pub(crate) tiles: Tiles,
-    /// The leading task-ID number of the current batch-review group: a contiguous run of same-numbered tasks.
+    /// The leading task-ID number of the current groupwise-review group: a run of same-numbered tasks.
     pub(crate) group_number: Option<String>,
-    /// The full HEAD SHA the current batch-review group started at (or the
+    /// The full HEAD SHA the current groupwise-review group started at (or the
     /// open-group record's base, on a resumed group), so the group's last
     /// review diffs across every commit of the group.
     pub(crate) group_base: Option<String>,

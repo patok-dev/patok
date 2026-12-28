@@ -38,7 +38,7 @@ expression: screen
 │    │      [ ] skip review for simple                                                        │    │
 │    │      review confidence threshold  5                                                    │    │
 │    │      review multipass threshold  8                                                     │    │
-│    │      [ ] batch review                                                                  │    │
+│    │      [ ] groupwise review                                                              │    │
 │    │      [ ] review in loop                                                                │    │
 │    │      confidence threshold  0.5                                                         │    │
 │    │  ▾ Timeouts and pauses                                                                 │    │

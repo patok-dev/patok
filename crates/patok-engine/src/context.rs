@@ -338,13 +338,13 @@ impl SessionContext {
         &self.inner.config.review_confidence
     }
 
-    /// The open-group record (`open-group.json`): the batch-review group open
+    /// The open-group record (`open-group.json`): the groupwise-review group open
     /// across restarts.
     pub(crate) fn open_group_path(&self) -> &Path {
         &self.inner.config.open_group
     }
 
-    /// The leading task-ID number of the current batch-review group.
+    /// The leading task-ID number of the current groupwise-review group.
     pub(crate) fn group_number(&self) -> Option<String> {
         self.inner
             .state
@@ -354,7 +354,7 @@ impl SessionContext {
             .clone()
     }
 
-    /// The full SHA the current batch-review group diffs across.
+    /// The full SHA the current groupwise-review group diffs across.
     pub(crate) fn group_base(&self) -> Option<String> {
         self.inner
             .state
@@ -364,7 +364,7 @@ impl SessionContext {
             .clone()
     }
 
-    /// Writes the batch-review group's number and base in one state update.
+    /// Writes the groupwise-review group's number and base in one state update.
     pub(crate) fn set_group(&self, number: Option<String>, base: Option<String>) {
         let mut state = self.inner.state.lock().expect("engine state lock");
         state.group_number = number;

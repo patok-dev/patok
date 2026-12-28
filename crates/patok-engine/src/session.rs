@@ -191,7 +191,7 @@ impl Session {
     /// Runs one task's build session: [`BuildPipeline`] owns the task's
     /// per-task build flow -- the research, plan, build, review and commit
     /// steps, their order, every tile update, the progress token and the
-    /// batch-review group wiring -- on the session's settings snapshot in
+    /// groupwise-review group wiring -- on the session's settings snapshot in
     /// the context. This ends the task through the context's
     /// `finish_task`, which emits `TaskFinished` with the outcome; the
     /// session-level loop decides what happens next.

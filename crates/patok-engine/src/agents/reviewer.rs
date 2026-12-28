@@ -416,9 +416,8 @@ pub(crate) enum SkipReason {
     /// `review_in_loop` is off: the task is validated by the builder's own
     /// verification alone.
     ReviewInLoopOff,
-    /// Batch review defers the review of every task in a group to the group's
-    /// last task.
-    BatchDeferred,
+    /// Groupwise review defers the review to the group's last task.
+    GroupDeferred,
     /// A Simple task whose builder verification exited cleanly, under
     /// `skip_review_for_simple`.
     SimpleWithPassingBuild,
@@ -436,7 +435,7 @@ impl SkipReason {
             Self::ReviewInLoopOff => {
                 "review in loop is off; the task is validated by the builder's own verification"
             }
-            Self::BatchDeferred => "batch review defers the review to the group's last task",
+            Self::GroupDeferred => "groupwise review defers the review to the group's last task",
             Self::SimpleWithPassingBuild => {
                 "a simple task whose builder verification exited cleanly; skip review for simple"
             }
@@ -450,9 +449,9 @@ impl SkipReason {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct SkipInputs {
     pub review_in_loop: bool,
-    /// The task is deferred by batch review: a pending task after it shares its
+    /// The task is deferred by groupwise review: a pending task after it shares its
     /// leading task-ID number.
-    pub batch_deferred: bool,
+    pub group_deferred: bool,
     pub skip_review_for_simple: bool,
     pub complexity: Option<Complexity>,
     /// The builder's verification exited cleanly.
@@ -468,8 +467,8 @@ pub(crate) fn skip_review(inputs: &SkipInputs) -> Option<SkipReason> {
     if !inputs.review_in_loop {
         return Some(SkipReason::ReviewInLoopOff);
     }
-    if inputs.batch_deferred {
-        return Some(SkipReason::BatchDeferred);
+    if inputs.group_deferred {
+        return Some(SkipReason::GroupDeferred);
     }
     if inputs.skip_review_for_simple
         && inputs.complexity == Some(Complexity::Simple)
@@ -1082,7 +1081,7 @@ mod tests {
     fn the_skip_rules_fire_in_precedence_order() {
         let base = SkipInputs {
             review_in_loop: true,
-            batch_deferred: false,
+            group_deferred: false,
             skip_review_for_simple: true,
             complexity: Some(Complexity::Simple),
             builder_clean: true,
@@ -1093,12 +1092,12 @@ mod tests {
         // Review in loop off wins over everything.
         let mut inputs = base;
         inputs.review_in_loop = false;
-        inputs.batch_deferred = true;
+        inputs.group_deferred = true;
         assert_eq!(skip_review(&inputs), Some(SkipReason::ReviewInLoopOff));
-        // Batch review beats the simple rule.
+        // Groupwise review beats the simple rule.
         let mut inputs = base;
-        inputs.batch_deferred = true;
-        assert_eq!(skip_review(&inputs), Some(SkipReason::BatchDeferred));
+        inputs.group_deferred = true;
+        assert_eq!(skip_review(&inputs), Some(SkipReason::GroupDeferred));
         // The simple rule fires for a clean simple build.
         assert_eq!(skip_review(&base), Some(SkipReason::SimpleWithPassingBuild));
         // A failed builder verification means the review runs.
@@ -1131,7 +1130,7 @@ mod tests {
         // Every reason is recorded as a non-empty string.
         for reason in [
             SkipReason::ReviewInLoopOff,
-            SkipReason::BatchDeferred,
+            SkipReason::GroupDeferred,
             SkipReason::SimpleWithPassingBuild,
             SkipReason::LearnedConfidence,
             SkipReason::StageDisabled,

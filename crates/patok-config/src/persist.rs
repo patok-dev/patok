@@ -9,8 +9,8 @@
 
 use super::ConfigFiles;
 use super::daemon::{
-    DAEMON_FIELDS, DaemonSettings, FieldKind, IMMEDIATE_DAEMON_FIELDS, daemon_field,
-    daemon_field_value,
+    DAEMON_FIELDS, DaemonSettings, FieldKind, IMMEDIATE_DAEMON_FIELDS, OLD_GROUPWISE_REVIEW_KEY,
+    daemon_field, daemon_field_value,
 };
 use super::tui::Theme;
 use patok_core::settings::{AgentEntry, ApplyTiming, EnumSpelling, SettingValue};
@@ -213,6 +213,10 @@ pub fn set_daemon_field(
     }
 
     let value = validate("daemon", name, &kind, value)?;
+    // When unsetting groupwise_review, also remove the old batch_review key.
+    if name == "groupwise_review" && value.is_none() {
+        write_field(files, "daemon", OLD_GROUPWISE_REVIEW_KEY, None)?;
+    }
     write_field(files, "daemon", name, value)
 }
 
@@ -1544,5 +1548,51 @@ theme = 'dark'
             std::fs::read_to_string(real).unwrap(),
             "# mine\n\n[tui]\npreview_wrap = false\n"
         );
+    }
+
+    #[test]
+    fn unset_of_groupwise_review_also_removes_batch_review() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[daemon]\ngroupwise_review = false\nbatch_review = false\n",
+        )
+        .unwrap();
+        set_daemon_field(
+            &files_in(dir.path()),
+            "groupwise_review",
+            SettingValue::Unset,
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+        assert!(!text.contains("groupwise_review"), "{text}");
+        assert!(!text.contains("batch_review"), "{text}");
+    }
+
+    #[test]
+    fn set_groupwise_review_true_after_batch_review_false_gives_true() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[daemon]\nbatch_review = false\n",
+        )
+        .unwrap();
+        set_daemon_field(
+            &files_in(dir.path()),
+            "groupwise_review",
+            SettingValue::Bool(true),
+        )
+        .unwrap();
+        let loaded = crate::daemon::load_daemon(
+            &ConfigFiles {
+                user_global: Some(dir.path().join("config.toml")),
+                user_local: None,
+            },
+            data.path(),
+            data.path(),
+            &crate::daemon::DaemonEnv::default(),
+        );
+        assert!(loaded.settings.groupwise_review);
     }
 }

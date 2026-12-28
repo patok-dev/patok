@@ -88,6 +88,9 @@ fn stage_id_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schem
 /// The accepted stage ids, as the unknown-id warning names them.
 const ACCEPTED_STAGE_IDS: &str = "research, plan, build (alias implement), review";
 
+/// The old spelling of the groupwise review key, still read for backwards compatibility.
+pub(crate) const OLD_GROUPWISE_REVIEW_KEY: &str = "batch_review";
+
 /// The 15 profile keys: the per-role model, provider and extra_agents settings.
 pub const PROFILE_KEYS: [&str; 15] = [
     "research_model",
@@ -1214,7 +1217,7 @@ daemon_table! {
          bool skip_research_for_simple "skip_research_for_simple" label "skip research for simple" help "Simple tasks skip the research stage (default on)." default true],
         [bool skip_review_for_simple "skip_review_for_simple" label "skip review for simple" help "Simple tasks skip the review stage, only when the builder's verification exited cleanly (default on)." default true],
         [uint review_confidence_threshold "review_confidence_threshold" label "review confidence threshold" help "Consecutive review passes needed before learned confidence may skip the review for matching task shapes (simple and medium tasks only); 0 disables. Default 5." expect "a whole number" default 5],
-        [bool batch_review "batch_review" label "batch review" help "Skip the review for all but the last task in each contiguous run of same-numbered task IDs; that task's review covers every commit in the run (default on)." default true],
+        [bool groupwise_review "groupwise_review" label "groupwise review" help "Skip the review for all but the last task of each group (consecutive tasks with the same number); that task's review covers every commit in the group (default on)." default true],
         [bool review_in_loop "review_in_loop" label "review in loop" help "Run the reviewer stage; when off, a task counts as validated by the builder's verification alone (default on)." default true],
         [uint review_multipass_threshold "review_multipass_threshold" label "review multipass threshold" help "Above this many changed files the reviewer splits into per-file passes plus one integration pass; 0 disables. Default 0." expect "a whole number" default 0],
         [float_range confidence_threshold "confidence_threshold" label "confidence threshold" help "Findings below this confidence are logged for manual review instead of being auto-fixed. Range 0.0-1.0, default 0.5." range 0.0..=1.0 default 0.5],
@@ -1698,6 +1701,11 @@ pub fn load_daemon(
         let Some(mut table) = crate::read_layer_table(path, "daemon", "tui", &mut warnings) else {
             continue;
         };
+
+        // The setting's old spelling is still read; within one file the new key wins.
+        if let Some(old) = table.remove(OLD_GROUPWISE_REVIEW_KEY) {
+            table.entry("groupwise_review").or_insert(old);
+        }
 
         // Extract profiles table before parsing the main layer
         let profiles_value = table.remove("profiles");
@@ -3257,4 +3265,56 @@ unknown = "value"
         assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
     }
     // ============ end extra_agents tests ============
+
+    #[test]
+    fn old_batch_review_key_still_reads_as_groupwise_review() {
+        // `batch_review = false` alone gives `groupwise_review == false`, with no warnings.
+        let loaded = load_project("[daemon]\nbatch_review = false\n");
+        assert!(!loaded.settings.groupwise_review);
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    }
+
+    #[test]
+    fn both_batch_and_groupwise_review_keys_new_wins() {
+        // Both keys in one file with opposite values: the new one wins, with no warnings.
+        let loaded = load_project("[daemon]\nbatch_review = false\ngroupwise_review = true\n");
+        assert!(loaded.settings.groupwise_review);
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    }
+
+    #[test]
+    fn old_batch_review_key_in_override_beats_new_key_in_global() {
+        // Global `groupwise_review = true` plus local `batch_review = false` gives `false`,
+        // and `overrides["groupwise_review"]` names `config.local.toml`.
+        let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        // Write global config
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[daemon]\ngroupwise_review = true\n",
+        )
+        .unwrap();
+        // Write local config with old key
+        std::fs::write(
+            dir.path().join("config.local.toml"),
+            "[daemon]\nbatch_review = false\n",
+        )
+        .unwrap();
+        let loaded = load_daemon(
+            &ConfigFiles {
+                user_global: Some(dir.path().join("config.toml")),
+                user_local: Some(dir.path().join("config.local.toml")),
+            },
+            data.path(),
+            data.path(),
+            &DaemonEnv::default(),
+        );
+        assert!(!loaded.settings.groupwise_review);
+        assert_eq!(
+            loaded.overrides.get("groupwise_review"),
+            Some(&"config.local.toml".to_string())
+        );
+    }
 }

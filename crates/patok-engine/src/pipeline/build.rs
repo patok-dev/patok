@@ -1,4 +1,4 @@
-//! The per-task build pipeline and its batch-review group wiring.
+//! The per-task build pipeline and its groupwise-review group wiring.
 
 use patok_core::event::TaskOutcome;
 use patok_core::pipeline::{Stage, TileStatus};
@@ -17,7 +17,7 @@ use crate::step::review::{ReviewOutcome, ReviewStep};
 /// it configures and orders the research, plan, build, review and commit
 /// steps of the task's build session, passes each step's output to the next,
 /// owns every tile update of the flow and computes the five-position progress
-/// token. Created per task over the session context; the batch-review group
+/// token. Created per task over the session context; the groupwise-review group
 /// wiring (noting, recording, closing) lives here as private methods, with
 /// its cross-task state in the engine state through the context.
 pub(crate) struct BuildPipeline<'a> {
@@ -37,7 +37,7 @@ impl<'a> BuildPipeline<'a> {
     /// happens here (the review tile is active on entering the review step,
     /// section 11): the steps themselves never touch tiles.
     pub(crate) async fn run(&self, task: &Task) -> (TaskOutcome, Option<String>) {
-        // The batch-review group of this task is noted first: a new leading
+        // The groupwise-review group of this task is noted first: a new leading
         // number starts or resumes a group through the open-group record,
         // capturing the base its last review diffs across.
         self.note_group(task).await;
@@ -122,7 +122,7 @@ impl<'a> BuildPipeline<'a> {
                 self.ctx
                     .update_tiles(|tiles| tiles.set(Stage::Review, TileStatus::Active));
                 let base = self.ctx.group_base();
-                let review_dir = self.batch_review_dir(task);
+                let review_dir = self.group_review_dir(task);
                 let review = ReviewStep::new(self.ctx)
                     .run(
                         task,
@@ -176,7 +176,7 @@ impl<'a> BuildPipeline<'a> {
         commit.map(|commit| commit.short)
     }
 
-    /// Records the task's batch-review group: a contiguous run of
+    /// Records the task's groupwise-review group: a run of
     /// same-leading-number task IDs in execution order. A changed number
     /// starts a new group: the open-group record decides through
     /// `resume_decision` whether an interrupted group resumes (its base is
@@ -201,7 +201,7 @@ impl<'a> BuildPipeline<'a> {
         self.ctx.set_group(number, base);
     }
 
-    /// The base a new batch-review group diffs against, and the open-group
+    /// The base a new groupwise-review group diffs against, and the open-group
     /// record to write. A group with no leading number (or no commits yet)
     /// records nothing; its base is the current HEAD (`None` without a
     /// repository). Otherwise the record on disk decides: `resume_decision`
@@ -315,13 +315,13 @@ impl<'a> BuildPipeline<'a> {
         }
     }
 
-    /// Returns the directory where the batch review output should be written.
+    /// Returns the directory where the groupwise review output should be written.
     /// If the task has a group number equal to `ctx.group_number()` and
     /// `OpenGroup::load` returns a record with a `last_task_dir()`, return that
     /// path. Otherwise return `ctx.current_task_dir()`.
-    /// This ensures the batch review output goes into the batch's last task dir,
-    /// resolved from `open-group.json`, so a batch that spans sessions works.
-    fn batch_review_dir(&self, task: &Task) -> std::path::PathBuf {
+    /// This ensures the groupwise review output goes into the group's last task dir,
+    /// resolved from `open-group.json`, so a group that spans sessions works.
+    fn group_review_dir(&self, task: &Task) -> std::path::PathBuf {
         let Some(number) = self.ctx.group_number() else {
             return self.ctx.current_task_dir();
         };
