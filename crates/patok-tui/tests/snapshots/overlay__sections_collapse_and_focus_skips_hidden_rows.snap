@@ -7,18 +7,18 @@ expression: screen
 │no output yet                                                                                     │
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
-│    │      reviewer extra agents  none · Enter to add                                       ││    │
 │    │      discovery provider  ‹ claude ›                                                   ││    │
-└────│      discovery model  opus                                                            ││────┘
-┌ Tas│      discovery extra agents  none · Enter to add                                      ││────┐
-│○ T1│  ▾ Pipeline                                                                           ││    │
-│    │      run mode  ‹ sprint ›                                                             ││    │
-│    │      [ ] plan enabled                                                                 █│    │
+│    │      discovery model  opus                                                            ││    │
+└────│      discovery extra agents  none · Enter to add                                      ││────┘
+┌ Tas│  ▾ Pipeline                                                                           ││────┐
+│○ T1│      run mode  ‹ sprint ›                                                             ││    │
+│    │      [ ] plan enabled                                                                 ││    │
 │    │      [ ] skip research for simple                                                     █│    │
 │    │      [ ] skip review for simple                                                       █│    │
 │    │      review confidence threshold  5                                                   █│    │
 │    │      review multipass threshold  8                                                    █│    │
 │    │      [ ] groupwise research                                                           █│    │
+│    │      [ ] groupwise plan                                                               █│    │
 │    │      [ ] groupwise review                                                             █│    │
 │    │      [ ] review in loop                                                               █│    │
 │    │      confidence threshold  0.5                                                        █│    │

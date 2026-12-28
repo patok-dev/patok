@@ -5,9 +5,11 @@ mod support;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use std::sync::Arc;
+
 use patok_core::event::{AgentEvent, EngineEvent, NoticeLevel, Phase, SessionOutcome, TaskOutcome};
 use patok_core::pipeline::{PipelineState, Stage, Tile, TileStatus};
-use patok_engine::{QueueCreation, TASK_FILE};
+use patok_engine::{Engine, QueueCreation, TASK_FILE};
 use patok_providers::ExitKind;
 use patok_providers::RESEARCH_TOOLS;
 use patok_providers::Tool;
@@ -4704,6 +4706,270 @@ async fn groupwise_review_passes_the_groups_last_task_and_advances_to_the_next_g
     assert!(
         !second_reviewer_prompt.contains("first.txt"),
         "the second group's diff should not span the first group: {second_reviewer_prompt}"
+    );
+}
+
+// ============================================================================
+// Groupwise plan integration tests (T3.3)
+// ============================================================================
+
+/// One plan per group: with groupwise plan enabled, tasks T1.1, T1.2, T2.1
+/// share the same plan for group 1, and T2.1 has its own plan for group 2.
+#[tokio::test]
+async fn groupwise_plan_one_plan_per_group() {
+    let tasks = "- [ ] T1.1: add the first file\n- [ ] T1.2: add the second file\n- [ ] T2.1: add the third file\n";
+    let fixture = Fixture::new(tasks);
+    let provider = MockProvider::per_session(vec![
+        // Group 1 plan session
+        planner_group(vec![
+            ("T1.1", "add the first file"),
+            ("T1.2", "add the second file"),
+        ]),
+        // T1.1 build
+        builder_with_claims("first.txt", "first\n", "none"),
+        // T1.2 build (group plan reused)
+        builder_with_claims_group_vec(),
+        // Group 2 plan session
+        planner_group(vec![("T2.1", "add the third file")]),
+        // T2.1 build
+        builder_with_claims("third.txt", "third\n", "none"),
+    ]);
+    let engine = fixture.engine_groupwise_plan(provider.clone());
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    let events = collect_until(&mut attachment.events, is_phase_startup).await;
+
+    // Every task finished done in one session
+    assert!(events.iter().all(|e| !matches!(
+        e,
+        EngineEvent::TaskFinished {
+            outcome: TaskOutcome::Failed | TaskOutcome::Cancelled,
+            ..
+        }
+    )));
+    let sessions = provider.sessions();
+    let labels: Vec<_> = sessions.iter().map(|s| s.label.as_str()).collect();
+    assert_eq!(labels, ["plan", "T1.1", "T1.2", "plan", "T2.1"]);
+    // The first plan prompt lists T1.1 and T1.2
+    let first_plan_prompt = &sessions[0].prompt;
+    assert!(
+        first_plan_prompt.contains("T1.1: add the first file"),
+        "{first_plan_prompt}"
+    );
+    assert!(
+        first_plan_prompt.contains("T1.2: add the second file"),
+        "{first_plan_prompt}"
+    );
+    // Both group 1 builder prompts carry the plan and their own-task line
+    let first_builder_prompt = &sessions[1].prompt;
+    assert!(
+        first_builder_prompt.contains("Implement only your own task, T1.1"),
+        "{first_builder_prompt}"
+    );
+    let second_builder_prompt = &sessions[2].prompt;
+    assert!(
+        second_builder_prompt.contains("Implement only your own task, T1.2"),
+        "{second_builder_prompt}"
+    );
+    // All three tasks are ticked with the group plan token
+    let file = fixture.tasks_file();
+    assert!(
+        file.contains("- [x] T1.1: [-P.B-] add the first file"),
+        "{file}"
+    );
+    assert!(
+        file.contains("- [x] T1.2: [-P.B-] add the second file"),
+        "{file}"
+    );
+    assert!(
+        file.contains("- [x] T2.1: [-P.B-] add the third file"),
+        "{file}"
+    );
+    // There is one group-1-plan artifact
+    let group_plans = md_artifacts(&fixture, "group-1-plan");
+    assert_eq!(group_plans.len(), 1, "expected one group-1-plan artifact");
+    // group-plan-1.json is gone afterwards
+    let group_plan_path = fixture.data.path().join("group-plan-1.json");
+    assert!(
+        !group_plan_path.exists(),
+        "group plan record should be cleared"
+    );
+}
+
+/// Helper: a planner session for groupwise planning.
+fn planner_group(tasks: Vec<(&str, &str)>) -> Vec<Step> {
+    let tasks_list: String = tasks
+        .iter()
+        .map(|(id, desc)| format!("{id}: {desc}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    vec![Step::Event(AgentEvent::Text {
+        text: format!(
+            "## File Operations\nT1.1: create\nT1.2: create\n\n## Verification\ntest\n\nTasks:\n{tasks_list}"
+        ),
+    })]
+}
+
+/// Helper: a builder session for groupwise plan (without a plan).
+fn builder_with_claims_group_vec() -> Vec<Step> {
+    vec![Step::WriteFile {
+        path: PathBuf::from("group.txt"),
+        contents: "group\n".into(),
+    }]
+}
+
+/// Reuse after restart, then redo: seed group-plan-1.json covering only T1.1.
+#[tokio::test]
+async fn groupwise_plan_reuse_after_restart_then_redo() {
+    let tasks = "- [ ] T1.1: add the first file\n- [ ] T1.2: add the second file\n";
+    let fixture = Fixture::new(tasks);
+    // Create a saved group plan that only covers T1.1
+    let task_hash = patok_core::task::parse(tasks)[0].description_hash();
+    let group_plan_json = serde_json::json!({
+        "covered": [("T1.1", task_hash)],
+        "text": "## File Operations\nT1.1: create\n\n## Verification\ntest"
+    });
+    let group_plan_path = fixture.data.path().join("group-plan-1.json");
+    std::fs::write(&group_plan_path, group_plan_json.to_string()).unwrap();
+
+    let provider = MockProvider::per_session(vec![
+        // T1.1: reuse the plan, no plan session
+        builder_with_claims("first.txt", "first\n", "none"),
+        // T1.2: plan session for the remaining task
+        planner_group(vec![("T1.2", "add the second file")]),
+        // T1.2 build
+        builder_with_claims("second.txt", "second\n", "none"),
+    ]);
+    let engine = fixture.engine_groupwise_plan(provider.clone());
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    let events = collect_until(&mut attachment.events, is_phase_startup).await;
+
+    assert!(events.iter().all(|e| !matches!(
+        e,
+        EngineEvent::TaskFinished {
+            outcome: TaskOutcome::Failed | TaskOutcome::Cancelled,
+            ..
+        }
+    )));
+    let sessions = provider.sessions();
+    let labels: Vec<_> = sessions.iter().map(|s| s.label.as_str()).collect();
+    assert_eq!(labels, ["T1.1", "plan", "T1.2"]);
+    // The new plan prompt is for T1.2 only
+    let plan_prompt = &sessions[1].prompt;
+    assert!(
+        plan_prompt.contains("T1.2: add the second file"),
+        "{plan_prompt}"
+    );
+    assert!(
+        !plan_prompt.contains("T1.1"),
+        "redo plan should not list T1.1: {plan_prompt}"
+    );
+}
+
+/// Rejected twice: two bad plans give plan, plan, a failed T1.1, no builder session and no record file.
+#[tokio::test]
+async fn groupwise_plan_rejected_twice() {
+    let tasks = "- [ ] T1.1: add the first file\n";
+    let fixture = Fixture::new(tasks);
+    let provider = MockProvider::per_session(vec![
+        // First plan attempt - invalid
+        vec![Step::Event(AgentEvent::Text {
+            text: "Invalid plan".into(),
+        })],
+        // Second plan attempt - invalid
+        vec![Step::Event(AgentEvent::Text {
+            text: "Invalid plan again".into(),
+        })],
+    ]);
+    let engine = fixture.engine_groupwise_plan(provider.clone());
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    let events = collect_until(&mut attachment.events, is_phase_startup).await;
+
+    // T1.1 should fail
+    let failed_tasks: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::TaskFinished {
+                outcome: TaskOutcome::Failed,
+                id,
+                ..
+            } => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(failed_tasks.contains(&"T1.1".to_string()));
+    // No builder session
+    let sessions = provider.sessions();
+    let labels: Vec<_> = sessions.iter().map(|s| s.label.as_str()).collect();
+    assert_eq!(labels, ["plan", "plan"]);
+    // No record file
+    let group_plan_path = fixture.data.path().join("group-plan-1.json");
+    assert!(!group_plan_path.exists());
+}
+
+/// With groupwise research and groupwise plan both enabled.
+#[tokio::test]
+async fn groupwise_plan_with_groupwise_research() {
+    let tasks = "- [ ] T1.1: add the first file\n- [ ] T1.2: add the second file\n";
+    let fixture = Fixture::new(tasks);
+    let provider = MockProvider::per_session(vec![
+        // Group 1 research session
+        vec![Step::Event(AgentEvent::Text {
+            text: "Research report for group 1".into(),
+        })],
+        // Group 1 plan session
+        planner_group(vec![
+            ("T1.1", "add the first file"),
+            ("T1.2", "add the second file"),
+        ]),
+        // T1.1 build
+        builder_with_claims("first.txt", "first\n", "none"),
+        // T1.2 build (group plan reused)
+        builder_with_claims_group_vec(),
+    ]);
+    let recorded = provider.clone();
+    let engine = {
+        std::fs::create_dir_all(fixture.user_config().parent().unwrap()).unwrap();
+        std::fs::write(
+            fixture.user_config(),
+            "[daemon]\nplan_enabled = true\ngroupwise_plan = true\ngroupwise_research = true\nskip_research_for_simple = false\nrun_mode = \"sprint\"\nreview_in_loop = false\npause_between_tasks_secs = 0\npause_between_agents_secs = 0\npause_between_cycles_secs = 0\n",
+        )
+        .unwrap();
+        let config = fixture.config_review();
+        let provider = Arc::new(provider);
+        Engine::configured_with_env(config, &patok_config::DaemonEnv::default(), move |_kind| {
+            Ok(provider.clone())
+        })
+    };
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    let events = collect_until(&mut attachment.events, is_phase_startup).await;
+
+    assert!(events.iter().all(|e| !matches!(
+        e,
+        EngineEvent::TaskFinished {
+            outcome: TaskOutcome::Failed | TaskOutcome::Cancelled,
+            ..
+        }
+    )));
+    let sessions = recorded.sessions();
+    let labels: Vec<_> = sessions.iter().map(|s| s.label.as_str()).collect();
+    assert_eq!(labels, ["research", "plan", "T1.1", "T1.2"]);
+    // The plan prompt contains the report but not "Your task is only"
+    let plan_prompt = &sessions[1].prompt;
+    assert!(
+        plan_prompt.contains("Research report for group 1"),
+        "{plan_prompt}"
+    );
+    assert!(
+        !plan_prompt.contains("Your task is only"),
+        "group plan should not have task-only prefix: {plan_prompt}"
     );
 }
 

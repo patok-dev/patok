@@ -38,6 +38,7 @@ expression: screen
 │    │      review confidence threshold  5                                                    │    │
 │    │      review multipass threshold  8                                                     │    │
 │    │      [ ] groupwise research                                                            │    │
+│    │      [ ] groupwise plan                                                                │    │
 │    │      [ ] groupwise review                                                              │    │
 │    │      [ ] review in loop                                                                │    │
 │    │      confidence threshold  0.5                                                         │    │
@@ -62,7 +63,6 @@ expression: screen
 │    │      truecolor  ‹ auto ›                                                               │    │
 │    │      [x] preview wrap                                                                  │    │
 │    │      update channel  ‹ stable ›                                                        │    │
-│    │                                                                                        │    │
 │    │                                                                                        │    │
 │    │                                                                                        │    │
 │    │                                                                                        │    │

@@ -261,6 +261,11 @@ impl SessionContext {
             .join(format!("group-research-{number}.json"))
     }
 
+    /// The group plan path for the given group number.
+    pub(crate) fn group_plan_path(&self, number: &str) -> PathBuf {
+        self.data_dir().join(format!("group-plan-{number}.json"))
+    }
+
     /// The task file before a gap discovery round, read under the file lock
     /// (T77.1); `None` on a read error.
     pub(crate) async fn read_before(&self) -> Option<String> {

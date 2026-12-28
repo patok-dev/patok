@@ -37,24 +37,31 @@ For every new function, field or config field, the exact production call site as
 ## Gaps and Assumptions
 The uncertainties, untested edge cases and deviations from the plan or task.";
 
-fn builder(task: &Task, plan: Option<&str>, research: Option<&str>) -> String {
-    let plan = plan
-        .map(|plan| {
+fn builder(task: &Task, plan: Option<&str>, research: Option<&str>, group_plan: bool) -> String {
+    let plan_text = if let Some(plan) = plan {
+        if group_plan {
+            format!(
+                "\n\nOne implementation plan was accepted for this task's whole group, so it also covers other tasks. Implement only your own task, {}: carry out the parts of the plan for {} and leave the other tasks' parts to their own build sessions. Earlier tasks of the group may already be built; check the current code. The plan:\n\n{plan}",
+                task.id, task.id
+            )
+        } else {
             format!(
                 "\n\nOne implementation plan was accepted for this task; carry it out:\n\n{plan}"
             )
-        })
-        .unwrap_or_default();
+        }
+    } else {
+        String::new()
+    };
     // Without a plan the research report is the builder's only prior artifact,
     // so it travels along (T68.1); with a plan the planner already read it.
-    let research = if plan.is_empty() {
+    let research = if plan_text.is_empty() {
         research_block(research)
     } else {
         String::new()
     };
     format!(
         "Implement this task.\n\nTask {id}: {description}\n\n\
-         The full task list is in {TASK_FILE} for context; treat it as read-only.{plan}{research}\n\n\
+         The full task list is in {TASK_FILE} for context; treat it as read-only.{plan_text}{research}\n\n\
          {BUILD_CLAIMS}",
         id = task.id,
         description = task.description,
@@ -129,14 +136,21 @@ pub(crate) struct BuilderAgent {
     task: Task,
     plan: Option<String>,
     research: Option<String>,
+    group_plan: bool,
 }
 
 impl BuilderAgent {
-    pub(crate) fn new(task: &Task, plan: Option<&str>, research: Option<&str>) -> Self {
+    pub(crate) fn new(
+        task: &Task,
+        plan: Option<&str>,
+        research: Option<&str>,
+        group_plan: bool,
+    ) -> Self {
         Self {
             task: task.clone(),
             plan: plan.map(String::from),
             research: research.map(String::from),
+            group_plan,
         }
     }
 }
@@ -153,7 +167,12 @@ impl Agent for BuilderAgent {
     }
 
     fn user_prompt(&self) -> String {
-        builder(&self.task, self.plan.as_deref(), self.research.as_deref())
+        builder(
+            &self.task,
+            self.plan.as_deref(),
+            self.research.as_deref(),
+            self.group_plan,
+        )
     }
 
     fn label(&self) -> String {
@@ -182,6 +201,7 @@ mod tests {
             // A report exists, but the plan supersedes it: the builder prompt
             // does not repeat it.
             Some("1. What does the engine do today?"),
+            false,
         );
         assert!(with.contains("Task T8.1: Add the per-task plan stage"));
         assert!(with.contains(TASK_FILE));
@@ -191,7 +211,7 @@ mod tests {
         // prompt does not repeat it.
         assert!(!with.contains("research report"));
 
-        let without = builder(&test_task(), None, None);
+        let without = builder(&test_task(), None, None, false);
         assert!(without.contains("Task T8.1: Add the per-task plan stage"));
         assert!(!without.contains("carry it out"));
         assert!(!without.contains("implementation plan"));
@@ -201,11 +221,12 @@ mod tests {
     #[test]
     fn the_builder_prompt_requires_the_build_claims_section() {
         for p in [
-            builder(&test_task(), None, None),
+            builder(&test_task(), None, None, false),
             builder(
                 &test_task(),
                 Some("## File Operations\nedit\n\n## Verification\ntest"),
                 None,
+                false,
             ),
         ] {
             assert!(p.contains("## Build Claims"));
@@ -226,10 +247,20 @@ mod tests {
     #[test]
     fn the_builder_prompt_carries_the_research_report_only_without_a_plan() {
         let report = "1. What does the engine do today?\nIt runs tasks.";
-        let p = builder(&test_task(), None, Some(report));
+        let p = builder(&test_task(), None, Some(report), false);
         assert!(p.contains("The research report for this task (a prior artifact, not a plan)"));
         assert!(p.contains(report));
         assert!(!p.contains("carry it out"));
+    }
+
+    #[test]
+    fn the_builder_prompt_for_group_plan_limits_to_own_task() {
+        let plan = "## File Operations\nT1.1: edit\nT1.2: edit\n\n## Verification\ntest";
+        let p = builder(&test_task(), Some(plan), None, true);
+        assert!(p.contains("Implement only your own task, T8.1"));
+        assert!(p.contains("carry out the parts of the plan for T8.1"));
+        assert!(p.contains("leave the other tasks' parts to their own build sessions"));
+        assert!(p.contains(plan));
     }
 
     #[test]

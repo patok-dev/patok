@@ -44,7 +44,7 @@ fn research(task: &Task) -> String {
 fn group_research(tasks: &[Task]) -> String {
     let task_lines: String = tasks
         .iter()
-        .map(|t| format!("T{}: {}", t.id, t.description))
+        .map(|t| format!("{}: {}", t.id, t.description))
         .collect::<Vec<_>>()
         .join("\n");
     format!(
@@ -337,6 +337,9 @@ Finish with your research report as your final message, opening with the investi
         assert!(p.contains("for planners who will take them one at a time"));
         assert!(p.contains("3 to 5 investigation questions"));
         assert!(!p.contains("\\n"));
+        // Ensure no doubled T prefix
+        assert!(!p.contains("TT1.1"));
+        assert!(!p.contains("TT1.2"));
     }
 
     #[test]

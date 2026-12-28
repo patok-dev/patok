@@ -94,6 +94,73 @@ fn plan_retry(task: &Task, rejected: &str, reason: &str, research: Option<&str>)
     )
 }
 
+/// The group plan prompt for groupwise planning: one plan covering all tasks
+/// in the group, with each task built in its own session.
+fn group_plan(_task: &Task, group: &[Task], research: Option<&str>) -> String {
+    let tasks_list: String = group
+        .iter()
+        .map(|t| format!("{}: {}", t.id, t.description))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let research_text = if let Some(text) = research {
+        format!(
+            "\nA research report (a prior artifact, not a plan): \"{}\"\nUse it as input; verify anything you rely on. It may not cover every task of the group.",
+            text
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "Write one implementation plan covering all tasks of the group below, for builder colleagues to carry out. Each task is built in its own session, in the listed order, by a builder told to implement only its own task.\n\n\
+         Tasks:\n{tasks}\n\n\
+         The full task list is in {TASK_FILE} for context; treat it as read-only.{research_text}\n\n\
+         Requirements:\n\
+         - Every step and every entry must name its task ID.\n\
+         - Shared groundwork goes to the first task that needs it.\n\
+         - Each task must leave the build and tests passing.\n\
+         - **inside `## File Operations` and `## Verification`, use no sub-headings; start each line with the task ID.**\n\n\
+         {PLAN_SECTIONS}",
+        tasks = tasks_list,
+    )
+}
+
+/// The group plan retry prompt for groupwise planning.
+fn group_plan_retry(
+    _task: &Task,
+    group: &[Task],
+    rejected: &str,
+    reason: &str,
+    research: Option<&str>,
+) -> String {
+    let tasks_list: String = group
+        .iter()
+        .map(|t| format!("{}: {}", t.id, t.description))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let research_text = if let Some(text) = research {
+        format!(
+            "\nA research report (a prior artifact, not a plan): \"{}\"\nUse it as input; verify anything you rely on. It may not cover every task of the group.",
+            text
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "The plan you wrote for the group below was rejected. Write a new implementation plan covering all tasks of the group for builder colleagues to carry out. Each task is built in its own session, in the listed order, by a builder told to implement only its own task.\n\n\
+         Tasks:\n{tasks}\n\n\
+         The full task list is in {TASK_FILE} for context; treat it as read-only.{research_text}\n\n\
+         Why the previous plan was rejected:\n{reason}\n\n\
+         The rejected plan:\n{rejected}\n\n\
+         Requirements:\n\
+         - Every step and every entry must name its task ID.\n\
+         - Shared groundwork goes to the first task that needs it.\n\
+         - Each task must leave the build and tests passing.\n\
+         - **inside `## File Operations` and `## Verification`, use no sub-headings; start each line with the task ID.**\n\n\
+         Write a new plan that fixes the rejection. {PLAN_SECTIONS}",
+        tasks = tasks_list,
+    )
+}
+
 /// Appended to the CLI's own system prompt for append-tasks (planner) sessions.
 const PLANNER_SYSTEM: &str = "You are the Planner agent in an autonomous build loop. \
 You turn a short user request into task lines appended to the project's task list. \
@@ -173,6 +240,8 @@ fn planner_guidelines() -> String {
 pub(crate) struct PlanAgent {
     task: Task,
     research: Option<String>,
+    /// The group tasks for groupwise planning. Empty for per-task mode.
+    group: Vec<Task>,
     /// The rejected plan and the rejection reason of the first attempt, when
     /// this is the retry.
     rejected: Option<(String, String)>,
@@ -185,6 +254,17 @@ impl PlanAgent {
         Self {
             task: task.clone(),
             research: research.map(String::from),
+            group: Vec::new(),
+            rejected: None,
+        }
+    }
+
+    /// The group mode agent for groupwise planning.
+    pub(crate) fn group(task: &Task, tasks: Vec<Task>, research: Option<&str>) -> Self {
+        Self {
+            task: task.clone(),
+            research: research.map(String::from),
+            group: tasks,
             rejected: None,
         }
     }
@@ -195,6 +275,7 @@ impl PlanAgent {
         Self {
             task: self.task.clone(),
             research: self.research.clone(),
+            group: self.group.clone(),
             rejected: Some((captured_text(events), reason.to_string())),
         }
     }
@@ -212,11 +293,28 @@ impl Agent for PlanAgent {
     }
 
     fn user_prompt(&self) -> String {
+        let is_group = !self.group.is_empty();
         match &self.rejected {
             Some((rejected, reason)) => {
-                plan_retry(&self.task, rejected, reason, self.research.as_deref())
+                if is_group {
+                    group_plan_retry(
+                        &self.task,
+                        &self.group,
+                        rejected,
+                        reason,
+                        self.research.as_deref(),
+                    )
+                } else {
+                    plan_retry(&self.task, rejected, reason, self.research.as_deref())
+                }
             }
-            None => plan(&self.task, self.research.as_deref()),
+            None => {
+                if is_group {
+                    group_plan(&self.task, &self.group, self.research.as_deref())
+                } else {
+                    plan(&self.task, self.research.as_deref())
+                }
+            }
         }
     }
 

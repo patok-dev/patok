@@ -278,7 +278,7 @@ drops out when its connection ends.
 daemon alive. It still shuts down on its idle timeout as if nothing were
 attached.
 
-## Groupwise research
+## Groupwise research and planning
 
 With `groupwise_research` enabled, patok runs one research session for each group
 (tasks with the same leading number) before its first task, and reuses that
@@ -291,8 +291,20 @@ when the task's ID and description hash match; otherwise a new session runs for
 the changed group. A group of only Simple-classified tasks with
 `skip_research_for_simple` on is skipped entirely.
 
-Enable it in the settings overlay: add `groupwise_research = true` under `[daemon]`
-in your config, or toggle it in the overlay's Pipeline section.
+With `groupwise_plan` enabled (requires `plan_enabled` to be on), patok runs one
+plan session for each group before its first task, and reuses that plan for
+the group's other tasks. Each builder implements only its own task from the
+group plan. This avoids redundant planning across tasks that belong together.
+The default is off.
+
+The saved plan lives in `<data_dir>/group-plan-<number>.json`, holding the plan
+text and the covered (task ID, description hash) pairs. It is reused when the
+task's ID and description hash match; otherwise a new session runs for the
+changed group. A plan rejected twice fails the current task and saves nothing.
+
+Enable either option in the settings overlay: add `groupwise_research = true` or
+`groupwise_plan = true` under `[daemon]` in your config, or toggle them in the
+overlay's Pipeline section.
 
 ## Uninstall
 

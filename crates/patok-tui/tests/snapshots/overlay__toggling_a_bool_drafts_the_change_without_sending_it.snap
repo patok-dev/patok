@@ -8,15 +8,15 @@ expression: screen
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
 │    │      research extra agents  none · Enter to add                                       ││    │
-│    │      planner provider  ‹ claude ›                                                     ││    │
+│    │      planner provider  ‹ claude ›                                                     █│    │
 └────│      planner model  opus                                                              █│────┘
 ┌ Tas│      planner extra agents  none · Enter to add                                        █│────┐
 │○ T1│      builder provider  ‹ claude ›                                                     █│    │
 │    │      builder model  opus                                                              █│    │
 │    │      builder extra agents  none · Enter to add                                        █│    │
 │    │      reviewer provider  ‹ claude ›                                                    █│    │
-│    │      reviewer model  sonnet                                                           █│    │
-│    │      reviewer extra agents  none · Enter to add                                       █│    │
+│    │      reviewer model  sonnet                                                           ││    │
+│    │      reviewer extra agents  none · Enter to add                                       ││    │
 │    │      discovery provider  ‹ claude ›                                                   ││    │
 │    │      discovery model  opus                                                            ││    │
 │    │      discovery extra agents  none · Enter to add                                      ││    │

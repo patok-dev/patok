@@ -9,7 +9,7 @@ use patok_core::task::Task;
 use crate::agents::{Agent, ResearchAgent};
 use crate::artifact;
 use crate::context::SessionContext;
-use crate::pipeline::group::SavedGroupReport;
+use crate::pipeline::group::{SavedGroupRecord, group_tasks};
 use crate::step::agent_run::{AgentPrompt, StageExit, StageStart, StageWords, run_stage};
 use serde::Serialize;
 
@@ -61,12 +61,9 @@ impl<'a> ResearchStep<'a> {
 
     /// Returns the pending tasks of the given group number, in file order.
     /// The current task is included and appears once using the passed-in object.
-    fn group_tasks(&self, number: &str) -> Vec<Task> {
+    fn group_tasks(&self, task: &Task, number: &str) -> Vec<Task> {
         let all_pending = self.ctx.pending_tasks();
-        all_pending
-            .into_iter()
-            .filter(|t| t.group_number() == Some(number.to_string()))
-            .collect()
+        group_tasks(all_pending, task, number)
     }
 
     /// The outcome when no session runs: a reusable report or the Simple
@@ -76,19 +73,15 @@ impl<'a> ResearchStep<'a> {
         // Groupwise research mode: try to reuse the group report first.
         if let Some(number) = self.group_number(task) {
             let path = self.ctx.group_research_path(&number);
-            if let Some(saved) = SavedGroupReport::load(&path)
+            if let Some(saved) = SavedGroupRecord::load(&path)
                 && saved.covers(task)
             {
                 // Prepend the group context preamble
-                let preamble = format!(
-                    "This report covers all pending tasks of group {} at once. \
-Your task is only {}; use what bears on it.\n\n",
-                    number, task.id
-                );
-                return Some(ResearchOutcome::Report(preamble + &saved.report));
+                let preamble = group_preamble(&number, &task.id);
+                return Some(ResearchOutcome::Report(preamble + &saved.text));
             }
             // Group mode but no reusable report: check if we should skip
-            let group_tasks = self.group_tasks(&number);
+            let group_tasks = self.group_tasks(task, &number);
             if self.ctx.settings().skip_research_for_simple
                 && group_tasks
                     .iter()
@@ -138,7 +131,7 @@ Your task is only {}; use what bears on it.\n\n",
         // Get the group tasks before the session starts, so the saved hashes match what the agent saw
         let group_tasks = group_number
             .as_ref()
-            .map(|n| self.group_tasks(n))
+            .map(|n| self.group_tasks(task, n))
             .unwrap_or_default();
 
         let agent = if is_group_mode {
@@ -208,9 +201,9 @@ Your task is only {}; use what bears on it.\n\n",
                 .iter()
                 .map(|t| (t.id.clone(), t.description_hash()))
                 .collect();
-            let saved = SavedGroupReport {
+            let saved = SavedGroupRecord {
                 covered,
-                report: report.clone(),
+                text: report.clone(),
             };
             let path = self.ctx.group_research_path(number);
             if let Err(error) = saved.save(&path) {
@@ -266,4 +259,13 @@ pub(crate) fn write_research_report(ctx: &SessionContext, stem: &str, report: &s
             format!("cannot write {}: {}", e.path.display(), e.error),
         ),
     }
+}
+
+/// Returns the group preamble for the given group number and task ID.
+pub(crate) fn group_preamble(number: &str, task_id: &str) -> String {
+    format!(
+        "This report covers all pending tasks of group {} at once. \
+Your task is only {}; use what bears on it.\n\n",
+        number, task_id
+    )
 }

@@ -40,10 +40,11 @@ impl<'a> BuildStep<'a> {
         task: &Task,
         plan: Option<&str>,
         research: Option<&str>,
+        group_plan: bool,
     ) -> BuildOutcome {
         // The builder's final message carries the build claims section the review
         // step reviews, so the events are captured like the plan step's.
-        let agent = BuilderAgent::new(task, plan, research);
+        let agent = BuilderAgent::new(task, plan, research, group_plan);
         let (provider, model) = self.ctx.for_role(agent.role());
         let (exit, record) = run_stage(
             self.ctx,

@@ -547,6 +547,8 @@ message SettingsChange {
     RoleExtraAgents role_extra_agents = 52;
     // Research each group once and reuse that report for the group's other tasks.
     bool groupwise_research = 53;
+    // Plan each group once and reuse that plan for the group's other tasks.
+    bool groupwise_plan = 54;
   }
 }
 

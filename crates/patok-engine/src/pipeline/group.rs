@@ -102,20 +102,21 @@ impl OpenGroup {
     }
 }
 
-/// The groupwise-research saved record: the research report text and the
+/// The groupwise saved record: the text (research report or plan) and the
 /// (task ID, description hash) pairs it covers. Stored as
-/// `<data_dir>/group-research-<number>.json`; a missing or corrupt file
-/// gives `None`.
+/// `<data_dir>/group-research-<number>.json` or `<data_dir>/group-plan-<number>.json`;
+/// a missing or corrupt file gives `None`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct SavedGroupReport {
-    /// `(task_id, description_hash)` of every task this report covers.
+pub(crate) struct SavedGroupRecord {
+    /// `(task_id, description_hash)` of every task this record covers.
     pub covered: Vec<(String, String)>,
-    /// The research report text.
-    pub report: String,
+    /// The record text (research report or plan).
+    #[serde(alias = "report")]
+    pub text: String,
 }
 
-impl SavedGroupReport {
-    /// Loads the saved group report from `path`; a missing or corrupt file
+impl SavedGroupRecord {
+    /// Loads the saved group record from `path`; a missing or corrupt file
     /// returns `None`.
     pub(crate) fn load(path: &Path) -> Option<Self> {
         std::fs::read_to_string(path)
@@ -123,7 +124,7 @@ impl SavedGroupReport {
             .and_then(|text| serde_json::from_str(&text).ok())
     }
 
-    /// Saves the report to `path` atomically.
+    /// Saves the record to `path` atomically.
     pub(crate) fn save(&self, path: &Path) -> std::io::Result<()> {
         patok_core::utils::atomic_write::write_atomic(
             path,
@@ -131,7 +132,7 @@ impl SavedGroupReport {
         )
     }
 
-    /// Whether this saved report covers the given task (both ID and
+    /// Whether this saved record covers the given task (both ID and
     /// description hash match).
     pub(crate) fn covers(&self, task: &Task) -> bool {
         self.covered
@@ -139,7 +140,7 @@ impl SavedGroupReport {
             .any(|(id, hash)| id == &task.id && hash == &task.description_hash())
     }
 
-    /// Clears the saved group report by deleting its file; a missing file is
+    /// Clears the saved group record by deleting its file; a missing file is
     /// already clear.
     pub(crate) fn clear(path: &Path) -> std::io::Result<()> {
         match std::fs::remove_file(path) {
@@ -163,6 +164,29 @@ pub(crate) enum ResumeDecision {
     Resume,
     /// Start a fresh group at the current HEAD.
     Fresh,
+}
+
+/// Returns the pending tasks of the same group number as `number`, in file order.
+/// The entry with `current.id` is replaced by `current`. If `current` is missing
+/// from `pending`, `current` is inserted first.
+pub(crate) fn group_tasks(pending: Vec<Task>, current: &Task, number: &str) -> Vec<Task> {
+    let mut tasks: Vec<Task> = pending
+        .into_iter()
+        .filter(|t| group_number_of(&t.id).as_deref() == Some(number))
+        .collect();
+    // Replace current if present, or insert it first
+    if let Some(index) = tasks.iter().position(|t| t.id == current.id) {
+        tasks[index] = current.clone();
+    } else {
+        tasks.insert(0, current.clone());
+    }
+    tasks
+}
+
+/// Returns the path for the group plan file: `<data_dir>/group-plan-<number>.json`.
+#[allow(dead_code)]
+pub(crate) fn group_plan_path(data_dir: &Path, number: &str) -> PathBuf {
+    data_dir.join(format!("group-plan-{number}.json"))
 }
 
 /// Decides whether the open group resumes: the task's leading number matches
@@ -388,7 +412,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod saved_group_report_tests {
+mod saved_group_record_tests {
     use super::*;
 
     fn hashed(description: &str) -> String {
@@ -396,36 +420,49 @@ mod saved_group_report_tests {
     }
 
     #[test]
-    fn saved_group_report_round_trips_through_disk() {
+    fn saved_group_record_round_trips_through_disk() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("group-research-1.json");
-        let report = SavedGroupReport {
+        let record = SavedGroupRecord {
             covered: vec![
                 ("T1.1".into(), hashed("first task description")),
                 ("T1.2".into(), hashed("second task description")),
             ],
-            report: "A test research report.".into(),
+            text: "A test research report.".into(),
         };
-        report.save(&path).unwrap();
-        assert_eq!(SavedGroupReport::load(&path), Some(report));
+        record.save(&path).unwrap();
+        assert_eq!(SavedGroupRecord::load(&path), Some(record.clone()));
+        // Old format with "report" key still loads
+        let old_path = dir.path().join("old-format.json");
+        std::fs::write(
+            &old_path,
+            r#"{"covered":[["T1.1","abc"]],"report":"old text"}"#,
+        )
+        .unwrap();
+        let loaded: Option<SavedGroupRecord> = std::fs::read_to_string(&old_path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok());
+        assert!(loaded.is_some());
+        let loaded = loaded.unwrap();
+        assert_eq!(loaded.text, "old text");
         // A missing file returns None.
         assert_eq!(
-            SavedGroupReport::load(&dir.path().join("missing.json")),
+            SavedGroupRecord::load(&dir.path().join("missing.json")),
             None
         );
         // A corrupt file returns None.
         std::fs::write(dir.path().join("corrupt.json"), "not json").unwrap();
         assert_eq!(
-            SavedGroupReport::load(&dir.path().join("corrupt.json")),
+            SavedGroupRecord::load(&dir.path().join("corrupt.json")),
             None
         );
     }
 
     #[test]
     fn covers_returns_true_for_matching_task() {
-        let saved = SavedGroupReport {
+        let saved = SavedGroupRecord {
             covered: vec![("T1.1".into(), hashed("first task description"))],
-            report: "report".into(),
+            text: "report".into(),
         };
         let task = patok_core::task::parse("- [ ] T1.1: first task description\n")[0].clone();
         assert!(saved.covers(&task));
@@ -433,9 +470,9 @@ mod saved_group_report_tests {
 
     #[test]
     fn covers_returns_false_for_changed_description() {
-        let saved = SavedGroupReport {
+        let saved = SavedGroupRecord {
             covered: vec![("T1.1".into(), hashed("old description"))],
-            report: "report".into(),
+            text: "report".into(),
         };
         let task = patok_core::task::parse("- [ ] T1.1: new description\n")[0].clone();
         assert!(!saved.covers(&task));
@@ -443,9 +480,9 @@ mod saved_group_report_tests {
 
     #[test]
     fn covers_returns_false_for_different_task_id() {
-        let saved = SavedGroupReport {
+        let saved = SavedGroupRecord {
             covered: vec![("T1.1".into(), hashed("description"))],
-            report: "report".into(),
+            text: "report".into(),
         };
         let task = patok_core::task::parse("- [ ] T1.2: description\n")[0].clone();
         assert!(!saved.covers(&task));
@@ -455,15 +492,62 @@ mod saved_group_report_tests {
     fn clear_deletes_the_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("group-research-1.json");
-        let report = SavedGroupReport {
+        let record = SavedGroupRecord {
             covered: vec![],
-            report: "test".into(),
+            text: "test".into(),
         };
-        report.save(&path).unwrap();
+        record.save(&path).unwrap();
         assert!(path.exists());
-        SavedGroupReport::clear(&path).unwrap();
+        SavedGroupRecord::clear(&path).unwrap();
         assert!(!path.exists());
         // Clearing again is already clear.
-        assert!(SavedGroupReport::clear(&path).is_ok());
+        assert!(SavedGroupRecord::clear(&path).is_ok());
+    }
+
+    #[test]
+    fn group_tasks_filters_and_replaces_current() {
+        let tasks = vec![
+            patok_core::task::parse("- [ ] T1.1: first\n")[0].clone(),
+            patok_core::task::parse("- [ ] T1.2: second\n")[0].clone(),
+            patok_core::task::parse("- [ ] T2.1: other\n")[0].clone(),
+        ];
+        let current = patok_core::task::parse("- [ ] T1.1: updated first\n")[0].clone();
+        let result = group_tasks(tasks, &current, "1");
+        assert_eq!(result.len(), 2);
+        assert_eq!(result[0].id, "T1.1");
+        assert_eq!(result[1].id, "T1.2");
+        // Current was replaced
+        assert_eq!(result[0].description, "updated first");
+    }
+
+    #[test]
+    fn group_tasks_inserts_missing_current() {
+        let tasks = vec![patok_core::task::parse("- [ ] T1.2: second\n")[0].clone()];
+        let current = patok_core::task::parse("- [ ] T1.1: first\n")[0].clone();
+        let result = group_tasks(tasks, &current, "1");
+        assert_eq!(result.len(), 2);
+        assert_eq!(result[0].id, "T1.1");
+        assert_eq!(result[1].id, "T1.2");
+    }
+
+    #[test]
+    fn group_tasks_keeps_file_order() {
+        // Neither lexicographic (T1.10 before T1.2) nor numeric order: the
+        // file's order is the order the tasks are built in.
+        let tasks =
+            patok_core::task::parse("- [ ] T1.3: third\n- [ ] T1.2: second\n- [ ] T1.10: tenth\n");
+        let current = tasks[0].clone();
+        let ids: Vec<String> = group_tasks(tasks, &current, "1")
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(ids, ["T1.3", "T1.2", "T1.10"]);
+    }
+
+    #[test]
+    fn group_plan_path_returns_correct_path() {
+        let path = Path::new("/data");
+        let result = group_plan_path(path, "1");
+        assert_eq!(result, Path::new("/data/group-plan-1.json"));
     }
 }

@@ -26,7 +26,7 @@ expression: screen
 │    │      theme  ‹ dark ›                                                                  █│    │
 │    │      truecolor  ‹ auto ›                                                              █│    │
 │    │      [x] preview wrap                                                                 █│    │
-│    │▶     update channel  ‹ stable ›                                                       █│    │
+│    │▶     update channel  ‹ stable ›                                                       ││    │
 │    │┌─────────────────────────────────── update channel ───────────────────────────────────┐│    │
 │    ││Which GitHub releases self-update considers: stable (default) or dev. patok update    ││    │
 │    ││uses this unless --channel is given.                                                  ││    │

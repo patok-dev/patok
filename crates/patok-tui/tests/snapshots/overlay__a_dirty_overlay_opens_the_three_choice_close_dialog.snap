@@ -8,15 +8,15 @@ expression: "draw(&app, W, H)"
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
 │    │      research extra agents  none · Enter to add                                       ││    │
-│    │      planner provider  ‹ claude ›                                                     ││    │
+│    │      planner provider  ‹ claude ›                                                     █│    │
 └────│      planner model  opus                                                              █│────┘
 ┌ Tas│      planner extra agents  none · Enter to add                                        █│────┐
 │○ T1│      builder provider  ‹ claude ›                                                     █│    │
 │    │      builder model  opus                                                              █│    │
 │    │      builder extra agents  none · Enter to add                                        █│    │
 │    │      reviewer provider  ‹ claude ›                                                    █│    │
-│    │      reviewer model  sonnet                                                           █│    │
-│    │      reviewer extra agents  none · Enter to add                                       █│    │
+│    │      reviewer model  sonnet                                                           ││    │
+│    │      reviewer extra agents  none · Enter to add                                       ││    │
 │    │      discover┌──────────────────── Unsaved changes ────────────── [ x ] ┐             ││    │
 │    │      discover│▶ Save -- apply every drafted change and close            │             ││    │
 │    │      discover│  Discard -- throw away the drafted changes and close     │             ││    │

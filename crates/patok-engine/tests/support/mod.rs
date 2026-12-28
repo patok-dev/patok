@@ -178,6 +178,22 @@ impl Fixture {
         })
     }
 
+    /// An engine with plan enabled, groupwise plan enabled, sprint mode, review off,
+    /// and zero pauses, for groupwise plan integration tests.
+    pub fn engine_groupwise_plan(&self, provider: impl Provider + 'static) -> Engine {
+        std::fs::create_dir_all(self.user_config().parent().unwrap()).unwrap();
+        std::fs::write(
+            self.user_config(),
+            "[daemon]\nplan_enabled = true\ngroupwise_plan = true\nrun_mode = \"sprint\"\nreview_in_loop = false\npause_between_tasks_secs = 0\npause_between_agents_secs = 0\npause_between_cycles_secs = 0\n",
+        )
+        .unwrap();
+        let config = self.config_review();
+        let provider = Arc::new(provider);
+        Engine::configured_with_env(config, &patok_config::DaemonEnv::default(), move |_kind| {
+            Ok(provider.clone())
+        })
+    }
+
     /// The project-local config file, in the project's slot of the projects dir.
     pub fn project_config(&self) -> PathBuf {
         self.data.path().join("patok.config.toml")

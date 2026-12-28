@@ -14,7 +14,7 @@ expression: "draw(&app, W, H)"
 │○ T1│      research model  sonnet                                                           █│    │
 │    │      research extra agents  none · Enter to add                                       █│    │
 │    │      planner provider  ‹ claude ›                                                     █│    │
-│    │      planner model  opus                                                              █│    │
+│    │      planner model  opus                                                              ││    │
 │    │      planner extra agents  none · Enter to add                                        ││    │
 │    │      builder provider  ‹ claude ›                                                     ││    │
 │    │▶     builder model  opus                                                              ││    │

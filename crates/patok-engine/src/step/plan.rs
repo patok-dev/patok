@@ -6,7 +6,9 @@ use patok_core::task::Task;
 use crate::agents::{Agent, PlanAgent};
 use crate::artifact;
 use crate::context::SessionContext;
+use crate::pipeline::group::{SavedGroupRecord, group_tasks};
 use crate::step::agent_run::{AgentPrompt, StageExit, StageStart, StageWords, run_stage};
+use crate::step::research::group_preamble;
 use serde::Serialize;
 
 /// The outcome of one task's plan step (T10.1).
@@ -14,6 +16,8 @@ use serde::Serialize;
 pub(crate) enum PlanOutcome {
     /// The plan gate accepted this plan text.
     Accepted(String),
+    /// The plan gate accepted this group plan text.
+    AcceptedGroup(String),
     /// The plan could not be produced, or was rejected twice; the reason was reported.
     Failed,
     /// The plan session was cancelled.
@@ -34,8 +38,85 @@ impl<'a> PlanStep<'a> {
         Self { ctx }
     }
 
+    /// Returns `Some(number)` when groupwise plan is on and `task` has a group number.
+    fn group_number(&self, task: &Task) -> Option<String> {
+        self.ctx
+            .settings()
+            .groupwise_plan
+            .then(|| task.group_number().map(|s| s.to_string()))
+            .flatten()
+    }
+
+    /// Returns the saved group plan record if it covers the given task.
+    fn reusable(&self, task: &Task) -> Option<String> {
+        let number = self.group_number(task)?;
+        let path = self.ctx.group_plan_path(&number);
+        SavedGroupRecord::load(&path).and_then(|saved| {
+            if saved.covers(task) {
+                Some(saved.text)
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Whether `run` would start a plan session for `task`.
+    pub(crate) fn runs_session(&self, task: &Task) -> bool {
+        self.reusable(task).is_none()
+    }
+
     pub(crate) async fn run(&self, task: &Task, research: Option<&str>) -> PlanOutcome {
-        let mut agent = PlanAgent::new(task, research);
+        // Check if we can reuse a group plan
+        if let Some(plan_text) = self.reusable(task) {
+            self.ctx.notice(
+                NoticeLevel::Info,
+                format!("Reusing the group plan for {}.", task.id),
+            );
+            return PlanOutcome::AcceptedGroup(plan_text);
+        }
+
+        // Check if we're in group mode
+        let group_number = self.group_number(task);
+        let is_group_mode = group_number.is_some();
+
+        // Get the group tasks before the session starts, so the saved hashes match what the planner saw
+        let group_tasks_list = group_number
+            .as_ref()
+            .map(|n| {
+                let all_pending = self.ctx.pending_tasks();
+                group_tasks(all_pending, task, n)
+            })
+            .unwrap_or_default();
+
+        // Strip the group preamble from research for group mode
+        let research_for_agent = if is_group_mode {
+            if let Some(r) = research {
+                if let Some(number) = &group_number {
+                    let preamble = group_preamble(number, &task.id);
+                    if r.starts_with(&preamble) {
+                        Some(r[preamble.len()..].to_string())
+                    } else {
+                        Some(r.to_string())
+                    }
+                } else {
+                    Some(r.to_string())
+                }
+            } else {
+                None
+            }
+        } else {
+            research.map(String::from)
+        };
+
+        let mut agent = if is_group_mode {
+            PlanAgent::group(
+                task,
+                group_tasks_list.clone(),
+                research_for_agent.as_deref(),
+            )
+        } else {
+            PlanAgent::new(task, research_for_agent.as_deref())
+        };
         let (provider, model) = self.ctx.for_role(agent.role());
 
         for attempt in 1..=2 {
@@ -74,10 +155,39 @@ impl<'a> PlanStep<'a> {
             };
             match agent.validate(&events) {
                 Ok(text) => {
-                    let outcome = PlanOutcome::Accepted(text.clone());
-                    write_plan_file(self.ctx, &task.id, &text);
-                    record.write(&outcome);
-                    return outcome;
+                    // In group mode, save the group plan record
+                    if is_group_mode {
+                        let number = group_number.as_ref().unwrap();
+                        // Write the readable copy
+                        write_plan_file(self.ctx, &format!("group-{number}"), &text);
+                        // Save the record
+                        let covered: Vec<(String, String)> = group_tasks_list
+                            .iter()
+                            .map(|t| (t.id.clone(), t.description_hash()))
+                            .collect();
+                        let saved = SavedGroupRecord {
+                            covered,
+                            text: text.clone(),
+                        };
+                        let path = self.ctx.group_plan_path(number);
+                        if let Err(error) = saved.save(&path) {
+                            self.ctx.notice(
+                                NoticeLevel::Warning,
+                                format!(
+                                    "cannot write group plan record {}: {error}",
+                                    path.display()
+                                ),
+                            );
+                        }
+                        let outcome = PlanOutcome::AcceptedGroup(text);
+                        record.write(&outcome);
+                        return outcome;
+                    } else {
+                        let outcome = PlanOutcome::Accepted(text.clone());
+                        write_plan_file(self.ctx, &task.id, &text);
+                        record.write(&outcome);
+                        return outcome;
+                    }
                 }
                 Err(reason) if attempt == 2 => {
                     self.ctx.notice(

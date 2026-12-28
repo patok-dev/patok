@@ -72,13 +72,22 @@ impl<'a> BuildPipeline<'a> {
         // read-only allowlist runs before the builder session. A plan rejected twice
         // fails the task without a builder session, a commit or a task-file tick.
         // The research report is the plan prompt's prior artifact (T68.1).
+        let plan_step = PlanStep::new(self.ctx);
         let plan = if self.ctx.settings().plan_enabled {
-            self.ctx.update_tiles(|tiles| {
-                tiles.set(Stage::Research, TileStatus::Done);
-                tiles.set(Stage::Plan, TileStatus::Active);
-            });
-            match PlanStep::new(self.ctx).run(task, research.as_deref()).await {
-                PlanOutcome::Accepted(text) => Some(text),
+            // Only set the plan tile active if a session will run
+            if plan_step.runs_session(task) {
+                self.ctx.update_tiles(|tiles| {
+                    tiles.set(Stage::Research, TileStatus::Done);
+                    tiles.set(Stage::Plan, TileStatus::Active);
+                });
+            } else {
+                self.ctx.update_tiles(|tiles| {
+                    tiles.set(Stage::Research, TileStatus::Done);
+                });
+            }
+            match plan_step.run(task, research.as_deref()).await {
+                PlanOutcome::Accepted(text) => Some((text, false)),
+                PlanOutcome::AcceptedGroup(text) => Some((text, true)),
                 PlanOutcome::Cancelled => {
                     return (TaskOutcome::Cancelled, None);
                 }
@@ -89,8 +98,10 @@ impl<'a> BuildPipeline<'a> {
         } else {
             None
         };
+        let has_plan = plan.is_some();
+        let group_plan_flag = plan.as_ref().map(|(_, flag)| *flag).unwrap_or(false);
         let progress = |ran_review: bool, validated: bool| {
-            group::progress(ran_research, plan.is_some(), true, ran_review, validated)
+            group::progress(ran_research, has_plan, true, ran_review, validated)
         };
 
         // The builder takes over from the planner (T11.1); also announced when the plan
@@ -103,8 +114,10 @@ impl<'a> BuildPipeline<'a> {
             tiles.set(Stage::Build, TileStatus::Active);
         });
 
+        let (plan_text, _) = plan.unzip();
+        let group_plan = group_plan_flag;
         match BuildStep::new(self.ctx)
-            .run(task, plan.as_deref(), research.as_deref())
+            .run(task, plan_text.as_deref(), research.as_deref(), group_plan)
             .await
         {
             BuildOutcome::Failed => {
@@ -123,10 +136,21 @@ impl<'a> BuildPipeline<'a> {
                     .update_tiles(|tiles| tiles.set(Stage::Review, TileStatus::Active));
                 let base = self.ctx.group_base();
                 let review_dir = self.group_review_dir(task);
+                // For group plans, prefix the plan with a note for the reviewer
+                let review_plan = plan_text.as_deref().map(|plan| {
+                    if group_plan {
+                        format!(
+                            "This plan covers all tasks of the group; {} is only one of them, so work planned for tasks not yet built is not missing.\n\n{plan}",
+                            task.id
+                        )
+                    } else {
+                        plan.to_string()
+                    }
+                });
                 let review = ReviewStep::new(self.ctx)
                     .run(
                         task,
-                        plan.as_deref(),
+                        review_plan.as_deref(),
                         claims.as_deref(),
                         base.as_deref(),
                         &review_dir,
@@ -274,11 +298,12 @@ impl<'a> BuildPipeline<'a> {
 
     /// Deletes the open-group record when the group's last task completed its
     /// review validated; a failed review keeps it so the rerun still diffs
-    /// the whole group. Also deletes the group research record. A task
+    /// the whole group. Also deletes the group research and plan records. A task
     /// outside the current group (or without a leading number) closes nothing.
     fn close_group(&self, task: &Task) {
         let number = task.group_number();
-        if number.is_none() || self.ctx.group_number() != number {
+        let Some(number) = number else { return };
+        if self.ctx.group_number().as_ref() != Some(&number) {
             return;
         }
         let path = self.ctx.open_group_path();
@@ -287,11 +312,20 @@ impl<'a> BuildPipeline<'a> {
         }
         // Delete the group research record regardless of the groupwise_research setting,
         // so no stale file is left after a toggle.
-        let group_research_path = self.ctx.group_research_path(&number.unwrap());
-        if let Err(error) = group::SavedGroupReport::clear(&group_research_path) {
+        let group_research_path = self.ctx.group_research_path(&number);
+        if let Err(error) = group::SavedGroupRecord::clear(&group_research_path) {
             tracing::warn!(
                 "cannot delete the group research record {}: {error}",
                 group_research_path.display()
+            );
+        }
+        // Delete the group plan record regardless of the groupwise_plan setting,
+        // so no stale file is left after a toggle.
+        let group_plan_path = self.ctx.group_plan_path(&number);
+        if let Err(error) = group::SavedGroupRecord::clear(&group_plan_path) {
+            tracing::warn!(
+                "cannot delete the group plan record {}: {error}",
+                group_plan_path.display()
             );
         }
     }
