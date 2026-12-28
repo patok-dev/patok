@@ -7,20 +7,20 @@ expression: screen
 │no output yet                                                                                     │
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
-│    │      discovery provider  ‹ claude ›                                                   ││    │
-│    │      discovery model  opus                                                            ││    │
-└────│      discovery extra agents  none · Enter to add                                      ││────┘
-┌ Tas│  ▾ Pipeline                                                                           ││────┐
-│○ T1│      run mode  ‹ sprint ›                                                             ││    │
-│    │      [ ] plan enabled                                                                 ││    │
-│    │      [ ] skip research for simple                                                     █│    │
-│    │      [ ] skip review for simple                                                       █│    │
-│    │      review confidence threshold  5                                                   █│    │
+│    │      discovery extra agents  none · Enter to add                                      ││    │
+│    │  ▾ Pipeline                                                                           ││    │
+└────│      run mode  ‹ sprint ›                                                             ││────┘
+┌ Tas│      [ ] plan enabled                                                                 ││────┐
+│○ T1│      [ ] skip research for simple                                                     ││    │
+│    │      [ ] skip review for simple                                                       ││    │
+│    │      review confidence threshold  5                                                   ││    │
 │    │      review multipass threshold  8                                                    █│    │
 │    │      [ ] groupwise research                                                           █│    │
 │    │      [ ] groupwise plan                                                               █│    │
 │    │      [ ] groupwise review                                                             █│    │
 │    │      [ ] review in loop                                                               █│    │
+│    │      review task severity  ‹ high ›                                                   █│    │
+│    │      review fix rounds  (not set)                                                     █│    │
 │    │      confidence threshold  0.5                                                        █│    │
 │    │▶ ▸ Timeouts and pauses                                                                ││    │
 │    │  ▾ Git                                                                                ││    │

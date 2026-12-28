@@ -151,6 +151,66 @@ impl SavedGroupRecord {
     }
 }
 
+/// The fix rounds a group has used: the (description hash, round) of every R
+/// task the reviews added. Stored as `<data_dir>/group-fix-<number>.json`, not in
+/// [`OpenGroup`]: that record is replaced whenever HEAD moves and does not exist
+/// before the first commit, so a count kept there could reset and loop. Tasks are
+/// matched by description hash only, as move, indent and remove renumber IDs.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct GroupFixRecord {
+    pub tasks: Vec<(String, u32)>,
+}
+
+impl GroupFixRecord {
+    /// A missing or corrupt file is no record.
+    pub(crate) fn load(path: &Path) -> Option<Self> {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+    }
+
+    pub(crate) fn save(&self, path: &Path) -> std::io::Result<()> {
+        patok_core::utils::atomic_write::write_atomic(
+            path,
+            &serde_json::to_string(self).unwrap_or_default(),
+        )
+    }
+
+    /// A missing file is already clear.
+    pub(crate) fn clear(path: &Path) -> std::io::Result<()> {
+        match std::fs::remove_file(path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    /// The record while at least one of its tasks is still in the task file, done
+    /// or not; otherwise it is left over from a replaced task file.
+    pub(crate) fn live(self, tasks: &[Task]) -> Option<Self> {
+        tasks
+            .iter()
+            .any(|task| {
+                let hash = task.description_hash();
+                self.tasks.iter().any(|(known, _)| *known == hash)
+            })
+            .then_some(self)
+    }
+
+    /// The round that tasks added by a review would open. Under groupwise review
+    /// every such review is one round. Without it the round follows the reviewed
+    /// task's own round, so the reviews of the original tasks do not use up the
+    /// rounds before any R task ran.
+    pub(crate) fn next_round(&self, groupwise: bool, reviewed_hash: &str) -> u32 {
+        self.tasks
+            .iter()
+            .filter(|(hash, _)| groupwise || hash == reviewed_hash)
+            .map(|(_, round)| *round)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1)
+    }
+}
+
 /// Updates the open-group record after an in-group commit: `last` becomes
 /// the new commit's full SHA, the task joins `members`, and its task dir
 /// path is recorded in `task_dirs`. A missing record (the group already
@@ -392,6 +452,27 @@ mod tests {
         let record = OpenGroup::load(&path).unwrap();
         assert!(record.task_dirs.is_empty());
         assert_eq!(record.last_task_dir(), None);
+    }
+
+    #[test]
+    fn the_fix_record_round_trips_and_counts_rounds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("group-fix-1.json");
+        let record = GroupFixRecord {
+            tasks: vec![(hashed("first fix"), 1), (hashed("second fix"), 2)],
+        };
+        record.save(&path).unwrap();
+        assert_eq!(GroupFixRecord::load(&path), Some(record.clone()));
+        let tasks = patok_core::task::parse("- [x] R1.2: first fix\n");
+        assert_eq!(record.clone().live(&tasks), Some(record.clone()));
+        let others = patok_core::task::parse("- [ ] T1.1: unrelated\n");
+        assert_eq!(record.clone().live(&others), None);
+        assert_eq!(record.next_round(true, &hashed("unrecorded")), 3);
+        assert_eq!(record.next_round(false, &hashed("unrecorded")), 1);
+        assert_eq!(record.next_round(false, &hashed("first fix")), 2);
+        GroupFixRecord::clear(&path).unwrap();
+        assert!(GroupFixRecord::clear(&path).is_ok());
+        assert_eq!(GroupFixRecord::load(&path), None);
     }
 
     #[test]

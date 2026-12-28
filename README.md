@@ -308,6 +308,26 @@ Enable either option in the settings overlay: add `groupwise_research = true` or
 `groupwise_plan = true` under `[daemon]` in your config, or toggle them in the
 overlay's Pipeline section.
 
+## Review
+
+Reviewers are read-only: they can read, list and search files, but they change
+nothing and run no commands, so they do not run the build or tests themselves.
+
+A finding qualifies if its severity is at least `review_task_severity` (`high`,
+`medium` or `low`; default `medium`) and its confidence is at least
+`confidence_threshold` (default 0.5). Other findings are only recorded in the
+review report.
+
+For each qualifying finding, patok adds a task `R<group>.<next number>` after the
+last task of the reviewed task's group. The reviewed task is committed, and the
+group stays open (it is not pushed) until a review finds nothing qualifying. R
+tasks run like any other task, and the group's last one is always reviewed.
+
+`review_fix_rounds` (default 2) caps the rounds of R tasks per group; 0 adds
+none. Qualifying findings left after the last round fail the review. The count is
+kept in `<data_dir>/group-fix-<number>.json` and survives restarts. A failed
+reviewer session or a report without a findings block adds no task.
+
 ## Uninstall
 
 Remove the binary and the per-user data directory:

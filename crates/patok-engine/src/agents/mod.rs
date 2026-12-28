@@ -21,7 +21,8 @@ pub(crate) use self::planner::{AppendPlannerAgent, PlanAgent};
 pub(crate) use self::research::{ResearchAgent, ResearchQueueAgent};
 pub(crate) use self::reviewer::{
     FileReviewerAgent, Findings, ReviewConfidence, ReviewOutcome, ReviewerAgent, SkipInputs,
-    Verdict, compute_verdict, is_generated, merge_findings, skip_review,
+    Verdict, compute_verdict, fix_description, is_generated, merge_findings, parse_report,
+    skip_review, verdict_over,
 };
 
 /// Everything a caller needs to drive one agent session, and nothing about
@@ -43,6 +44,11 @@ pub(crate) trait Agent {
     fn label(&self) -> String;
     /// The provider-neutral tool allowlist.
     fn tools(&self) -> &'static [Tool];
+    /// Whether the session should run read-only (no edits, writes, shell or web tools).
+    /// Reviewers return true; all others return false.
+    fn read_only(&self) -> bool {
+        false
+    }
     /// Validates the events captured from one session of this agent: the
     /// accepted session payload, or the rejection reason (the plan gate for
     /// the planner, the review verdict and findings parsing for the

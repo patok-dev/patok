@@ -21,7 +21,7 @@ expression: screen
 │      │      builder extra agents  none · Enter to add                                    █│                                      ││      │
 │      │      reviewer provider  ‹ claude ›                                                █│                                      ││      │
 │      │      reviewer model  sonnet                                                       █│                                      ││      │
-│      │      reviewer extra agents  none · Enter to add                                   █│                                      ││      │
+│      │      reviewer extra agents  none · Enter to add                                   ││                                      ││      │
 │      │      discovery provider  ‹ claude ›                                               ││                                      ││      │
 │      │      discovery model  opus                                                        ││                                      ││      │
 │      │      discovery extra agents  none · Enter to add                                  ││                                      ││      │

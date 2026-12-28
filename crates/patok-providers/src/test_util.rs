@@ -10,7 +10,7 @@ use crate::{SessionRequest, Tool};
 /// A `SessionRequest` with the given prompt, system prompt and tool allowlist, a
 /// fresh event channel (its receiver is returned for tests that read the stream),
 /// and inert defaults for everything else: `.` directories, a raw log path of `./t-raw.jsonl`,
-/// a one-second idle timeout and a fresh cancellation token.
+/// a one-second idle timeout, a fresh cancellation token, and read_only set to false.
 pub(crate) fn request(
     prompt: &str,
     system_prompt: Option<&str>,
@@ -28,6 +28,7 @@ pub(crate) fn request(
             idle_timeout: Duration::from_secs(1),
             cancel: Default::default(),
             allowed_tools: allowed_tools.to_vec(),
+            read_only: false,
         },
         rx,
     )

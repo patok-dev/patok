@@ -549,6 +549,10 @@ message SettingsChange {
     bool groupwise_research = 53;
     // Plan each group once and reuse that plan for the group's other tasks.
     bool groupwise_plan = 54;
+    // The minimum severity a review finding needs to become an R task.
+    string review_task_severity = 55;
+    // The maximum rounds of R tasks per group; 0 adds none.
+    uint32 review_fix_rounds = 56;
   }
 }
 

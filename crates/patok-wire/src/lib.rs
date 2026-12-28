@@ -543,6 +543,8 @@ daemon_wire_table! {
         [bool "review_in_loop" ReviewInLoop]
         [uint "review_multipass_threshold" ReviewMultipassThreshold]
         [float "confidence_threshold" ConfidenceThreshold]
+        [text "review_task_severity" ReviewTaskSeverity]
+        [uint "review_fix_rounds" ReviewFixRounds]
         [bool "plan_enabled" PlanEnabled]
         [uint "discovery_cooldown_secs" DiscoveryCooldownSecs]
         [uint "discovery_cooldown_cap_secs" DiscoveryCooldownCapSecs]
@@ -955,6 +957,12 @@ mod tests {
             "confidence_threshold",
             SettingValue::Float(0.5),
         );
+        maps_to(
+            Change::ReviewTaskSeverity("low".into()),
+            "review_task_severity",
+            string("low"),
+        );
+        maps_to(Change::ReviewFixRounds(3), "review_fix_rounds", uint(3));
         maps_to(
             Change::AutoPushEnabled(true),
             "auto_push_enabled",

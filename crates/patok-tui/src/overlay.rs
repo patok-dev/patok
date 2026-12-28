@@ -246,6 +246,8 @@ static PIPELINE_SECTION: LazyLock<Vec<Row>> = LazyLock::new(|| {
         daemon_row("groupwise_plan"),
         daemon_row("groupwise_review"),
         daemon_row("review_in_loop"),
+        daemon_row("review_task_severity"),
+        daemon_row("review_fix_rounds"),
         daemon_row("confidence_threshold"),
     ]
 });

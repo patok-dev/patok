@@ -180,6 +180,13 @@ impl<'a> BuildPipeline<'a> {
                         }
                         (TaskOutcome::Done, commit)
                     }
+                    // The R lines are already in the task file, so this commit
+                    // carries them. The group stays open and unpushed until a
+                    // review finds nothing qualifying.
+                    ReviewOutcome::TasksAdded => {
+                        let commit = self.commit(task, &progress(true, true), true).await;
+                        (TaskOutcome::Done, commit)
+                    }
                     ReviewOutcome::Failed => {
                         let commit = self.commit(task, &progress(true, false), false).await;
                         (TaskOutcome::Failed, commit)
@@ -317,6 +324,13 @@ impl<'a> BuildPipeline<'a> {
             tracing::warn!(
                 "cannot delete the group research record {}: {error}",
                 group_research_path.display()
+            );
+        }
+        let group_fix_path = self.ctx.group_fix_path(&number);
+        if let Err(error) = group::GroupFixRecord::clear(&group_fix_path) {
+            tracing::warn!(
+                "cannot delete the group fix record {}: {error}",
+                group_fix_path.display()
             );
         }
         // Delete the group plan record regardless of the groupwise_plan setting,

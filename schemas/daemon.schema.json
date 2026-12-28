@@ -36,6 +36,15 @@
       ],
       "type": "string"
     },
+    "Severity": {
+      "description": "One review finding's severity: the buckets of the reviewer report's\nfindings JSON block, the verdict computation and the multipass merge\nall read the same three spellings -- `high`, `medium` and `low` --\nfrom here. The JSON block's field names are the file format and stay\nstrings; unknown severity keys in a parsed block are dropped as before.",
+      "enum": [
+        "high",
+        "medium",
+        "low"
+      ],
+      "type": "string"
+    },
     "Stage": {
       "description": "One pipeline stage: id, label, enabled flag and an optional\nprompt override. A stage absent from the list is treated as disabled by the consumer;\norder is display-only.",
       "properties": {
@@ -311,6 +320,11 @@
       "minimum": 0,
       "type": "integer"
     },
+    "review_fix_rounds": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
     "review_in_loop": {
       "type": "boolean"
     },
@@ -318,6 +332,9 @@
       "format": "uint64",
       "minimum": 0,
       "type": "integer"
+    },
+    "review_task_severity": {
+      "$ref": "#/$defs/Severity"
     },
     "reviewer_extra_agents": {
       "items": {
@@ -373,6 +390,8 @@
     "review_in_loop",
     "review_multipass_threshold",
     "confidence_threshold",
+    "review_task_severity",
+    "review_fix_rounds",
     "auto_push_enabled",
     "auto_push_remote",
     "discovery_cooldown_secs",

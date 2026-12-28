@@ -3924,15 +3924,10 @@ async fn a_passing_review_validates_the_task_and_commits_feat() {
     assert_eq!(labels, ["T1.1", "review"]);
     assert_eq!(
         sessions[1].allowed_tools,
-        [
-            Tool::Read,
-            Tool::Glob,
-            Tool::Grep,
-            Tool::Bash,
-            Tool::Edit,
-            Tool::Write
-        ]
+        [Tool::Read, Tool::Glob, Tool::Grep]
     );
+    assert!(sessions[1].read_only);
+    assert!(!sessions[0].read_only);
     // The reviewer prompt carries the task, the claims, the changed files
     // (the diff is empty for an untracked file) and the pass number.
     assert!(
@@ -4337,7 +4332,10 @@ async fn a_fail_verdict_produces_a_wip_commit_with_the_task_not_validated() {
         builder_with_claims("greeting.txt", "hello\n", "none"),
         review_fail(),
     ]);
-    let engine = fixture.engine_configured(provider.clone(), "skip_review_for_simple = false\n");
+    let engine = fixture.engine_configured(
+        provider.clone(),
+        "skip_review_for_simple = false\nreview_fix_rounds = 0\n",
+    );
     let mut attachment = engine.attach().unwrap();
 
     engine.start_build().unwrap();
@@ -4347,7 +4345,7 @@ async fn a_fail_verdict_produces_a_wip_commit_with_the_task_not_validated() {
     assert!(notices(&events).iter().any(|(level, text)| {
         *level == NoticeLevel::Error
             && text
-                .starts_with("review failed for T1.1: HIGH/MEDIUM issues remain, check report at ")
+                .starts_with("review failed for T1.1: qualifying findings remain, check report at ")
     }));
     assert!(events.iter().any(|e| matches!(
         e,
@@ -5165,7 +5163,10 @@ async fn a_restart_after_a_failed_review_of_a_groups_last_task_passes_the_rerun_
         builder_with_claims("third.txt", "third\n", "none"),
         review_pass(),
     ]);
-    let engine = fixture.engine_configured(provider.clone(), "skip_review_for_simple = false\n");
+    let engine = fixture.engine_configured(
+        provider.clone(),
+        "skip_review_for_simple = false\nreview_fix_rounds = 0\n",
+    );
     let mut attachment = engine.attach().unwrap();
 
     engine.start_build().unwrap();
@@ -5246,7 +5247,10 @@ async fn a_restart_after_a_failed_review_of_a_single_task_group_passes_the_rerun
         builder_with_claims("greeting.txt", "hello\n", "none"),
         review_pass(),
     ]);
-    let engine = fixture.engine_configured(provider.clone(), "skip_review_for_simple = false\n");
+    let engine = fixture.engine_configured(
+        provider.clone(),
+        "skip_review_for_simple = false\nreview_fix_rounds = 0\n",
+    );
     let mut attachment = engine.attach().unwrap();
 
     engine.start_build().unwrap();
@@ -5323,7 +5327,10 @@ async fn an_interrupted_group_resumes_from_the_open_group_record_after_a_restart
         builder_with_claims("third.txt", "third\n", "none"),
         review_pass(),
     ]);
-    let engine = fixture.engine_configured(provider.clone(), "skip_review_for_simple = false\n");
+    let engine = fixture.engine_configured(
+        provider.clone(),
+        "skip_review_for_simple = false\nreview_fix_rounds = 0\n",
+    );
     let mut attachment = engine.attach().unwrap();
 
     engine.start_build().unwrap();
@@ -5353,7 +5360,10 @@ async fn an_interrupted_group_resumes_from_the_open_group_record_after_a_restart
 
     // The restart (what the TUI's Enter and a fresh headless run do): a
     // fresh engine over the same fixture and provider.
-    let engine = fixture.engine_configured(provider.clone(), "skip_review_for_simple = false\n");
+    let engine = fixture.engine_configured(
+        provider.clone(),
+        "skip_review_for_simple = false\nreview_fix_rounds = 0\n",
+    );
     let mut attachment = engine.attach().unwrap();
     engine.start_build().unwrap();
     let events = collect_until(&mut attachment.events, is_phase_startup).await;
@@ -5409,7 +5419,10 @@ async fn a_moved_head_starts_a_fresh_group_from_the_open_group_record() {
         builder_with_claims("second.txt", "second v2\n", "none"),
         review_pass(),
     ]);
-    let engine = fixture.engine_configured(provider.clone(), "skip_review_for_simple = false\n");
+    let engine = fixture.engine_configured(
+        provider.clone(),
+        "skip_review_for_simple = false\nreview_fix_rounds = 0\n",
+    );
     let mut attachment = engine.attach().unwrap();
 
     engine.start_build().unwrap();
@@ -5424,7 +5437,10 @@ async fn a_moved_head_starts_a_fresh_group_from_the_open_group_record() {
     fixture.git(&["add", "-A"]);
     fixture.git(&["commit", "-q", "-m", "external"]);
 
-    let engine = fixture.engine_configured(provider.clone(), "skip_review_for_simple = false\n");
+    let engine = fixture.engine_configured(
+        provider.clone(),
+        "skip_review_for_simple = false\nreview_fix_rounds = 0\n",
+    );
     let mut attachment = engine.attach().unwrap();
     engine.start_build().unwrap();
     let events = collect_until(&mut attachment.events, is_phase_startup).await;
@@ -5527,7 +5543,10 @@ async fn a_reused_task_id_with_a_different_description_starts_a_fresh_group() {
         builder_with_claims("renamed.txt", "renamed\n", "none"),
         review_pass(),
     ]);
-    let engine = fixture.engine_configured(provider.clone(), "skip_review_for_simple = false\n");
+    let engine = fixture.engine_configured(
+        provider.clone(),
+        "skip_review_for_simple = false\nreview_fix_rounds = 0\n",
+    );
     let mut attachment = engine.attach().unwrap();
 
     engine.start_build().unwrap();
@@ -5545,7 +5564,10 @@ async fn a_reused_task_id_with_a_different_description_starts_a_fresh_group() {
     );
     std::fs::write(fixture.path().join(TASK_FILE), reworded).unwrap();
 
-    let engine = fixture.engine_configured(provider.clone(), "skip_review_for_simple = false\n");
+    let engine = fixture.engine_configured(
+        provider.clone(),
+        "skip_review_for_simple = false\nreview_fix_rounds = 0\n",
+    );
     let mut attachment = engine.attach().unwrap();
     engine.start_build().unwrap();
     let events = collect_until(&mut attachment.events, is_phase_startup).await;
@@ -5580,7 +5602,7 @@ async fn a_multipass_review_reviews_each_file_then_integrates() {
     let per_file = |file: &str| {
         vec![Step::Event(AgentEvent::Result {
             text: format!(
-                "Verdict: FAIL\n\n{{\"high\": [{{\"file\": \"{file}\", \"issue\": \"a leak\", \"fixed\": false, \"confidence\": 0.9}}], \"medium\": [], \"low\": []}}\n"
+                "Verdict: FAIL\n\n{{\"high\": [], \"medium\": [], \"low\": [{{\"file\": \"{file}\", \"issue\": \"a leak\", \"confidence\": 0.9}}]}}\n"
             ),
         })]
     };
@@ -5618,7 +5640,8 @@ async fn a_multipass_review_reviews_each_file_then_integrates() {
                 .prompt
                 .contains(&format!("exactly this one: {file}"))
         );
-        assert!(session.prompt.contains("report-only"));
+        assert!(session.prompt.contains("You are read-only"));
+        assert!(session.read_only);
     }
     let integration = &sessions[4].prompt;
     assert!(integration.contains("cross-file issues"));
@@ -5631,6 +5654,220 @@ async fn a_multipass_review_reviews_each_file_then_integrates() {
             ..
         }
     )));
+}
+
+// ---- Review findings become R tasks (SPEC section 5) ----
+
+/// A reviewer script reporting one finding of `severity`.
+fn review_finding(severity: &str, issue: &str) -> Vec<Step> {
+    vec![Step::Event(AgentEvent::Result {
+        text: format!(
+            "Verdict: FAIL\n\n{{\"{severity}\": [{{\"file\": \"greeting.txt\", \"line\": 1, \"issue\": \"{issue}\", \"confidence\": 0.9}}]}}\n"
+        ),
+    })]
+}
+
+async fn run_build(fixture: &Fixture, provider: &MockProvider, config: &str) -> Vec<EngineEvent> {
+    let engine = fixture.engine_configured(provider.clone(), config);
+    let mut attachment = engine.attach().unwrap();
+    engine.start_build().unwrap();
+    collect_until(&mut attachment.events, is_phase_startup).await
+}
+
+fn session_labels(provider: &MockProvider) -> Vec<String> {
+    provider.sessions().into_iter().map(|s| s.label).collect()
+}
+
+#[tokio::test]
+async fn a_qualifying_finding_becomes_an_r_task_and_the_group_is_pushed_after_it() {
+    let fixture =
+        Fixture::new("- [ ] T1.1: add the greeting file\n- [ ] T2.1: add the other file\n");
+    let bare = fixture.add_bare_remote("origin");
+    let provider = MockProvider::per_session(vec![
+        builder_with_claims("greeting.txt", "hello\n", "none"),
+        review_finding("high", "the greeting is wrong"),
+        research_steps("notes"),
+        builder_with_claims("greeting.txt", "hi\n", "none"),
+        review_pass(),
+        builder_with_claims("other.txt", "other\n", "none"),
+        review_pass(),
+    ]);
+    let events = run_build(
+        &fixture,
+        &provider,
+        "skip_review_for_simple = false\nauto_push_enabled = true\n",
+    )
+    .await;
+
+    assert_eq!(
+        session_labels(&provider),
+        [
+            "T1.1", "review", "research", "R1.2", "review", "T2.1", "review"
+        ]
+    );
+    let file = fixture.tasks_file();
+    assert!(
+        file.contains(
+            "- [x] T1.1: [--.BR] add the greeting file\n- [x] R1.2: [R-.BR] Fix review finding: the greeting is wrong (greeting.txt:1, high)\n- [x] T2.1:"
+        ),
+        "{file}"
+    );
+    // The commit of the reviewed task carries the R line.
+    let first = fixture.git(&["log", "--format=%H", "--grep=add the greeting file"]);
+    let committed = fixture.git(&["show", &format!("{}:{TASK_FILE}", first.trim())]);
+    assert!(
+        committed.contains("- [ ] R1.2: Fix review finding"),
+        "{committed}"
+    );
+    assert!(
+        notices(&events)
+            .iter()
+            .any(|(_, text)| text == "Review of T1.1 added R1.2."),
+        "{:?}",
+        notices(&events)
+    );
+    // One push for each group, none for the review that added tasks.
+    assert_eq!(
+        push_notices(&events).len(),
+        2,
+        "{:?}",
+        push_notices(&events)
+    );
+    assert!(Fixture::remote_head(bare.path()).is_some());
+    assert!(!fixture.data.path().join("group-fix-1.json").exists());
+}
+
+#[tokio::test]
+async fn used_up_fix_rounds_fail_the_review_also_after_a_restart() {
+    let fixture = Fixture::new("- [ ] T1.1: add the greeting file\n");
+    // The same finding survives the fix: it must not count as already covered
+    // by the R task under review.
+    let provider = MockProvider::per_session(vec![
+        builder_with_claims("greeting.txt", "hello\n", "none"),
+        review_finding("high", "the greeting is wrong"),
+        research_steps("notes"),
+        builder_with_claims("greeting.txt", "hi\n", "none"),
+        review_finding("high", "the greeting is wrong"),
+        research_steps("notes"),
+        builder_with_claims("greeting.txt", "hey\n", "none"),
+        review_finding("high", "the greeting is wrong"),
+    ]);
+    let config = "skip_review_for_simple = false\nreview_fix_rounds = 1\n";
+    let engine = fixture.engine_configured(provider.clone(), config);
+    let mut attachment = engine.attach().unwrap();
+    for _ in 0..2 {
+        engine.start_build().unwrap();
+        let events = collect_until(&mut attachment.events, is_phase_startup).await;
+        assert!(events.iter().any(|e| matches!(
+            e,
+            EngineEvent::TaskFinished {
+                id,
+                outcome: TaskOutcome::Failed,
+                ..
+            } if id == "R1.2"
+        )));
+        let file = fixture.tasks_file();
+        assert!(file.contains("- [ ] R1.2:"), "{file}");
+        assert!(!file.contains("R1.3"), "{file}");
+    }
+    assert_eq!(
+        session_labels(&provider),
+        [
+            "T1.1", "review", "research", "R1.2", "review", "research", "R1.2", "review"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn without_groupwise_review_r_tasks_still_join_the_end_of_the_group() {
+    let fixture =
+        Fixture::new("- [ ] T1.1: add the greeting file\n- [ ] T1.2: add the second file\n");
+    let bare = fixture.add_bare_remote("origin");
+    let provider = MockProvider::per_session(vec![
+        builder_with_claims("greeting.txt", "hello\n", "none"),
+        review_finding("medium", "the greeting is wrong"),
+        builder_with_claims("second.txt", "second\n", "none"),
+        review_pass(),
+        research_steps("notes"),
+        builder_with_claims("greeting.txt", "hi\n", "none"),
+        review_pass(),
+    ]);
+    let events = run_build(
+        &fixture,
+        &provider,
+        "skip_review_for_simple = false\ngroupwise_review = false\nauto_push_enabled = true\n",
+    )
+    .await;
+
+    assert_eq!(
+        session_labels(&provider),
+        [
+            "T1.1", "review", "T1.2", "review", "research", "R1.3", "review"
+        ]
+    );
+    assert_eq!(
+        push_notices(&events).len(),
+        1,
+        "{:?}",
+        push_notices(&events)
+    );
+    assert!(Fixture::remote_head(bare.path()).is_some());
+}
+
+#[tokio::test]
+async fn the_severity_setting_decides_whether_a_low_finding_becomes_a_task() {
+    for (config, expected) in [
+        ("skip_review_for_simple = false\n", false),
+        (
+            "skip_review_for_simple = false\nreview_task_severity = \"low\"\n",
+            true,
+        ),
+    ] {
+        let fixture = Fixture::new("- [ ] T1.1: add the greeting file\n");
+        let provider = MockProvider::per_session(vec![
+            builder_with_claims("greeting.txt", "hello\n", "none"),
+            review_finding("low", "the greeting is terse"),
+            research_steps("notes"),
+            builder_with_claims("greeting.txt", "hello there\n", "none"),
+            review_pass(),
+        ]);
+        run_build(&fixture, &provider, config).await;
+        let file = fixture.tasks_file();
+        assert_eq!(file.contains("R1.2"), expected, "{file}");
+        assert!(file.contains("- [x] T1.1:"), "{file}");
+    }
+}
+
+#[tokio::test]
+async fn a_multipass_per_file_finding_becomes_an_r_task() {
+    let fixture = Fixture::new("- [ ] T1.1: add the greeting file\n");
+    std::fs::write(fixture.path().join("b.txt"), "b\n").unwrap();
+    let provider = MockProvider::per_session(vec![
+        builder_with_claims("a.txt", "a\n", "none"),
+        review_finding("high", "a leak"),
+        review_pass(),
+        // The integration pass finds nothing of its own.
+        review_pass(),
+        research_steps("notes"),
+        builder_with_claims("a.txt", "fixed\n", "none"),
+        review_pass(),
+        review_pass(),
+        review_pass(),
+    ]);
+    run_build(
+        &fixture,
+        &provider,
+        "skip_review_for_simple = false\nreview_multipass_threshold = 1\n",
+    )
+    .await;
+
+    let file = fixture.tasks_file();
+    assert!(
+        file.contains("R1.2: [R-.BR] Fix review finding: a leak (greeting.txt:1, high)"),
+        "{file}"
+    );
+    let reviews = md_artifacts(&fixture, "T1.1-review");
+    assert!(reviews[0].1.contains("## Per-file findings"), "{reviews:?}");
 }
 
 // ---- Task injection while the engine is busy (T77.1) ----
@@ -6186,7 +6423,10 @@ async fn a_group_spanning_two_sessions_writes_its_review_into_the_last_task_dir(
         builder_with_claims("second.txt", "second v2\n", "none"),
         review_fail(),
     ]);
-    let engine = fixture.engine_configured(provider.clone(), "skip_review_for_simple = false\n");
+    let engine = fixture.engine_configured(
+        provider.clone(),
+        "skip_review_for_simple = false\nreview_fix_rounds = 0\n",
+    );
     let mut attachment = engine.attach().unwrap();
 
     engine.start_build().unwrap();
@@ -6280,7 +6520,10 @@ async fn a_group_spanning_two_sessions_writes_its_review_into_the_last_task_dir(
     tokio::time::sleep(Duration::from_millis(1100)).await;
 
     // Session 2: start fresh engine over the same fixture
-    let engine = fixture.engine_configured(provider.clone(), "skip_review_for_simple = false\n");
+    let engine = fixture.engine_configured(
+        provider.clone(),
+        "skip_review_for_simple = false\nreview_fix_rounds = 0\n",
+    );
     let mut attachment = engine.attach().unwrap();
     engine.start_build().unwrap();
     let _events = collect_until(&mut attachment.events, is_phase_startup).await;

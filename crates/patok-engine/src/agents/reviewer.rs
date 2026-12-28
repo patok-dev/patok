@@ -20,9 +20,9 @@ use crate::TASK_FILE;
 /// reviewer sessions.
 const REVIEWER_SYSTEM: &str = "You are the Reviewer agent in an autonomous build loop. \
 Review and validate these claims. Find the gaps. \
-You are a fresh-context combined review-and-fix agent: you did not build this work, and nothing about it is trusted until you verified it. \
-You may read files, search the project, edit and write files and run shell commands. \
-Do not modify the spec file, the task list or the project instruction file, and write no file other than your review report. \
+You are a fresh-context reviewer that never changes code. You did not build this work, and nothing about it is trusted until you verified it. \
+You may only read files, search the project, and use glob patterns. You must not edit, write, run shell commands, or use any other tools. \
+The engine turns your findings into tasks; your report is your final message. \
 First pass: thorough validation. Second pass: assume bugs remain and find what was missed.";
 
 /// The review report every reviewer session must end its final message with
@@ -33,20 +33,21 @@ Verdict: PASS\n\n\
 {\"high\": [], \"medium\": [], \"low\": []}\n\
 ```\n\n\
 The verdict line is exactly `Verdict: PASS` when the work is validated and `Verdict: FAIL` when it is not. \
-The JSON block holds one array per severity: high, medium and low. Each finding carries its severity (the bucket it sits in), the file, the line, the issue, whether you fixed it (\"fixed\": true or false), a category, the source evidence and a confidence between 0.0 and 1.0. \
-An empty array is correct when you found nothing at that severity. The report is the last thing in your final message.";
+The JSON block holds one array per severity: high, medium and low. Each finding carries its severity (the bucket it sits in), the file, the line, the issue, a category, the source evidence and a confidence between 0.0 and 1.0. \
+An empty array is correct when you found nothing at that severity. Do not include a \"fixed\" field; the engine decides which findings qualify. \
+Each issue is one self-contained line saying what is wrong and what is expected, because it becomes a task that the builder sees alone. \
+Do not report work that a still-pending task in the task file already covers. The report is the last thing in your final message.";
 
 /// The reviewer's job in order and the severity calibration, shared by the reviewer prompt variants.
 const REVIEW_RULES: &str = "Your job, in order:\n\n\
 1. Read the build claims (the fallback above when they are missing) and verify every claim against the code. The builder's claims are untrusted assertions: check each one against what the code actually does.\n\
-2. Run the project's build and tests yourself, independently; never trust the builder's verification. Stack checks: Rust (cargo check, cargo clippy, cargo test), Python (compile and pytest), Node/TS (type-check and tests), Docker (config only, never start services); skip a check with a reason when the tool is unavailable.\n\
+2. Verify claims by reading the code and tests only. You cannot rerun the builder's verification; your verification results must come from what you can read.\n\
 3. Scrutinize the Gaps and Assumptions: uncertainties and untested edge cases are where bugs hide.\n\
-4. Fix every HIGH and MEDIUM issue you find, surgically, in the same pass: fix exactly the issue and nothing around it, no surrounding refactors, no separate fix loop. LOW issues are report-only.\n\
-5. Re-run the checks after fixing.\n\n\
-Severity calibration: HIGH (security holes, unhandled failures on external or user input, logic errors, crash paths) is always reported and fixed; MEDIUM (missing error handling at trust boundaries, resource leaks, off-by-one) is reported and fixed; LOW (style consistent with the codebase, local naming) is reported only. Borderlines: an unhandled error on user-controlled input is HIGH, not MEDIUM; an ignored return value with no production effect is LOW, not MEDIUM.\n\n\
+4. Report every issue you find. Do not fix anything: the engine turns qualifying findings into R tasks.\n\n\
+Severity calibration: HIGH (security holes, unhandled failures on external or user input, logic errors, crash paths) is always reported; MEDIUM (missing error handling at trust boundaries, resource leaks, off-by-one) is reported; LOW (style consistent with the codebase, local naming) is reported. Borderlines: an unhandled error on user-controlled input is HIGH, not MEDIUM; an ignored return value with no production effect is LOW, not MEDIUM.\n\n\
 Report bugs, panics, security issues, logic errors, missing boundary error handling, claims that contradict the code, races and leaks. Skip style, minor naming, missing docs, conventions matching the project and theoretical improvements.";
 
-/// The user prompt of the review stage's reviewer session: a fresh-context combined review-and-fix agent. The
+/// The user prompt of the review stage's reviewer session: a fresh-context read-only reviewer. The
 /// user prompt carries the task, the build claims (with the plan and the
 /// changed-file list as the labelled fallback when the claims are missing),
 /// the git diff when it is non-empty and at most 50 KB (otherwise the
@@ -91,13 +92,13 @@ fn reviewer(
 }
 
 /// The per-file reviewer session of a multipass review: one file at a time, single-file concerns only, and report-only -- the
-/// integration session decides what gets fixed.
+/// engine turns qualifying findings into R tasks.
 fn reviewer_file(task: &Task, file: &str, pass: u32) -> String {
     format!(
         "Review one file of the work done for the task below.\n\n\
          Task {id}: {description}\n\n\
          The file to examine is exactly this one: {file}. Review it on its own merits: single-file concerns only (bugs, panics, security issues, logic errors, missing boundary error handling inside the file). Cross-file and integration concerns belong to the integration pass, not this one.\n\n\
-         Do not edit any file: this pass is report-only. Every finding you report carries \"fixed\": false.\n\n\
+         You are read-only: do not edit any file. Report only. Do not include a \"fixed\" field.\n\n\
          The spec is {SPEC_FILE} when it exists in the project root; the task list is {TASK_FILE}, both read-only.\n\n\
          Pass {pass}.\n\n\
          Report bugs, panics, security issues, logic errors and missing boundary error handling; skip style, minor naming, missing docs and conventions matching the project.\n\n\
@@ -122,6 +123,7 @@ fn reviewer_integration(
          The per-file reviews already reported these findings (merged and de-duplicated):\n\n\
          ```json\n{findings_json}\n```\n\n\
          Do not re-report those findings; they are already recorded. Focus on what the per-file passes cannot see: cross-file issues, wiring, contracts between files, and anything in the gaps of the work.\n\n\
+         You are read-only. Report only; do not fix.\n\n\
          The changed files are:\n{files}\n\n\
          The spec is {SPEC_FILE} when it exists in the project root; the task list is {TASK_FILE}, both read-only.\n\n\
          Pass {pass}.\n\n\
@@ -152,8 +154,6 @@ pub(crate) struct Finding {
     pub line: Option<u64>,
     #[serde(default)]
     pub issue: String,
-    #[serde(default)]
-    pub fixed: bool,
     #[serde(default)]
     pub category: String,
     /// The source evidence the finding rests on.
@@ -313,29 +313,35 @@ pub(crate) struct QualifyingFinding {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct Verdict {
     pub passed: bool,
-    /// HIGH and MEDIUM findings at or above the confidence threshold.
+    /// Findings that qualify: severity >= min_severity and confidence >= threshold.
     pub qualifying: Vec<QualifyingFinding>,
-    /// Findings below the confidence threshold, logged for manual review.
-    pub below_threshold: Vec<QualifyingFinding>,
-    /// The number of HIGH findings counted (an absent or invalid findings
-    /// block is one).
+    /// Findings that do not qualify: either severity < min_severity or confidence < threshold.
+    /// These are only recorded in the report, not turned into tasks.
+    pub unqualified: Vec<QualifyingFinding>,
+    /// Whether the report was missing or had an invalid findings block.
+    pub report_missing: bool,
+    /// The number of HIGH findings counted.
     pub high: usize,
     /// The number of MEDIUM findings counted.
     pub medium: usize,
 }
 
-/// Computes the review's verdict: the review passes when its report says PASS,
-/// or when it holds zero HIGH and zero MEDIUM findings at or above the
-/// confidence threshold. A missing or empty report, or an absent or invalid
-/// findings JSON block, counts as one HIGH finding -- so only a PASS verdict
-/// can carry those. Findings below the threshold are excluded from the
-/// computation and returned for manual review, whatever their severity.
-pub(crate) fn compute_verdict(report: Option<&str>, threshold: f64) -> Verdict {
+/// Computes the review's verdict with severity and confidence filtering.
+/// A finding qualifies when `severity.at_least(min_severity) && confidence >= threshold`.
+/// With a valid findings block, `passed = qualifying.is_empty()`; the verdict line no longer
+/// overrides findings. Without a valid block, behaviour is unchanged: it fails unless the
+/// report says PASS, and it never creates tasks.
+pub(crate) fn compute_verdict(
+    report: Option<&str>,
+    min_severity: Severity,
+    threshold: f64,
+) -> Verdict {
     let Some(report) = report.filter(|report| !report.trim().is_empty()) else {
         return Verdict {
             passed: false,
             qualifying: vec![missing_report()],
-            below_threshold: Vec::new(),
+            unqualified: Vec::new(),
+            report_missing: true,
             high: 1,
             medium: 0,
         };
@@ -345,46 +351,68 @@ pub(crate) fn compute_verdict(report: Option<&str>, threshold: f64) -> Verdict {
         return Verdict {
             passed: parsed.verdict_pass == Some(true),
             qualifying: vec![missing_report()],
-            below_threshold: Vec::new(),
+            unqualified: Vec::new(),
+            report_missing: true,
             high: 1,
             medium: 0,
         };
     };
+    verdict_over(&findings, min_severity, threshold)
+}
+
+/// The verdict over a valid findings block: the review passes exactly when no
+/// finding qualifies. Multipass calls this over the union of all its passes.
+pub(crate) fn verdict_over(findings: &Findings, min_severity: Severity, threshold: f64) -> Verdict {
     let mut verdict = Verdict {
-        passed: parsed.verdict_pass == Some(true),
+        passed: false,
         qualifying: Vec::new(),
-        below_threshold: Vec::new(),
+        unqualified: Vec::new(),
+        report_missing: false,
         high: 0,
         medium: 0,
     };
-    for severity in [Severity::High, Severity::Medium] {
+    for severity in [Severity::High, Severity::Medium, Severity::Low] {
         for finding in findings.bucket(severity) {
             let counted = QualifyingFinding {
                 severity,
                 finding: finding.clone(),
             };
-            if finding.confidence >= threshold {
+            if severity.at_least(min_severity) && finding.confidence >= threshold {
                 verdict.qualifying.push(counted);
                 if severity == Severity::High {
                     verdict.high += 1;
-                } else {
+                } else if severity == Severity::Medium {
                     verdict.medium += 1;
                 }
             } else {
-                verdict.below_threshold.push(counted);
+                verdict.unqualified.push(counted);
             }
         }
     }
-    for finding in findings.bucket(Severity::Low) {
-        verdict.below_threshold.push(QualifyingFinding {
-            severity: Severity::Low,
-            finding: finding.clone(),
-        });
-    }
-    if verdict.high == 0 && verdict.medium == 0 {
-        verdict.passed = true;
-    }
+    verdict.passed = verdict.qualifying.is_empty();
     verdict
+}
+
+/// The one-line description of the R task for a qualifying finding. It is not
+/// truncated: the builder sees only this line.
+pub(crate) fn fix_description(found: &QualifyingFinding) -> String {
+    let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let finding = &found.finding;
+    let mut issue = one_line(&finding.issue);
+    if issue.is_empty() {
+        issue = one_line(&finding.category);
+    }
+    if issue.is_empty() {
+        issue = "unspecified issue".into();
+    }
+    let mut place = one_line(&finding.file);
+    if !place.is_empty() {
+        if let Some(line) = finding.line {
+            place = format!("{place}:{line}");
+        }
+        place.push_str(", ");
+    }
+    format!("Fix review finding: {issue} ({place}{})", found.severity)
 }
 
 /// Whether `file` is generated output (an insta snapshot or a lockfile): it
@@ -460,6 +488,10 @@ pub(crate) struct SkipInputs {
     /// The consecutive review passes of the matching learned-confidence cluster.
     pub confidence_consecutive_passes: Option<u32>,
     pub stage_enabled: bool,
+    /// The task is an R task that is the last fix task for its group. Such tasks
+    /// are never skipped, so they always run the review even if they would otherwise
+    /// be skipped by SimpleWithPassingBuild or LearnedConfidence.
+    pub last_fix_task: bool,
 }
 
 /// Decides whether the review runs, recording why when it does not.
@@ -470,15 +502,20 @@ pub(crate) fn skip_review(inputs: &SkipInputs) -> Option<SkipReason> {
     if inputs.group_deferred {
         return Some(SkipReason::GroupDeferred);
     }
-    if inputs.skip_review_for_simple
+    // The group's last R task is always reviewed, however simple or familiar it
+    // looks: it is the only check of the fixes.
+    let may_skip = !inputs.last_fix_task;
+    if may_skip
+        && inputs.skip_review_for_simple
         && inputs.complexity == Some(Complexity::Simple)
         && inputs.builder_clean
     {
         return Some(SkipReason::SimpleWithPassingBuild);
     }
-    if inputs
-        .complexity
-        .is_some_and(|tier| tier != Complexity::Complex)
+    if may_skip
+        && inputs
+            .complexity
+            .is_some_and(|tier| tier != Complexity::Complex)
         && inputs.review_confidence_threshold > 0
         && inputs.confidence_consecutive_passes.is_some_and(|passes| {
             passes >= u32::try_from(inputs.review_confidence_threshold).unwrap_or(u32::MAX)
@@ -680,7 +717,7 @@ pub(crate) struct ReviewOutcome {
 
 /// The kind of reviewer session one [`ReviewerAgent`] drives.
 enum ReviewKind {
-    /// The single-pass combined review-and-fix session, and the multipass
+    /// The single-pass combined review session, and the multipass
     /// review's integration session.
     Combined {
         claims: Option<String>,
@@ -704,6 +741,7 @@ pub(crate) struct ReviewerAgent {
     kind: ReviewKind,
     pass: u32,
     threshold: f64,
+    min_severity: Severity,
 }
 
 impl ReviewerAgent {
@@ -715,7 +753,7 @@ impl ReviewerAgent {
         changed: &[String],
         diff: Option<&str>,
         pass: u32,
-        threshold: f64,
+        (min_severity, threshold): (Severity, f64),
     ) -> Self {
         Self {
             task: task.clone(),
@@ -727,6 +765,7 @@ impl ReviewerAgent {
             },
             pass,
             threshold,
+            min_severity,
         }
     }
 
@@ -738,6 +777,7 @@ impl ReviewerAgent {
         changed: &[String],
         pass: u32,
         threshold: f64,
+        min_severity: Severity,
     ) -> Self {
         Self {
             task: task.clone(),
@@ -747,6 +787,7 @@ impl ReviewerAgent {
             },
             pass,
             threshold,
+            min_severity,
         }
     }
 }
@@ -792,9 +833,13 @@ impl Agent for ReviewerAgent {
         REVIEWER_TOOLS
     }
 
+    fn read_only(&self) -> bool {
+        true
+    }
+
     fn validate(&self, events: &[AgentEvent]) -> Result<Self::Session, String> {
         let report = captured_text(events);
-        let verdict = compute_verdict(Some(&report), self.threshold);
+        let verdict = compute_verdict(Some(&report), self.min_severity, self.threshold);
         Ok(ReviewOutcome { report, verdict })
     }
 }
@@ -841,6 +886,10 @@ impl Agent for FileReviewerAgent {
         REVIEWER_TOOLS
     }
 
+    fn read_only(&self) -> bool {
+        true
+    }
+
     fn validate(&self, events: &[AgentEvent]) -> Result<Self::Session, String> {
         Ok(parse_report(&captured_text(events)).findings)
     }
@@ -863,15 +912,16 @@ mod tests {
     fn the_reviewer_system_prompt_states_the_stage_rules() {
         // The reviewer framing.
         assert!(REVIEWER_SYSTEM.contains("Review and validate these claims. Find the gaps."));
-        assert!(REVIEWER_SYSTEM.contains("fresh-context combined review-and-fix agent"));
+        assert!(REVIEWER_SYSTEM.contains("fresh-context reviewer that never changes code"));
         // The two passes: thorough validation, then assuming bugs remain.
         assert!(REVIEWER_SYSTEM.contains("First pass: thorough validation"));
         assert!(
             REVIEWER_SYSTEM.contains("Second pass: assume bugs remain and find what was missed")
         );
-        // The tool surface and the no-modify rules.
-        assert!(REVIEWER_SYSTEM.contains("run shell commands"));
-        assert!(REVIEWER_SYSTEM.contains("Do not modify the spec file, the task list"));
+        // The read-only tool surface and the no-modify rules.
+        assert!(REVIEWER_SYSTEM.contains("only read files, search the project"));
+        assert!(REVIEWER_SYSTEM.contains("must not edit, write, run shell commands"));
+        assert!(REVIEWER_SYSTEM.contains("your report is your final message"));
     }
 
     #[test]
@@ -894,18 +944,17 @@ mod tests {
         assert!(p.contains("Pass 1."));
         // The spec and task file names.
         assert!(p.contains(SPEC_FILE) && p.contains(TASK_FILE));
-        // The verify-independently, surgical-fix and no-separate-fix-loop rules.
-        assert!(p.contains("never trust the builder's verification"));
-        assert!(p.contains("independently"));
-        assert!(p.contains("surgically, in the same pass"));
-        assert!(p.contains("no separate fix loop"));
-        assert!(p.contains("no surrounding refactors"));
+        // The read-only verification and report-only rules.
+        assert!(p.contains("Verify claims by reading the code and tests only"));
+        assert!(p.contains("cannot rerun the builder's verification"));
+        assert!(p.contains("Report every issue you find"));
+        assert!(p.contains("Do not fix anything"));
         // The verdict line and the findings JSON contract.
         assert!(p.contains("Verdict: PASS"));
         assert!(p.contains("Verdict: FAIL"));
         assert!(p.contains("{\"high\": [], \"medium\": [], \"low\": []}"));
         assert!(p.contains("confidence between 0.0 and 1.0"));
-        assert!(p.contains("whether you fixed it"));
+        assert!(!p.contains("whether you fixed it"));
         // The format rules are real newlines, not literal escape sequences.
         assert!(!p.contains("\\n"));
     }
@@ -933,9 +982,10 @@ mod tests {
         assert!(p.contains("Task T8.1: Add the per-task plan stage"));
         assert!(p.contains("exactly this one: src/a.rs"));
         assert!(p.contains("single-file concerns only"));
-        // Report-only: no edits, every finding fixed false.
-        assert!(p.contains("Do not edit any file: this pass is report-only"));
-        assert!(p.contains("\"fixed\": false"));
+        // Read-only: no edits, no fixed field.
+        assert!(p.contains("You are read-only: do not edit any file"));
+        assert!(p.contains("Report only"));
+        assert!(!p.contains("\"fixed\": false"));
         assert!(p.contains("Verdict: PASS"));
         assert!(p.contains(SPEC_FILE) && p.contains(TASK_FILE));
         assert!(!p.contains("verify every claim"));
@@ -954,9 +1004,8 @@ mod tests {
         assert!(p.contains("Do not re-report those findings"));
         assert!(p.contains("cross-file issues"));
         assert!(p.contains("- src/a.rs"));
-        // It reviews and fixes like the main pass: the shared rules travel along.
-        assert!(p.contains("never trust the builder's verification"));
-        assert!(p.contains("no separate fix loop"));
+        // Read-only: report only, no fixing.
+        assert!(p.contains("You are read-only. Report only; do not fix."));
         assert!(p.contains("Verdict: PASS"));
     }
 
@@ -1004,62 +1053,67 @@ mod tests {
 
     #[test]
     fn an_empty_report_is_one_high_finding_and_fails() {
-        let verdict = compute_verdict(Some("   "), 0.5);
+        // With Severity::Medium as min, missing report counts as one HIGH qualifying finding.
+        let verdict = compute_verdict(Some("   "), Severity::Medium, 0.5);
         assert!(!verdict.passed);
         assert_eq!(verdict.high, 1);
-        let verdict = compute_verdict(None, 0.5);
+        let verdict = compute_verdict(None, Severity::Medium, 0.5);
         assert!(!verdict.passed);
         assert_eq!(verdict.high, 1);
     }
 
     #[test]
     fn an_absent_findings_block_counts_as_one_high() {
-        let verdict = compute_verdict(Some("Verdict: FAIL\nprose only"), 0.5);
+        // With Severity::Medium as min, missing findings block counts as one HIGH qualifying finding.
+        let verdict = compute_verdict(Some("Verdict: FAIL\nprose only"), Severity::Medium, 0.5);
         assert!(!verdict.passed);
         assert_eq!(verdict.high, 1);
-        // A pass verdict carries it: verdict says PASS wins.
-        let verdict = compute_verdict(Some("Verdict: PASS\nprose only"), 0.5);
+        // With missing findings block, behaviour is unchanged: it passes if the report says PASS.
+        let verdict = compute_verdict(Some("Verdict: PASS\nprose only"), Severity::Medium, 0.5);
         assert!(verdict.passed);
+        assert_eq!(verdict.high, 1);
+        assert!(verdict.report_missing);
     }
 
     #[test]
-    fn the_verdict_passes_on_zero_qualifying_highs_and_mediums() {
+    fn the_verdict_passes_on_zero_qualifying_findings() {
+        // With Severity::Medium as min, LOW findings don't qualify, so this passes.
         let report = "Verdict: FAIL\n{\"high\": [], \"medium\": [], \"low\": [{\"issue\": \"style\", \"confidence\": 1.0}]}";
-        assert!(compute_verdict(Some(report), 0.5).passed);
-        // A pass verdict with a leftover qualifying finding still passes.
+        assert!(compute_verdict(Some(report), Severity::Medium, 0.5).passed);
+        // A pass verdict with a qualifying finding: now the findings override, so it fails.
         let report = "Verdict: PASS\n{\"high\": [{\"issue\": \"x\", \"confidence\": 1.0}]}";
-        assert!(compute_verdict(Some(report), 0.5).passed);
+        assert!(!compute_verdict(Some(report), Severity::Medium, 0.5).passed);
     }
 
     #[test]
     fn qualifying_highs_and_mediums_fail_the_review() {
-        // A pass verdict with a leftover qualifying finding still passes (the
-        // verdict line ORs with the findings), so the fail cases carry one.
+        // With Severity::Medium as min, both HIGH and MEDIUM qualify.
         let report =
             "Verdict: FAIL\n{\"high\": [{\"issue\": \"x\", \"confidence\": 0.9}], \"medium\": []}";
-        let verdict = compute_verdict(Some(report), 0.5);
+        let verdict = compute_verdict(Some(report), Severity::Medium, 0.5);
         assert!(!verdict.passed);
         assert_eq!(verdict.high, 1);
         let report = "Verdict: FAIL\n{\"medium\": [{\"issue\": \"x\", \"confidence\": 0.9}]}";
-        let verdict = compute_verdict(Some(report), 0.5);
+        let verdict = compute_verdict(Some(report), Severity::Medium, 0.5);
         assert!(!verdict.passed);
         assert_eq!(verdict.medium, 1);
         // With no verdict line, the qualifying findings alone decide.
         let report = "{\"high\": [{\"issue\": \"x\", \"confidence\": 0.9}]}";
-        let verdict = compute_verdict(Some(report), 0.5);
+        let verdict = compute_verdict(Some(report), Severity::Medium, 0.5);
         assert!(!verdict.passed);
         assert_eq!(verdict.high, 1);
     }
 
     #[test]
     fn findings_below_the_threshold_do_not_count_and_are_returned() {
+        // With Severity::Medium as min, HIGH below threshold goes to unqualified.
         let report = "Verdict: FAIL\n{\"high\": [{\"issue\": \"weak\", \"confidence\": 0.2}], \"medium\": [], \"low\": [{\"issue\": \"style\", \"confidence\": 1.0}]}";
-        let verdict = compute_verdict(Some(report), 0.5);
+        let verdict = compute_verdict(Some(report), Severity::Medium, 0.5);
         assert!(verdict.passed);
         assert_eq!(verdict.high, 0);
-        assert_eq!(verdict.below_threshold.len(), 2);
-        assert_eq!(verdict.below_threshold[0].severity, Severity::High);
-        assert_eq!(verdict.below_threshold[1].severity, Severity::Low);
+        assert_eq!(verdict.unqualified.len(), 2);
+        assert_eq!(verdict.unqualified[0].severity, Severity::High);
+        assert_eq!(verdict.unqualified[1].severity, Severity::Low);
     }
 
     #[test]
@@ -1074,7 +1128,7 @@ mod tests {
         assert!(findings.medium.is_empty());
         assert!(findings.low.is_empty());
         // With no qualifying finding, the verdict passes.
-        assert!(compute_verdict(Some(report), 0.5).passed);
+        assert!(compute_verdict(Some(report), Severity::Medium, 0.5).passed);
     }
 
     #[test]
@@ -1088,6 +1142,7 @@ mod tests {
             review_confidence_threshold: 0,
             confidence_consecutive_passes: None,
             stage_enabled: true,
+            last_fix_task: false,
         };
         // Review in loop off wins over everything.
         let mut inputs = base;
@@ -1289,5 +1344,51 @@ mod tests {
         findings.medium.push(finding("a.rs", "a leak"));
         merge_findings(&mut merged, findings);
         assert_eq!(merged.medium.len(), 1);
+    }
+
+    #[test]
+    fn a_fix_description_is_one_line_and_omits_absent_parts() {
+        let mut found = QualifyingFinding {
+            severity: Severity::High,
+            finding: Finding {
+                file: "src/a.rs".into(),
+                line: Some(7),
+                issue: "the handle\n  leaks".into(),
+                ..Finding::default()
+            },
+        };
+        assert_eq!(
+            fix_description(&found),
+            "Fix review finding: the handle leaks (src/a.rs:7, high)"
+        );
+        found.finding = Finding {
+            line: Some(7),
+            category: "race".into(),
+            ..Finding::default()
+        };
+        assert_eq!(fix_description(&found), "Fix review finding: race (high)");
+    }
+
+    #[test]
+    fn the_last_fix_task_is_never_skipped_as_simple_or_familiar() {
+        let inputs = SkipInputs {
+            review_in_loop: true,
+            skip_review_for_simple: true,
+            complexity: Some(Complexity::Simple),
+            builder_clean: true,
+            review_confidence_threshold: 1,
+            confidence_consecutive_passes: Some(5),
+            stage_enabled: true,
+            last_fix_task: true,
+            ..SkipInputs::default()
+        };
+        assert_eq!(skip_review(&inputs), None);
+        assert_eq!(
+            skip_review(&SkipInputs {
+                stage_enabled: false,
+                ..inputs
+            }),
+            Some(SkipReason::StageDisabled)
+        );
     }
 }

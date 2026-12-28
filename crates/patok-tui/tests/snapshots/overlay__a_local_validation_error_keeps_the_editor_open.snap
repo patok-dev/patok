@@ -7,19 +7,19 @@ expression: "draw(&app, W, H)"
 │no output yet                                                                                     │
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
-│    │      discovery model  opus                                                            ││    │
-│    │      discovery extra agents  none · Enter to add                                      ││    │
-└────│  ▾ Pipeline                                                                           ││────┘
-┌ Tas│      run mode  ‹ sprint ›                                                             ││────┐
-│○ T1│      [ ] plan enabled                                                                 ││    │
-│    │      [ ] skip research for simple                                                     ││    │
-│    │      [ ] skip review for simple                                                       █│    │
-│    │      review confidence threshold  5                                                   █│    │
+│    │  ▾ Pipeline                                                                           ││    │
+│    │      run mode  ‹ sprint ›                                                             ││    │
+└────│      [ ] plan enabled                                                                 ││────┘
+┌ Tas│      [ ] skip research for simple                                                     ││────┐
+│○ T1│      [ ] skip review for simple                                                       ││    │
+│    │      review confidence threshold  5                                                   ││    │
 │    │      review multipass threshold  8                                                    █│    │
 │    │      [ ] groupwise research                                                           █│    │
 │    │      [ ] groupwise plan                                                               █│    │
 │    │      [ ] groupwise review                                                             █│    │
 │    │      [ ] review in loop                                                               █│    │
+│    │      review task severity  ‹ high ›                                                   █│    │
+│    │      review fix rounds  (not set)                                                     █│    │
 │    │      confidence threshold  0.5                                                        ││    │
 │    │  ▾ Timeouts and pauses                                                                ││    │
 │    │▶     agent timeout  0                                                                 ││    │

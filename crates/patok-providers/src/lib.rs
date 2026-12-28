@@ -47,6 +47,9 @@ pub struct SessionRequest {
     /// The tools the session may use, provider-neutral; the provider maps each
     /// to its own CLI's tool name(s).
     pub allowed_tools: Vec<Tool>,
+    /// Whether the session must not change anything. Not derived from the allowlist:
+    /// Discovery has a read-only allowlist but must still write the task file on Codex.
+    pub read_only: bool,
 }
 
 /// One tool an agent role's allowlist may name, provider-neutral: each provider
@@ -172,17 +175,10 @@ pub const PLANNER_TOOLS: &[Tool] = &[Tool::Read, Tool::Glob, Tool::Grep, Tool::E
 /// Plan role.
 pub use PLAN_TOOLS as DISCOVERY_TOOLS;
 
-/// The Reviewer role's tool allowlist: read and search
-/// the project, run shell commands, edit and write files -- the combined
-/// review-and-fix agent of the review stage.
-pub const REVIEWER_TOOLS: &[Tool] = &[
-    Tool::Read,
-    Tool::Glob,
-    Tool::Grep,
-    Tool::Bash,
-    Tool::Edit,
-    Tool::Write,
-];
+/// The Reviewer role's tool allowlist: read-only exploration -- Read, Glob, Grep only.
+/// Reviewers no longer run shell commands, edit or write files; the engine turns
+/// qualifying findings into R tasks instead (SPEC section 5).
+pub const REVIEWER_TOOLS: &[Tool] = &[Tool::Read, Tool::Glob, Tool::Grep];
 
 /// The Plan role's tool allowlist: read-only exploration, no edits, writes, shell or web.
 pub const PLAN_TOOLS: &[Tool] = &[Tool::Read, Tool::Glob, Tool::Grep];
@@ -207,17 +203,8 @@ mod tests {
 
     #[test]
     fn the_reviewer_allowlist_is_the_spec_reviewer_row() {
-        assert_eq!(
-            REVIEWER_TOOLS,
-            &[
-                Tool::Read,
-                Tool::Glob,
-                Tool::Grep,
-                Tool::Bash,
-                Tool::Edit,
-                Tool::Write
-            ]
-        );
+        // Reviewers are read-only: Read, Glob, Grep only (SPEC section 5).
+        assert_eq!(REVIEWER_TOOLS, &[Tool::Read, Tool::Glob, Tool::Grep]);
     }
 
     /// Claude and Codex accept a model choice; Vibe and the default mock do not.

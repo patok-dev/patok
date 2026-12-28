@@ -20,6 +20,7 @@ use patok_providers::{ProviderKind, ProviderName};
 use super::{
     ConfigFiles, Fields, PROJECT_FILE, USER_LOCAL_FILE, migrate_project_file, project_file,
 };
+use crate::review::Severity;
 use patok_core::settings::{AgentEntry, EnumSpelling, SettingValue, config_enum};
 
 use patok_core::pipeline::Stage;
@@ -1222,7 +1223,9 @@ daemon_table! {
         [bool groupwise_review "groupwise_review" label "groupwise review" help "Skip the review for all but the last task of each group (consecutive tasks with the same number); that task's review covers every commit in the group (default on)." default true],
         [bool review_in_loop "review_in_loop" label "review in loop" help "Run the reviewer stage; when off, a task counts as validated by the builder's verification alone (default on)." default true],
         [uint review_multipass_threshold "review_multipass_threshold" label "review multipass threshold" help "Above this many changed files the reviewer splits into per-file passes plus one integration pass; 0 disables. Default 0." expect "a whole number" default 0],
-        [float_range confidence_threshold "confidence_threshold" label "confidence threshold" help "Findings below this confidence are logged for manual review instead of being auto-fixed. Range 0.0-1.0, default 0.5." range 0.0..=1.0 default 0.5],
+        [float_range confidence_threshold "confidence_threshold" label "confidence threshold" help "Lower-confidence findings are only recorded in the report. Range 0.0-1.0, default 0.5." range 0.0..=1.0 default 0.5],
+        [enum review_task_severity "review_task_severity" Severity label "review task severity" help "Minimum severity for a review finding to become an R task: high, medium (default) or low. Findings below this severity are only recorded in the report."],
+        [uint review_fix_rounds "review_fix_rounds" label "review fix rounds" help "Maximum rounds of R tasks per group. 0 adds none. Default 2." expect "a whole number" default 2],
         [bool auto_push_enabled "auto_push_enabled" label "auto-push enabled" help "When on, push HEAD to auto_push_remote (git push <remote> HEAD) after each completed task group (default off)." immediate default false],
         [free_str auto_push_remote "auto_push_remote" label "auto-push remote" help "The remote pushed to (git push <remote> HEAD) after each completed task group when auto-push is enabled; empty means no push. Default origin." immediate default "origin".into()],
         [positive_uint discovery_cooldown_secs "discovery_cooldown_secs" label "discovery cooldown" help "Minimum time between discovery rounds, in seconds. Default 300 (5 minutes)." expect "a whole number of seconds greater than zero" default super::DEFAULT_DISCOVERY_COOLDOWN_SECS],

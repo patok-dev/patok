@@ -266,6 +266,23 @@ impl SessionContext {
         self.data_dir().join(format!("group-plan-{number}.json"))
     }
 
+    /// The fix-round record path for the given group number.
+    pub(crate) fn group_fix_path(&self, number: &str) -> PathBuf {
+        self.data_dir().join(format!("group-fix-{number}.json"))
+    }
+
+    /// Writes a review's R tasks into the task file and returns their IDs.
+    pub(crate) async fn add_fix_tasks(
+        &self,
+        reviewed: &Task,
+        descriptions: &[String],
+    ) -> std::io::Result<Vec<String>> {
+        self.inner
+            .task_list
+            .add_fix_tasks(reviewed, descriptions)
+            .await
+    }
+
     /// The task file before a gap discovery round, read under the file lock
     /// (T77.1); `None` on a read error.
     pub(crate) async fn read_before(&self) -> Option<String> {

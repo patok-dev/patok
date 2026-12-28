@@ -14,7 +14,7 @@ use crate::agents::Agent;
 use crate::context::{Pause, SessionContext};
 
 /// One agent session's prompt bundle: the user prompt, the system prompt, the transcript
-/// label and the tool allowlist.
+/// label, the tool allowlist, and the read-only flag.
 pub(crate) struct AgentPrompt {
     pub(crate) prompt: String,
     pub(crate) system_prompt: &'static str,
@@ -22,6 +22,8 @@ pub(crate) struct AgentPrompt {
     /// The session's tool allowlist, provider-neutral; the provider maps each
     /// entry to its own CLI's tool name(s).
     pub(crate) tools: &'static [Tool],
+    /// Whether the session is read-only (no edits, writes, shell or web tools).
+    pub(crate) read_only: bool,
 }
 
 impl AgentPrompt {
@@ -32,6 +34,7 @@ impl AgentPrompt {
             system_prompt: agent.system_prompt(),
             label: agent.label(),
             tools: agent.tools(),
+            read_only: agent.read_only(),
         }
     }
 }
@@ -134,6 +137,7 @@ async fn run_agent_session(
             idle_timeout: ctx.agent_timeout(),
             cancel: ctx.cancel_token().clone(),
             allowed_tools: agent.tools.to_vec(),
+            read_only: agent.read_only,
         })
         .await;
     // The request (and its sender) is gone: let the forwarder flush the tail of the stream.

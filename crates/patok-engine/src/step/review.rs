@@ -7,11 +7,12 @@ use patok_core::task::Task;
 
 use crate::agents::{
     self, Agent, FileReviewerAgent, Findings, ReviewConfidence, ReviewerAgent, SkipInputs, Verdict,
-    compute_verdict, is_generated, merge_findings, skip_review,
+    compute_verdict, fix_description, is_generated, merge_findings, parse_report, skip_review,
+    verdict_over,
 };
 use crate::artifact;
 use crate::context::SessionContext;
-use crate::pipeline::group::group_deferred;
+use crate::pipeline::group::{GroupFixRecord, group_deferred};
 use crate::step::agent_run::{
     AgentPrompt, ResultRecord, StageExit, StageStart, StageWords, run_stage,
 };
@@ -33,6 +34,9 @@ const CLAIMS_MIN_BYTES: usize = 10;
 pub(crate) enum ReviewOutcome {
     /// The review passed: the task is validated.
     Passed { deferred: bool },
+    /// Qualifying findings are covered by R tasks in the task's group: the task
+    /// is done, the group stays open.
+    TasksAdded,
     /// The review failed: a stage failure with suggestions, leading to WIP.
     Failed,
     /// A reviewer session was cancelled.
@@ -62,9 +66,9 @@ enum ReviewExit {
 /// The per-task review step: decides by the skip
 /// rules in precedence order -- each recorded with its reason and every
 /// skip treating the task as validated -- and, when it runs, drives the
-/// fresh-context reviewer sessions that review and fix in one pass, then
-/// computes the verdict, writes the review file and records the
-/// learned-confidence outcome. `plan` and `claims` are the prior plan and
+/// fresh-context read-only reviewer sessions, then computes the verdict,
+/// writes the review file, records the learned-confidence outcome and turns
+/// qualifying findings into R tasks. `plan` and `claims` are the prior plan and
 /// build-claims artifacts the build flow hands it (`claims` comes from the
 /// build step, not from disk, section 11), and `group_base` is the SHA the
 /// groupwise-review group diffs across. The step sets no tiles and does not
@@ -96,6 +100,8 @@ impl<'a> ReviewStep<'a> {
         // the group deferral is not the group's last task, and its skip is
         // not a completed review.
         let deferred = group_deferred(&task.id, &pending_after);
+        // The group's last R task.
+        let last_fix_task = task.origin == Some('R') && !deferred;
         let inputs = SkipInputs {
             review_in_loop: ctx.settings().review_in_loop,
             group_deferred: ctx.settings().groupwise_review && deferred,
@@ -105,6 +111,7 @@ impl<'a> ReviewStep<'a> {
             review_confidence_threshold: ctx.settings().review_confidence_threshold,
             confidence_consecutive_passes: confidence.match_shape(&task.description, complexity),
             stage_enabled: ctx.review_stage_enabled(),
+            last_fix_task,
         };
         if let Some(reason) = skip_review(&inputs) {
             tracing::info!("review skipped for {}: {}", task.id, reason.reason());
@@ -164,9 +171,6 @@ impl<'a> ReviewStep<'a> {
         let diff = git.diff(group_base).await;
         let diff = (!diff.trim().is_empty() && diff.len() <= DIFF_LIMIT_BYTES).then_some(diff);
 
-        // Applied fixes are inferred from per-file content hashes taken before
-        // and after the reviewer, over the same changed-file set.
-        let before = file_hashes(ctx, &changed);
         // Generated files (snapshots, lockfiles) are no unit for a per-file
         // pass: they neither trigger multipass nor get a reviewer of their own,
         // so a snapshot-heavy change does not run dozens of per-file sessions.
@@ -191,7 +195,10 @@ impl<'a> ReviewStep<'a> {
                 &changed,
                 diff.as_deref(),
                 1,
-                ctx.settings().confidence_threshold,
+                (
+                    ctx.settings().review_task_severity,
+                    ctx.settings().confidence_threshold,
+                ),
             );
             match one_review(ctx, task, &agent).await {
                 Ok((outcome, record)) => ReviewRun::Outcome(outcome, Box::new(record)),
@@ -199,24 +206,6 @@ impl<'a> ReviewStep<'a> {
                 Err(ReviewExit::Failed) => ReviewRun::Failed,
             }
         };
-        let after = file_hashes(ctx, &changed);
-        let applied: Vec<String> = changed
-            .iter()
-            .zip(before.iter().zip(after.iter()))
-            .filter(|(_, (was, now))| was != now)
-            .map(|(file, _)| file.clone())
-            .collect();
-        if applied.is_empty() {
-            tracing::info!("the reviewer applied no fixes for {}", task.id);
-        } else {
-            tracing::info!(
-                "the reviewer applied fixes in {} for {}: {}",
-                applied.len(),
-                task.id,
-                applied.join(", ")
-            );
-        }
-
         // The verdict.
         let (report, verdict, final_record) = match run {
             ReviewRun::Cancelled => {
@@ -230,14 +219,18 @@ impl<'a> ReviewStep<'a> {
                 tracing::error!("the reviewer session failed for {}", task.id);
                 (
                     String::new(),
-                    compute_verdict(None, ctx.settings().confidence_threshold),
+                    compute_verdict(
+                        None,
+                        ctx.settings().review_task_severity,
+                        ctx.settings().confidence_threshold,
+                    ),
                     None,
                 )
             }
         };
-        for below in &verdict.below_threshold {
+        for below in &verdict.unqualified {
             tracing::warn!(
-                "below-confidence {} finding for {} (confidence {:.2}): {}",
+                "recorded {} finding for {} (confidence {:.2}): {}",
                 below.severity,
                 task.id,
                 below.finding.confidence,
@@ -255,6 +248,8 @@ impl<'a> ReviewStep<'a> {
             // caller closes the record. A failed review keeps it so the
             // rerun still diffs the whole group.
             ReviewOutcome::Passed { deferred }
+        } else if !verdict.report_missing && self.add_fix_tasks(task, &verdict).await {
+            ReviewOutcome::TasksAdded
         } else {
             let report = review_path
                 .map(|path| path.display().to_string())
@@ -262,7 +257,7 @@ impl<'a> ReviewStep<'a> {
             ctx.notice(
                 NoticeLevel::Error,
                 format!(
-                    "review failed for {}: HIGH/MEDIUM issues remain, check report at {}",
+                    "review failed for {}: qualifying findings remain, check report at {}",
                     task.id, report
                 ),
             );
@@ -271,11 +266,8 @@ impl<'a> ReviewStep<'a> {
 
         // Write the final result JSON for the review step with the ReviewOutcome.
         if let Some(record) = final_record {
-            let failure = if verdict.passed {
-                None
-            } else {
-                Some("HIGH/MEDIUM issues remain".to_string())
-            };
+            let failure = matches!(step_outcome, ReviewOutcome::Failed)
+                .then(|| "qualifying findings remain".to_string());
             #[derive(Serialize)]
             struct ReviewResult<'a> {
                 outcome: &'a crate::step::review::ReviewOutcome,
@@ -300,20 +292,74 @@ impl<'a> ReviewStep<'a> {
 
         step_outcome
     }
-}
 
-/// The SHA-256 content hashes of `files` (missing files hash to none):
-/// taken before and after the reviewer, they infer the applied fixes.
-fn file_hashes(ctx: &SessionContext, files: &[String]) -> Vec<Option<String>> {
-    use sha2::{Digest, Sha256};
-    files
-        .iter()
-        .map(|file| {
-            std::fs::read(ctx.project_dir().join(file))
-                .ok()
-                .map(|bytes| format!("{:x}", Sha256::digest(&bytes)))
-        })
-        .collect()
+    /// Turns the verdict's qualifying findings into R tasks in the task's group.
+    /// `false` means the review fails: the fix rounds are used up, or the tasks
+    /// could not be written.
+    async fn add_fix_tasks(&self, task: &Task, verdict: &Verdict) -> bool {
+        let ctx = self.ctx;
+        let Some(number) = task.group_number() else {
+            return false;
+        };
+        // The reviewed task is still pending here but must not count as covering
+        // a finding: a problem that survived an R task would otherwise be dropped.
+        let pending: Vec<String> = ctx
+            .pending_tasks()
+            .into_iter()
+            .filter(|t| t.id != task.id && t.group_number().as_ref() == Some(&number))
+            .map(|t| t.description)
+            .collect();
+        let mut descriptions: Vec<String> = Vec::new();
+        for found in &verdict.qualifying {
+            let description = fix_description(found);
+            if !pending.contains(&description) && !descriptions.contains(&description) {
+                descriptions.push(description);
+            }
+        }
+        if descriptions.is_empty() {
+            // Pending R tasks already cover every finding: no round is used.
+            return true;
+        }
+        let error = |text: String| {
+            ctx.notice(NoticeLevel::Error, text);
+            false
+        };
+        let tasks = match crate::task_list::file::load(ctx.task_file()) {
+            Ok(tasks) => tasks,
+            Err(e) => return error(format!("cannot read the task file: {e}")),
+        };
+        let path = ctx.group_fix_path(&number);
+        let mut record = GroupFixRecord::load(&path)
+            .and_then(|record| record.live(&tasks))
+            .unwrap_or_default();
+        let round = record.next_round(ctx.settings().groupwise_review, &task.description_hash());
+        if u64::from(round) > ctx.settings().review_fix_rounds {
+            return false;
+        }
+        record
+            .tasks
+            .extend(descriptions.iter().flat_map(|description| {
+                patok_core::task::parse(&format!("- [ ] R{number}.1: {description}"))
+                    .into_iter()
+                    .map(move |added| (added.description_hash(), round))
+            }));
+        // The round is recorded before the tasks exist, so a failure between the
+        // two can only cost a round, never add an unbounded one.
+        if let Err(e) = record.save(&path) {
+            return error(format!("cannot write {}: {e}", path.display()));
+        }
+        match ctx.add_fix_tasks(task, &descriptions).await {
+            Ok(ids) => {
+                ctx.reconcile();
+                ctx.notice(
+                    NoticeLevel::Info,
+                    format!("Review of {} added {}.", task.id, ids.join(", ")),
+                );
+                true
+            }
+            Err(e) => error(format!("cannot add fix tasks: {e}")),
+        }
+    }
 }
 
 /// Writes the review report to the specified directory as
@@ -418,7 +464,7 @@ async fn one_review<A: Agent>(
     }
 }
 
-/// The multipass review: one report-only reviewer
+/// The multipass review: one read-only reviewer
 /// session per changed file (a failed file review is skipped, the loop
 /// continues), then one integration reviewer session over the merged,
 /// de-duplicated findings that produces the final report.
@@ -455,6 +501,25 @@ async fn multipass_review(
         changed,
         2,
         ctx.settings().confidence_threshold,
+        ctx.settings().review_task_severity,
     );
-    one_review(ctx, task, &agent).await
+    let (mut outcome, record) = one_review(ctx, task, &agent).await?;
+    // The integration pass is told not to repeat the per-file findings, so the
+    // verdict is taken over both, or they would never become tasks.
+    if !outcome.verdict.report_missing {
+        let mut all = merged;
+        merge_findings(
+            &mut all,
+            parse_report(&outcome.report).findings.unwrap_or_default(),
+        );
+        outcome.verdict = verdict_over(
+            &all,
+            ctx.settings().review_task_severity,
+            ctx.settings().confidence_threshold,
+        );
+    }
+    outcome.report.push_str(&format!(
+        "\n\n## Per-file findings\n\n```json\n{findings_json}\n```\n"
+    ));
+    Ok((outcome, record))
 }

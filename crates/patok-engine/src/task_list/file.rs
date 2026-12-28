@@ -122,6 +122,71 @@ fn line_line_ending(line: &str) -> (&str, &str) {
     }
 }
 
+/// Inserts one `R<group>.<n>` task per description after the last task of the
+/// reviewed task's group, numbering past the group's highest task anywhere in the
+/// file. Returns the new text and IDs, or `None` when the reviewed task's line is
+/// not found. No existing line changes.
+pub(crate) fn insert_fix_tasks(
+    text: &str,
+    reviewed: &Task,
+    descriptions: &[String],
+) -> Option<(String, Vec<String>)> {
+    let number = reviewed.group_number()?;
+    let lines: Vec<&str> = text.lines().collect();
+    let mut anchor = task::task_line(&lines, reviewed)?;
+    let tasks = task::parse(text);
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    for later in &tasks {
+        let index = later.line - 1;
+        // A deeper checkbox is a sub-item of the task above it.
+        if index <= anchor || indent(lines[index]) > indent(lines[anchor]) {
+            continue;
+        }
+        if later.group_number().as_deref() != Some(number.as_str()) {
+            break;
+        }
+        anchor = index;
+    }
+    let mut end = anchor;
+    for (index, line) in lines.iter().enumerate().skip(anchor + 1) {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if indent(line) <= indent(lines[anchor]) {
+            break;
+        }
+        end = index;
+    }
+    let highest = tasks
+        .iter()
+        .filter(|t| t.group_number().as_deref() == Some(number.as_str()))
+        .filter_map(|t| t.id.rsplit_once('.')?.1.parse::<u64>().ok())
+        .max()
+        .unwrap_or(0);
+
+    let pieces: Vec<&str> = text.split_inclusive('\n').collect();
+    let ending = match line_line_ending(pieces[anchor]).1 {
+        "" if text.contains("\r\n") => "\r\n",
+        "" => "\n",
+        ending => ending,
+    };
+    let leading = &lines[anchor][..indent(lines[anchor])];
+    let mut updated = pieces[..=end].concat();
+    if !updated.ends_with('\n') {
+        updated.push_str(ending);
+    }
+    let mut ids = Vec::new();
+    let mut minor = highest;
+    for description in descriptions {
+        minor = minor.saturating_add(1);
+        let id = format!("R{number}.{minor}");
+        updated.push_str(&format!("{leading}{UNCHECKED}{id}: {description}{ending}"));
+        ids.push(id);
+    }
+    updated.push_str(&pieces[end + 1..].concat());
+    Some((updated, ids))
+}
+
 /// Appends `line` as the next line of the task file (T76.1's append, moved
 /// here for T77.1 so the engine's inject path and the shell share one append
 /// primitive): a single O_APPEND write, prefixed with a separating newline
@@ -1284,6 +1349,31 @@ pub fn renumber_pending(text: &str, running: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fix_tasks_land_after_the_groups_last_task() {
+        let text = "- [ ] T3.1: a\n- [x] T3.4: b\n  - [ ] a sub-item\n  detail\n\n## Next\n- [ ] T4.1: c\n";
+        let reviewed = task::parse(text).remove(0);
+        let (updated, ids) = insert_fix_tasks(text, &reviewed, &["x".into(), "y".into()]).unwrap();
+        assert_eq!(ids, ["R3.5", "R3.6"]);
+        assert_eq!(
+            updated,
+            "- [ ] T3.1: a\n- [x] T3.4: b\n  - [ ] a sub-item\n  detail\n- [ ] R3.5: x\n- [ ] R3.6: y\n\n## Next\n- [ ] T4.1: c\n"
+        );
+    }
+
+    #[test]
+    fn fix_tasks_keep_line_endings_and_handle_an_unterminated_last_line() {
+        let text = "- [ ] T1.1: a\r\n- [ ] T1.2: b";
+        let reviewed = task::parse(text).remove(1);
+        let (updated, _) = insert_fix_tasks(text, &reviewed, &["x".into()]).unwrap();
+        assert_eq!(
+            updated,
+            "- [ ] T1.1: a\r\n- [ ] T1.2: b\r\n- [ ] R1.3: x\r\n"
+        );
+        let gone = task::parse("- [ ] T9.1: gone\n").remove(0);
+        assert_eq!(insert_fix_tasks(text, &gone, &["x".into()]), None);
+    }
+
     use super::*;
 
     const BASE: &str = "# T\n- [x] T1.1: a\n- [ ] T1.2: b\n";

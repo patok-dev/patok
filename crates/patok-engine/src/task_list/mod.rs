@@ -328,6 +328,22 @@ impl TaskList {
         file::write_progress(&self.path, task, token, done)
     }
 
+    /// Writes the R tasks of a review's findings into the reviewed task's group,
+    /// under the file lock, and returns their IDs. A reviewed task whose line is
+    /// not found is an error and writes nothing.
+    pub(crate) async fn add_fix_tasks(
+        &self,
+        reviewed: &Task,
+        descriptions: &[String],
+    ) -> io::Result<Vec<String>> {
+        let _guard = self.lock.lock().await;
+        let text = std::fs::read_to_string(&self.path)?;
+        let (updated, ids) = file::insert_fix_tasks(&text, reviewed, descriptions)
+            .ok_or_else(|| io::Error::other(format!("{} was not found", reviewed.id)))?;
+        atomic_write::write_atomic(&self.path, &updated)?;
+        Ok(ids)
+    }
+
     /// The startup cleanup (T72.1) plus the task file's orphaned temp-file
     /// sweep, both under the file lock. Returns whether the file was
     /// rewritten; the caller then starts the queue over with
