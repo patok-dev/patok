@@ -28,7 +28,7 @@ answer rests on. Answer \"not found\" when the project has nothing to show; neve
 question captured.\n\n\
 Report what exists, not what should exist. The report is your final message.";
 
-fn research(task: &Task) -> String {
+pub(crate) fn research(task: &Task) -> String {
     format!(
         "Investigate the task below and return a research report for the planner who will plan it.\n\n\
          Task {id}: {description}\n\n\
@@ -41,7 +41,8 @@ fn research(task: &Task) -> String {
 }
 
 /// The group research prompt: one report covering all pending tasks of the group.
-fn group_research(tasks: &[Task]) -> String {
+pub(crate) fn group_research(tasks: &[Task]) -> String {
+
     let task_lines: String = tasks
         .iter()
         .map(|t| format!("{}: {}", t.id, t.description))
@@ -164,6 +165,40 @@ impl Agent for ResearchAgent {
 
     fn validate(&self, events: &[AgentEvent]) -> Result<Self::Session, String> {
         Ok(captured_text(events))
+    }
+}
+
+/// Orchestrator research agent that includes proposals from multiple agents.
+pub(crate) struct OrchestratorResearchAgent {
+    pub(crate) base_agent: ResearchAgent,
+    pub(crate) user_prompt: String,
+}
+
+impl Agent for OrchestratorResearchAgent {
+    type Session = String;
+
+    fn role(&self) -> AgentRole {
+        self.base_agent.role()
+    }
+
+    fn system_prompt(&self) -> &'static str {
+        self.base_agent.system_prompt()
+    }
+
+    fn user_prompt(&self) -> String {
+        self.user_prompt.clone()
+    }
+
+    fn label(&self) -> String {
+        self.base_agent.label()
+    }
+
+    fn tools(&self) -> &'static [Tool] {
+        self.base_agent.tools()
+    }
+
+    fn validate(&self, events: &[AgentEvent]) -> Result<Self::Session, String> {
+        self.base_agent.validate(events)
     }
 }
 

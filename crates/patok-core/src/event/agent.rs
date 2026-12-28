@@ -24,6 +24,17 @@ config_enum! {
     }
 }
 
+/// Identity type for multi-agent execution: distinguishes between the orchestrator
+/// and individual agent members in research and plan steps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentSlot {
+    /// An individual agent member with a 1-based index.
+    Agent(u32),
+    /// The orchestrator that consolidates member outputs.
+    Orchestrator,
+}
+
 /// Token accounting of one agent session.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {

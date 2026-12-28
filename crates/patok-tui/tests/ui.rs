@@ -25,7 +25,7 @@ fn app() -> App {
 }
 
 fn agent(event: AgentEvent) -> EngineEvent {
-    EngineEvent::Agent { event }
+    EngineEvent::Agent { event, slot: None }
 }
 
 #[test]

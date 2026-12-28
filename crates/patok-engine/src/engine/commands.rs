@@ -264,6 +264,7 @@ impl Engine {
             AgentRole::Planner,
             role_provider.slug(),
             role_model.as_deref(),
+            None,
         );
         state.run = state.run.planning_started();
         self.emit_locked(&mut state, EngineEvent::PlanningChanged { planning: true });
@@ -331,6 +332,7 @@ impl Engine {
             AgentRole::Research,
             role_provider.slug(),
             role_model.as_deref(),
+            None,
         );
         state.run = state.run.planning_started();
         self.emit_locked(&mut state, EngineEvent::PlanningChanged { planning: true });

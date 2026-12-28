@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use patok_core::event::{AgentEvent, AgentRole, EngineEvent, NoticeLevel, SessionOutcome};
+use patok_core::event::{AgentEvent, AgentRole, AgentSlot, EngineEvent, NoticeLevel, SessionOutcome};
 
 use super::Engine;
 use super::state::State;
@@ -17,11 +17,15 @@ impl Engine {
             (
                 EngineEvent::Agent {
                     event: AgentEvent::TextDelta { text },
+                    slot,
+                    ..
                 },
                 Some(EngineEvent::Agent {
                     event: AgentEvent::TextDelta { text: last },
+                    slot: last_slot,
+                    ..
                 }),
-            ) => last.push_str(text),
+            ) if *slot == *last_slot => last.push_str(text),
             _ => {
                 if state.recent.len() == RECENT_LIMIT {
                     state.recent.pop_front();
@@ -71,9 +75,10 @@ impl Engine {
         role: AgentRole,
         provider: &str,
         model: Option<&str>,
+        slot: Option<AgentSlot>,
     ) -> Instant {
         let mut state = self.state();
-        self.announce_session_locked(&mut state, role, provider, model)
+        self.announce_session_locked(&mut state, role, provider, model, slot)
     }
 
     /// [`Engine::announce_session`] under an already-held state lock: announces
@@ -88,6 +93,7 @@ impl Engine {
         role: AgentRole,
         provider: &str,
         model: Option<&str>,
+        slot: Option<AgentSlot>,
     ) -> Instant {
         self.emit_locked(
             state,
@@ -95,6 +101,7 @@ impl Engine {
                 agent: role.as_str().to_string(),
                 provider: provider.to_string(),
                 model: model.map(str::to_string),
+                slot,
             },
         );
         let started_ms = artifact::unix_now().as_millis() as u64;
@@ -111,11 +118,18 @@ impl Engine {
     /// Pushes one agent session's end to the attached shells and the replayed
     /// recent events: the agent type name, how it ended and the total duration
     /// measured from `start` (T42.1).
-    pub(crate) fn finish_session(&self, role: AgentRole, start: Instant, outcome: SessionOutcome) {
+    pub(crate) fn finish_session(
+        &self,
+        role: AgentRole,
+        start: Instant,
+        outcome: SessionOutcome,
+        slot: Option<AgentSlot>,
+    ) {
         self.emit(EngineEvent::AgentFinished {
             agent: role.as_str().to_string(),
             outcome,
             duration_ms: start.elapsed().as_millis() as u64,
+            slot,
         });
     }
 }

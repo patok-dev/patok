@@ -33,7 +33,7 @@ impl App {
             EngineEvent::TaskStarted { id, .. } => {
                 self.run.current_task = Some(id);
             }
-            EngineEvent::Agent { event } => {
+            EngineEvent::Agent { event, .. } => {
                 // Usage feeds the run state's readout, not the pane; every
                 // other agent event is pure line mapping, applied below.
                 if let AgentEvent::Usage(usage) = event

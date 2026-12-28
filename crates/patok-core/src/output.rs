@@ -9,7 +9,7 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use crate::event::{AgentEvent, EngineEvent, NoticeLevel, SessionOutcome, TaskOutcome};
+use crate::event::{AgentEvent, AgentSlot, EngineEvent, NoticeLevel, SessionOutcome, TaskOutcome};
 use crate::settings::ApplyTiming;
 
 /// Output lines kept; older ones scroll off for good.
@@ -159,6 +159,50 @@ pub fn finished_line(agent: &str, outcome: SessionOutcome, duration: Duration) -
     )
 }
 
+/// The started line for multi-agent execution: includes the slot identifier
+/// when present (e.g., "Research 2 started (codex)").
+pub fn started_line_with_slot(
+    agent: &str,
+    provider: &str,
+    model: Option<&str>,
+    slot: Option<AgentSlot>,
+) -> String {
+    let name = match slot {
+        Some(AgentSlot::Agent(n)) => format!("{} {}", agent_display(agent), n),
+        Some(AgentSlot::Orchestrator) => format!("{} orchestrator", agent_display(agent)),
+        None => agent_display(agent),
+    };
+    match model {
+        Some(model) => format!("{name} started ({provider}, {model})"),
+        None => format!("{name} started ({provider})"),
+    }
+}
+
+/// The finished line for multi-agent execution: includes the slot identifier
+/// when present (e.g., "Research 2 finished in 5 sec").
+pub fn finished_line_with_slot(
+    agent: &str,
+    outcome: SessionOutcome,
+    duration: Duration,
+    slot: Option<AgentSlot>,
+) -> String {
+    let name = match slot {
+        Some(AgentSlot::Agent(n)) => format!("{} {}", agent_display(agent), n),
+        Some(AgentSlot::Orchestrator) => format!("{} orchestrator", agent_display(agent)),
+        None => agent_display(agent),
+    };
+    let word = match outcome {
+        SessionOutcome::Done | SessionOutcome::Finished => "finished",
+        SessionOutcome::Failed => "failed",
+        SessionOutcome::Cancelled => "cancelled",
+    };
+    format!(
+        "{} {word} in {}",
+        name,
+        human_duration(duration)
+    )
+}
+
 /// What one engine event adds to the output pane.
 #[derive(Debug, PartialEq, Eq)]
 pub struct EventLines {
@@ -188,19 +232,23 @@ pub fn event_lines(event: &EngineEvent, open: bool) -> EventLines {
             agent,
             provider,
             model,
+            slot,
+            ..
         } => line(
             LineOrigin::Orchestrator,
             LineKind::Status,
-            started_line(agent, provider, model.as_deref()),
+            started_line_with_slot(agent, provider, model.as_deref(), *slot),
         ),
         EngineEvent::AgentFinished {
             agent,
             outcome,
             duration_ms,
+            slot,
+            ..
         } => line(
             LineOrigin::Orchestrator,
             LineKind::Status,
-            finished_line(agent, *outcome, Duration::from_millis(*duration_ms)),
+            finished_line_with_slot(agent, *outcome, Duration::from_millis(*duration_ms), *slot),
         ),
         EngineEvent::TaskFinished {
             id,
@@ -244,7 +292,7 @@ pub fn event_lines(event: &EngineEvent, open: bool) -> EventLines {
             };
             line(LineOrigin::Orchestrator, kind, text.clone())
         }
-        EngineEvent::Agent { event } => agent_lines(event, open),
+        EngineEvent::Agent { event, .. } => agent_lines(event, open),
         // The run-state events add no lines: phase, flags, the active agent,
         // the task list and the pipeline rail live in the caller's state.
         EngineEvent::PhaseChanged { .. }
@@ -513,6 +561,7 @@ mod tests {
             agent: "builder".into(),
             provider: "mock".into(),
             model: Some("m-brand".into()),
+            slot: None,
         };
         assert_eq!(
             event_lines(&started, false),
@@ -526,6 +575,7 @@ mod tests {
             agent: "builder".into(),
             outcome: SessionOutcome::Finished,
             duration_ms: 125_000,
+            slot: None,
         };
         assert_eq!(
             event_lines(&finished, false),
@@ -642,6 +692,7 @@ mod tests {
             event: AgentEvent::Stderr {
                 text: "agent blew up".into(),
             },
+            slot: None,
         };
         assert_eq!(
             event_lines(&stderr, false),
@@ -652,6 +703,7 @@ mod tests {
                 kind: ErrorKind::ModelNotLoaded { model: None },
                 text: "no model".into(),
             },
+            slot: None,
         };
         assert_eq!(
             event_lines(&error, false),
@@ -718,7 +770,7 @@ mod tests {
             ),
         ];
         for (event, kind, text) in cases {
-            let event = EngineEvent::Agent { event };
+            let event = EngineEvent::Agent { event, slot: None };
             assert_eq!(
                 event_lines(&event, false),
                 one(kind, LineOrigin::Agent, text),
@@ -733,10 +785,12 @@ mod tests {
             event: AgentEvent::Result {
                 text: String::new(),
             },
+            slot: None,
         };
         assert_eq!(event_lines(&empty, true), no_lines(true));
         let usage = EngineEvent::Agent {
             event: AgentEvent::Usage(Usage::default()),
+            slot: None,
         };
         assert_eq!(event_lines(&usage, false), no_lines(false));
     }
@@ -745,6 +799,7 @@ mod tests {
     fn a_text_delta_appends_and_tracks_the_open_flag() {
         let delta = |text: &str| EngineEvent::Agent {
             event: AgentEvent::TextDelta { text: text.into() },
+            slot: None,
         };
         // A chunk that does not end a line leaves the streaming line open.
         let out = event_lines(&delta("abc"), true);
@@ -779,22 +834,27 @@ mod tests {
                 agent: "builder".into(),
                 provider: "mock".into(),
                 model: None,
+                slot: None,
             },
             EngineEvent::Agent {
                 event: AgentEvent::TextDelta { text: "Hel".into() },
+                slot: None,
             },
             EngineEvent::Agent {
                 event: AgentEvent::TextDelta { text: "lo".into() },
+                slot: None,
             },
             EngineEvent::Agent {
                 event: AgentEvent::Text {
                     text: "working on it".into(),
                 },
+                slot: None,
             },
             EngineEvent::AgentFinished {
                 agent: "builder".into(),
                 outcome: SessionOutcome::Finished,
                 duration_ms: 125_000,
+                slot: None,
             },
             EngineEvent::TaskFinished {
                 id: "T1.2".into(),

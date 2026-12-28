@@ -1420,6 +1420,7 @@ name = "patok-engine"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "futures",
  "hyper-util",
  "patok-config",
  "patok-core",

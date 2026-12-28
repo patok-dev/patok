@@ -35,6 +35,23 @@ pub(crate) fn write_artifact(
     }
 }
 
+/// Writes `contents` to `<dir>/<prefix>-<unix seconds>-N.md`, creating `dir`,
+/// and returns the path. Used for multi-agent member reports with a numeric suffix.
+pub(crate) fn write_artifact_with_suffix(
+    dir: &Path,
+    prefix: &str,
+    contents: &str,
+    suffix: Option<u32>,
+) -> Result<PathBuf, WriteArtifactError> {
+    let suffix_str = suffix.map(|n| format!("-{n}")).unwrap_or_default();
+    let path = dir.join(format!("{prefix}-{}{}.md", unix_now().as_secs(), suffix_str));
+    let written = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&path, contents));
+    match written {
+        Ok(()) => Ok(path),
+        Err(error) => Err(WriteArtifactError { path, error }),
+    }
+}
+
 /// The filename middle between `<prefix>-` and `.md`, when the name has the shape.
 fn middle<'a>(name: &'a str, prefix: &str) -> Option<&'a str> {
     name.strip_prefix(prefix)

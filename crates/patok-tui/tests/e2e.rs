@@ -117,6 +117,7 @@ async fn attach_build_reattach_and_soft_stop_keeps_the_engine_running() {
                 match EngineEvent::from_payload(&event.payload).unwrap() {
                     EngineEvent::Agent {
                         event: AgentEvent::Text { text },
+                        ..
                     } if text == "hello from the agent" => *saw_agent_text = true,
                     EngineEvent::TaskFinished { id, outcome, .. } => {
                         assert_eq!(
@@ -163,7 +164,8 @@ async fn attach_build_reattach_and_soft_stop_keeps_the_engine_running() {
     assert!(snapshot.recent.iter().any(|e| matches!(
         e,
         EngineEvent::Agent {
-            event: AgentEvent::Text { .. }
+            event: AgentEvent::Text { .. },
+            ..
         }
     )));
 
@@ -1157,9 +1159,9 @@ async fn the_plan_stage_shows_the_planner_then_the_builder_for_one_task() {
             continue;
         };
         let event = EngineEvent::from_payload(&event.payload).unwrap();
-        saw_plan_output |= matches!(&event, EngineEvent::Agent { event: AgentEvent::Text { text } }
+        saw_plan_output |= matches!(&event, EngineEvent::Agent { event: AgentEvent::Text { text }, .. }
                 if text.contains("File Operations"));
-        saw_builder_output |= matches!(&event, EngineEvent::Agent { event: AgentEvent::Text { text } }
+        saw_builder_output |= matches!(&event, EngineEvent::Agent { event: AgentEvent::Text { text }, .. }
                 if text.contains("Creating greeting.txt"));
         app.apply(event);
         if planner_screen.is_none() && saw_plan_output && app.run.agent == "planner" {
@@ -1261,7 +1263,7 @@ async fn a_session_end_reaches_an_attached_client_with_the_agent_and_duration() 
         if event.kind == "agent_finished"
             && matches!(
                 &decoded,
-                EngineEvent::AgentFinished { agent, .. } if agent == "builder"
+                EngineEvent::AgentFinished { agent, slot: _, .. } if agent == "builder"
             )
         {
             builder_end = Some(decoded.clone());
@@ -1279,6 +1281,7 @@ async fn a_session_end_reaches_an_attached_client_with_the_agent_and_duration() 
             agent,
             outcome: SessionOutcome::Finished,
             duration_ms,
+            slot: _,
         }) if agent == "builder" && duration_ms >= 100
     ));
     // And the shell shows the finished line, with the title timer hidden.
@@ -1556,6 +1559,7 @@ async fn enter_while_idle_runs_a_discovery_round_and_adds_tasks() {
                 let event = EngineEvent::from_payload(&event.payload).unwrap();
                 saw_output |= matches!(&event, EngineEvent::Agent {
                     event: AgentEvent::Text { text },
+                    ..
                 } if text.contains("Scanning the project"));
                 if matches!(&event, EngineEvent::Notice { text, .. } if text == "1 task added.") {
                     saw_notice = true;

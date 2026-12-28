@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use patok_config::{DaemonSettings, RunMode};
-use patok_core::event::{AgentRole, EngineEvent, NoticeLevel, SessionOutcome, TaskOutcome};
+use patok_core::event::{AgentRole, AgentSlot, EngineEvent, NoticeLevel, SessionOutcome, TaskOutcome};
 use patok_core::pipeline::Stage;
 use patok_core::task::Task;
 use patok_providers::Provider;
@@ -217,14 +217,21 @@ impl SessionContext {
         role: AgentRole,
         provider: &str,
         model: Option<&str>,
+        slot: Option<AgentSlot>,
     ) -> Instant {
-        self.engine().announce_session(role, provider, model)
+        self.engine().announce_session(role, provider, model, slot)
     }
 
     /// Pushes one agent session's end to the attached shells and the replayed
     /// recent events.
-    pub(crate) fn finish_agent(&self, role: AgentRole, start: Instant, outcome: SessionOutcome) {
-        self.engine().finish_session(role, start, outcome);
+    pub(crate) fn finish_agent(
+        &self,
+        role: AgentRole,
+        start: Instant,
+        outcome: SessionOutcome,
+        slot: Option<AgentSlot>,
+    ) {
+        self.engine().finish_session(role, start, outcome, slot);
     }
 
     /// One stage-tile update followed by the rail refresh -- the single
@@ -673,6 +680,75 @@ impl SessionContext {
                 self.settings = central.settings.clone();
             }
         }
+    }
+}
+
+/// A member of a multi-agent execution: its index, provider and model.
+#[derive(Debug, Clone)]
+pub(crate) struct Member {
+    pub(crate) index: u32,
+    pub(crate) provider: Arc<dyn Provider>,
+    pub(crate) model: Option<String>,
+}
+
+impl SessionContext {
+    /// Returns the members for a multi-agent role: the base agent (index 1) plus
+    /// any extra agents from the role's `*_extra_agents` settings. Returns `None`
+    /// when there are no extras configured for the role.
+    pub(crate) fn members(&self, role: AgentRole) -> Option<Vec<Member>> {
+        // Get the extra agents list based on the role
+        let extra_agents = match role {
+            AgentRole::Research => &self.settings.research_extra_agents,
+            AgentRole::Planner => &self.settings.planner_extra_agents,
+            AgentRole::Reviewer => &self.settings.reviewer_extra_agents,
+            AgentRole::Discovery => &self.settings.discovery_extra_agents,
+            // Builder and orchestrator don't have multi-agent support in this implementation
+            AgentRole::Builder | AgentRole::Orchestrator => return None,
+        };
+
+        // If no extra agents, return None
+        if extra_agents.is_empty() {
+            return None;
+        }
+
+        // Build the member list starting with the base agent
+        let (base_provider, base_model) = self.for_role(role);
+        let mut members = vec![Member {
+            index: 1,
+            provider: base_provider,
+            model: base_model,
+        }];
+
+        // Add extra agents
+        for (i, extra) in extra_agents.iter().enumerate() {
+            // Try to resolve the extra provider
+            let provider_result = self.inner.resolver.as_ref().and_then(|resolver| {
+                crate::engine::resolve_or_reject(resolver, &extra.provider).ok()
+            });
+
+            match provider_result {
+                Some(provider) => {
+                    // Check if the provider supports model selection
+                    let model = extra.model.clone().filter(|m| provider.supports_model_selection());
+                    members.push(Member {
+                        index: (i as u32) + 2, // 2, 3, 4, ...
+                        provider,
+                        model,
+                    });
+                }
+                None => {
+                    // Provider not implemented or unavailable - skip with warning
+                    tracing::warn!(
+                        "{}: extra agent {} ({}) is unavailable; skipping",
+                        role.as_str(),
+                        i + 1,
+                        extra.provider
+                    );
+                }
+            }
+        }
+
+        Some(members)
     }
 }
 

@@ -8,7 +8,7 @@ use crate::pipeline::PipelineState;
 use crate::settings::{ApplyTiming, SettingValue};
 use crate::task::Task;
 
-use super::agent::AgentEvent;
+use super::agent::{AgentEvent, AgentSlot};
 
 /// Engine phases. Planning arrives with a later MVP.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +59,8 @@ pub enum EngineEvent {
     },
     Agent {
         event: AgentEvent,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slot: Option<AgentSlot>,
     },
     /// The engine's active agent changed: the plan stage's planner session, or the
     /// builder session running after it (T11.1). Replayed with the recent events so
@@ -79,6 +81,8 @@ pub enum EngineEvent {
         agent: String,
         provider: String,
         model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slot: Option<AgentSlot>,
     },
     /// One agent session ended (T42.1): the agent type name, how it ended and the
     /// session's total duration. Replayed with the recent events, so a shell that
@@ -87,6 +91,8 @@ pub enum EngineEvent {
         agent: String,
         outcome: SessionOutcome,
         duration_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slot: Option<AgentSlot>,
     },
     /// The task list as read from disk after the engine changed it.
     TasksChanged {
@@ -287,6 +293,7 @@ mod tests {
                 name: "Bash".into(),
                 input: "ls".into(),
             },
+            slot: None,
         };
         assert_eq!(event.kind(), "agent");
         assert_eq!(
@@ -315,6 +322,7 @@ mod tests {
             agent: "builder".into(),
             outcome: SessionOutcome::Failed,
             duration_ms: 125_000,
+            slot: None,
         };
         assert_eq!(event.kind(), "agent_finished");
         assert_eq!(
@@ -336,6 +344,7 @@ mod tests {
             agent: "builder".into(),
             outcome: SessionOutcome::Finished,
             duration_ms: 1,
+            slot: None,
         };
         let json = String::from_utf8(agent.to_payload()).unwrap();
         assert!(json.contains(r#""outcome":"finished""#), "{json}");

@@ -321,6 +321,7 @@ async fn test_history_writer_scripted_sequence() {
             agent: "builder".to_string(),
             provider: "mock".to_string(),
             model: Some("m-brand".to_string()),
+            slot: None,
         }))
         .unwrap();
 
@@ -329,6 +330,7 @@ async fn test_history_writer_scripted_sequence() {
             event: AgentEvent::Text {
                 text: "Hello world".to_string(),
             },
+            slot: None,
         }))
         .unwrap();
 
@@ -344,6 +346,7 @@ async fn test_history_writer_scripted_sequence() {
             event: AgentEvent::TextDelta {
                 text: "Part ".to_string(),
             },
+            slot: None,
         }))
         .unwrap();
 
@@ -352,6 +355,7 @@ async fn test_history_writer_scripted_sequence() {
             event: AgentEvent::TextDelta {
                 text: "2 ".to_string(),
             },
+            slot: None,
         }))
         .unwrap();
 
@@ -363,6 +367,7 @@ async fn test_history_writer_scripted_sequence() {
         .send(HistoryMsg::Event(EngineEvent::AgentFinished {
             agent: "builder".to_string(),
             outcome: SessionOutcome::Finished,
+            slot: None,
             duration_ms: 125_000,
         }))
         .unwrap();

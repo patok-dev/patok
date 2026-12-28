@@ -18,12 +18,39 @@ use patok_providers::Tool;
 pub(crate) use self::builder::{BuilderAgent, claims_section, trim_claims};
 pub(crate) use self::discovery::DiscoveryAgent;
 pub(crate) use self::planner::{AppendPlannerAgent, PlanAgent};
-pub(crate) use self::research::{ResearchAgent, ResearchQueueAgent};
+pub(crate) use self::research::{OrchestratorResearchAgent, ResearchAgent, ResearchQueueAgent};
 pub(crate) use self::reviewer::{
     FileReviewerAgent, Findings, ReviewConfidence, ReviewOutcome, ReviewerAgent, SkipInputs,
     Verdict, compute_verdict, fix_description, is_generated, merge_findings, parse_report,
     skip_review, verdict_over,
 };
+
+/// Builds the proposals block for the orchestrator prompt.
+/// This block tells the orchestrator that multiple agents have worked on the
+/// same assignment and provides their outputs for consolidation.
+pub(crate) fn proposals_block(proposals: &[(u32, String)]) -> String {
+    if proposals.is_empty() {
+        return String::new();
+    }
+
+    let mut block = String::new();
+    block.push_str("\n\n");
+    block.push_str("---\n");
+    block.push_str("Multiple agents have worked independently on this assignment. ");
+    block.push_str("You are the orchestrator. Below are their individual outputs.\n\n");
+
+    for (index, output) in proposals {
+        block.push_str(&format!("--- Agent {} ---\n", index));
+        block.push_str(output);
+        block.push_str("\n\n");
+    }
+
+    block.push_str("---\n");
+    block.push_str("Please review the outputs above, verify what you rely on, resolve any disagreements, ");
+    block.push_str("and return one final answer. Your final answer alone will take effect.\n");
+
+    block
+}
 
 /// Everything a caller needs to drive one agent session, and nothing about
 /// how to run it: no engine, no cancellation token, no session machinery --
@@ -58,7 +85,7 @@ pub(crate) trait Agent {
 
 /// The final text captured from a session's events: the final Result message, or
 /// the accumulated Text messages as a fallback when there is no usable result (T10.1).
-fn captured_text(events: &[AgentEvent]) -> String {
+pub(crate) fn captured_text(events: &[AgentEvent]) -> String {
     let result = events.iter().rev().find_map(|event| match event {
         AgentEvent::Result { text } if !text.trim().is_empty() => Some(text.clone()),
         _ => None,

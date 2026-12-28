@@ -9,6 +9,7 @@ pub(crate) mod add_task;
 pub(crate) mod agent_run;
 pub(crate) mod build;
 pub(crate) mod commit;
+pub(crate) mod fanout;
 pub(crate) mod discovery;
 pub(crate) mod plan;
 pub(crate) mod push;

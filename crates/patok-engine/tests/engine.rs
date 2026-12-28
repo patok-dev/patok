@@ -182,7 +182,8 @@ async fn the_session_loop_builds_every_task_then_runs_one_discovery_round() {
     assert!(events.iter().any(|e| matches!(
         e,
         EngineEvent::Agent {
-            event: AgentEvent::Result { .. }
+            event: AgentEvent::Result { .. },
+            ..
         }
     )));
 
