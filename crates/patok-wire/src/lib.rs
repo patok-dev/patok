@@ -402,10 +402,10 @@ macro_rules! wire_to_proto {
 /// generated from. The `registered` entries are exactly the core registry's
 /// single-value keys, so the shell can commit every one of them; the
 /// `unregistered` section lists the proto cases that deliberately name keys
-/// outside the registry (the orchestrator seats' settings), which map in
-/// `from_proto` -- the persist layer then rejects them with the same "unknown
-/// daemon setting" error as any other unrecognized field -- but stay rejected by
-/// `to_proto`, since the overlay has no row to submit them from.
+/// outside the registry (the orchestrator seat, one of the unregistered roles),
+/// which maps in `from_proto` -- the persist layer then rejects it with the same
+/// "unknown daemon setting" error as any other unrecognized field -- but stays
+/// rejected by `to_proto`, since the overlay has no row to submit it from.
 macro_rules! daemon_wire_table {
     (
         registered { $($reg:tt)* }
@@ -465,13 +465,11 @@ daemon_wire_table! {
         [role_model "builder_model"]
         [role_model "reviewer_model"]
         [role_model "discovery_model"]
-        [role_model "orchestrator_model"]
         [role_provider "research_provider"]
         [role_provider "planner_provider"]
         [role_provider "builder_provider"]
         [role_provider "reviewer_provider"]
         [role_provider "discovery_provider"]
-        [role_provider "orchestrator_provider"]
         // Run modes and pipeline flow (proto section 3.5).
         [run_mode "run_mode" RunMode]
         [bool "skip_research_for_simple" SkipResearchForSimple]
@@ -507,6 +505,8 @@ daemon_wire_table! {
         // The orchestrator seats' settings: proto cases whose keys are deliberately
         // outside the core registry; `from_proto` maps them so the persist layer
         // rejects them uniformly, `to_proto` keeps rejecting the submit.
+        [role_provider "orchestrator_provider"]
+        [role_model "orchestrator_model"]
         [uint "orchestrator_max_iterations" OrchestratorMaxIterations]
         [accept_policy "orchestrator_accept_policy" OrchestratorAcceptPolicy]
     }

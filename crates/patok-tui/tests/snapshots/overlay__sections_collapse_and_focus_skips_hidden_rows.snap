@@ -7,11 +7,11 @@ expression: screen
 │no output yet                                                                                     │
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
-│    │      reviewer model  sonnet                                                           ││    │
-│    │      discovery provider  ‹ claude ›                                                   ││    │
-└────│      discovery model  opus                                                            ││────┘
-┌ Tas│      orchestrator provider  ‹ claude ›                                                ││────┐
-│○ T1│      orchestrator model  Provider default                                             ││    │
+│    │      builder model  opus                                                              ││    │
+│    │      reviewer provider  ‹ claude ›                                                    ││    │
+└────│      reviewer model  sonnet                                                           ││────┘
+┌ Tas│      discovery provider  ‹ claude ›                                                   ││────┐
+│○ T1│      discovery model  opus                                                            █│    │
 │    │  ▾ Pipeline                                                                           █│    │
 │    │      run mode  ‹ sprint ›                                                             █│    │
 │    │      [ ] plan enabled                                                                 █│    │

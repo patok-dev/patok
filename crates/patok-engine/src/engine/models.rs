@@ -26,9 +26,9 @@ use super::state::{Resolver, State};
 /// How long one harness gets to report its models.
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The six (field, provider, model) role settings, in the order of
+/// The five (field, provider, model) role settings, in the order of
 /// `model_selection_warnings` in `patok-config`, which this mirrors.
-fn role_models(s: &DaemonSettings) -> [(&'static str, ProviderName, &str); 6] {
+fn role_models(s: &DaemonSettings) -> [(&'static str, ProviderName, &str); 5] {
     [
         (
             "research_model",
@@ -55,16 +55,11 @@ fn role_models(s: &DaemonSettings) -> [(&'static str, ProviderName, &str); 6] {
             s.discovery_provider,
             s.discovery_model.as_deref().unwrap_or_default(),
         ),
-        (
-            "orchestrator_model",
-            s.orchestrator_provider,
-            s.orchestrator_model.as_deref().unwrap_or_default(),
-        ),
     ]
 }
 
-/// The six role provider settings, in the order of `role_models`.
-pub(super) fn role_providers(s: &DaemonSettings) -> [ProviderName; 6] {
+/// The five role provider settings, in the order of `role_models`.
+pub(super) fn role_providers(s: &DaemonSettings) -> [ProviderName; 5] {
     role_models(s).map(|(_, provider, _)| provider)
 }
 
@@ -468,7 +463,6 @@ mod tests {
             builder_provider: provider,
             reviewer_provider: provider,
             discovery_provider: provider,
-            orchestrator_provider: provider,
             builder_model: Some(model.into()),
             ..Default::default()
         }

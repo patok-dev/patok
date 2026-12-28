@@ -7,19 +7,19 @@ expression: "draw(&app, W, H)"
 │no output yet                                                                                     │
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
-│    │      shell version: 0.0.0                                                             █│    │
-│    │      research provider  ‹ claude ›                                                    █│    │
-└────│      research model  sonnet                                                           █│────┘
-┌ Tas│      planner provider  ‹ claude ›                                                     █│────┐
-│○ T1│      planner model  opus                                                              █│    │
+│    │  ▾ Provider and model                                                                 █│    │
+│    │      engine version: 0.1.0                                                            █│    │
+└────│      shell version: 0.0.0                                                             █│────┘
+┌ Tas│      research provider  ‹ claude ›                                                    █│────┐
+│○ T1│      research model  sonnet                                                           █│    │
+│    │      planner provider  ‹ claude ›                                                     █│    │
+│    │      planner model  opus                                                              █│    │
 │    │      builder provider  ‹ claude ›                                                     █│    │
 │    │      builder model  opus                                                              █│    │
-│    │      reviewer provider  ‹ claude ›                                                    █│    │
-│    │      reviewer model  sonnet                                                           ││    │
-│    │      discovery provider  ‹ claude ›                                                   ││    │
-│    │      discover┌──────────────────── Unsaved changes ────────────── [ x ] ┐             ││    │
-│    │      orchestr│  Save -- apply every drafted change and close            │             ││    │
-│    │      orchestr│  Discard -- throw away the drafted changes and close     │             ││    │
+│    │      reviewer provider  ‹ claude ›                                                    ││    │
+│    │      reviewer┌──────────────────── Unsaved changes ────────────── [ x ] ┐             ││    │
+│    │      discover│  Save -- apply every drafted change and close            │             ││    │
+│    │      discover│  Discard -- throw away the drafted changes and close     │             ││    │
 │    │  ▾ Pipeline  │▶ Cancel -- back to the settings                          │             ││    │
 │    │      run mode│                                                          │             ││    │
 │    │▶     [x] plan│                                                          │             ││    │

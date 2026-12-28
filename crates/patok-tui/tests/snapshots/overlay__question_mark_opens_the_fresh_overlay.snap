@@ -26,8 +26,6 @@ expression: screen
 │    │      reviewer model  sonnet                                                            │    │
 │    │      discovery provider  ‹ claude ›                                                    │    │
 │    │      discovery model  opus                                                             │    │
-│    │      orchestrator provider  ‹ claude ›                                                 │    │
-│    │      orchestrator model  Provider default                                              │    │
 │    │  ▾ Pipeline                                                                            │    │
 │    │      run mode  ‹ sprint ›                                                              │    │
 │    │      [ ] plan enabled                                                                  │    │
@@ -59,6 +57,8 @@ expression: screen
 │    │      truecolor  ‹ auto ›                                                               │    │
 │    │      [x] preview wrap                                                                  │    │
 │    │      update channel  ‹ stable ›                                                        │    │
+│    │                                                                                        │    │
+│    │                                                                                        │    │
 │    │                                                                                        │    │
 │    │                                                                                        │    │
 │    │                                                                                        │    │

@@ -44,6 +44,12 @@
       "format": "uint64",
       "minimum": 0
     },
+    "discovery_extra_agents": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ExtraAgent"
+      }
+    },
     "discovery_model": {
       "type": [
         "string",
@@ -74,15 +80,6 @@
       "format": "uint64",
       "minimum": 0
     },
-    "orchestrator_model": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "orchestrator_provider": {
-      "$ref": "#/$defs/ProviderName"
-    },
     "pause_between_agents_secs": {
       "type": "integer",
       "format": "uint64",
@@ -102,6 +99,12 @@
       "description": "Whether a plan session runs before each builder session (T10.1).",
       "type": "boolean"
     },
+    "planner_extra_agents": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ExtraAgent"
+      }
+    },
     "planner_model": {
       "type": [
         "string",
@@ -110,6 +113,12 @@
     },
     "planner_provider": {
       "$ref": "#/$defs/ProviderName"
+    },
+    "research_extra_agents": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ExtraAgent"
+      }
     },
     "research_model": {
       "type": [
@@ -132,6 +141,12 @@
       "type": "integer",
       "format": "uint64",
       "minimum": 0
+    },
+    "reviewer_extra_agents": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ExtraAgent"
+      }
     },
     "reviewer_model": {
       "type": [
@@ -165,7 +180,10 @@
     "builder_provider",
     "reviewer_provider",
     "discovery_provider",
-    "orchestrator_provider",
+    "research_extra_agents",
+    "planner_extra_agents",
+    "reviewer_extra_agents",
+    "discovery_extra_agents",
     "run_mode",
     "stages",
     "skip_research_for_simple",
@@ -190,6 +208,24 @@
     "history_retention_days"
   ],
   "$defs": {
+    "ExtraAgent": {
+      "description": "One extra agent for a role: a provider and an optional model.\nThe model is `None` for the provider's default; empty string is stored\nas `None` (both mean the same).",
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider": {
+          "$ref": "#/$defs/ProviderName"
+        }
+      },
+      "required": [
+        "provider"
+      ]
+    },
     "ProviderName": {
       "description": "A provider name as written in config files:\ntrimmed, case-insensitive, aliases accepted.",
       "type": "string",

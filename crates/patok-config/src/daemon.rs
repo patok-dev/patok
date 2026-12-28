@@ -24,6 +24,15 @@ use patok_core::settings::{EnumSpelling, SettingValue, config_enum};
 
 use patok_core::pipeline::Stage;
 
+/// One extra agent for a role: a provider and an optional model.
+/// The model is `None` for the provider's default; empty string is stored
+/// as `None` (both mean the same).
+#[derive(Clone, Debug, PartialEq, Eq, JsonSchema)]
+pub struct ExtraAgent {
+    pub provider: ProviderName,
+    pub model: Option<String>,
+}
+
 config_enum! {
     /// The run mode.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, JsonSchema)]
@@ -113,6 +122,14 @@ pub(crate) struct RawStage {
     pub prompt: Option<String>,
 }
 
+/// An extra agent as written in one layer, before merging: each field may be absent,
+/// and a higher layer's entry overrides the whole list.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RawExtraAgent {
+    pub provider: Option<ProviderName>,
+    pub model: Option<String>,
+}
+
 /// What a field accepts; the persistence validator maps a submitted value onto the
 /// field's expected type through it. Lives beside the field table, whose entries pick
 /// each field's kind -- including the `FloatRange` bounds, read by both the on-disk
@@ -147,6 +164,8 @@ pub enum FieldKind {
     /// A known key of the other (composite) shape that the settings-change flow cannot
     /// write as a single value.
     Composite,
+    /// A list of extra agents for a role: `[{ provider = "codex" }, { provider = "claude", model = "opus" }]`.
+    Agents,
 }
 
 // The one place a daemon setting is declared (finding 10 of the structure review): the
@@ -166,7 +185,7 @@ pub enum FieldKind {
 // `expect "<warning noun>" default <expr>`, `float_range` tail
 // `range <min> ..= <max> default <expr>`, `enum` its enum type right after the key,
 // and no tail for
-// `opt_str`, `provider` and `stages`. A leading `//` documents
+// `opt_str`, `provider`, `stages` and `agents`. A leading `//` documents
 // the settings-struct field (and so the JSON schema); `label` adds the settings-overlay
 // row label; `help` adds the settings-overlay help text (absent means the overlay
 // shows no label or help for the key); `immediate` marks a field read at the point of
@@ -194,6 +213,7 @@ macro_rules! daemon_ty {
     (enum $ty:ident $($rest:tt)*) => ($ty);
     (provider $($rest:tt)*) => (ProviderName);
     (stages $($rest:tt)*) => (Vec<StageConfig>);
+    (agents $($rest:tt)*) => (Vec<ExtraAgent>);
 }
 
 /// The settings struct, accumulated one table entry at a time: each step appends the
@@ -226,6 +246,7 @@ macro_rules! daemon_settings {
 /// `None`).
 macro_rules! daemon_layer_ty {
     (stages $($rest:tt)*) => (Option<Vec<RawStage>>);
+    (agents $($rest:tt)*) => (Option<Vec<RawExtraAgent>>);
     (opt_str $($rest:tt)*) => (Option<String>);
     ($($rest:tt)*) => (Option<daemon_ty!($($rest)*)>);
 }
@@ -268,6 +289,16 @@ macro_rules! daemon_merge {
     ) => {
         daemon_merge! {
             merged [$($acc)* $f: merge_stages($lower.$f, $higher.$f),]
+            $lower, $higher, $($tail)*
+        }
+    };
+    (
+        merged [$($acc:tt)*] $lower:ident, $higher:ident,
+        [$(#[$doc:meta])* agents $f:ident $k:literal $($rest:tt)*]
+        $($tail:tt)*
+    ) => {
+        daemon_merge! {
+            merged [$($acc)* $f: $higher.$f.or($lower.$f),]
             $lower, $higher, $($tail)*
         }
     };
@@ -408,6 +439,23 @@ macro_rules! daemon_materialize {
             $layer, $($tail)*
         }
     };
+    (
+        settings [$($acc:tt)*] $layer:ident,
+        [$(#[$doc:meta])* agents $f:ident $k:literal $(label $l:literal)? $(help $h:literal)? $(immediate)?]
+        $($tail:tt)*
+    ) => {
+        daemon_materialize! {
+            settings [$($acc)*
+                $f: $layer.$f.map(|agents| {
+                    agents.into_iter().map(|a| ExtraAgent {
+                        provider: a.provider.unwrap_or_default(),
+                        model: a.model.filter(|m| !m.trim().is_empty()).map(|m| m.trim().to_string()),
+                    }).collect()
+                }).unwrap_or_default(),
+            ]
+            $layer, $($tail)*
+        }
+    };
 }
 
 /// The single-value key list: each step appends one entry's key (composite entries
@@ -421,6 +469,16 @@ macro_rules! daemon_names {
     (
         keys [$($acc:tt)*]
         [$(#[$doc:meta])* stages $f:ident $k:literal $($rest:tt)*]
+        $($tail:tt)*
+    ) => {
+        daemon_names! {
+            keys [$($acc)*]
+            $($tail)*
+        }
+    };
+    (
+        keys [$($acc:tt)*]
+        [$(#[$doc:meta])* agents $f:ident $k:literal $($rest:tt)*]
         $($tail:tt)*
     ) => {
         daemon_names! {
@@ -581,6 +639,15 @@ macro_rules! daemon_entry {
             continue;
         }
     };
+    (
+        parse, $layer:ident, $fields:ident, $key:ident, $value:ident, $errors:ident,
+        [$(#[$doc:meta])* agents $f:ident $k:literal $($rest:tt)*]
+    ) => {
+        if $key.as_str() == $k {
+            $layer.$f = $fields.extra_agents($key, $value, $errors);
+            continue;
+        }
+    };
     // The registry lookup.
     (
         kind, $name:ident,
@@ -643,6 +710,11 @@ macro_rules! daemon_entry {
         }
     };
     (kind, $name:ident, [$(#[$doc:meta])* stages $f:ident $k:literal $($rest:tt)*]) => {
+        if $name == $k {
+            return Some(FieldKind::Composite);
+        }
+    };
+    (kind, $name:ident, [$(#[$doc:meta])* agents $f:ident $k:literal $($rest:tt)*]) => {
         if $name == $k {
             return Some(FieldKind::Composite);
         }
@@ -917,8 +989,8 @@ macro_rules! daemon_table {
         }
 
         /// Every non-composite `[daemon]` key, in table order: exactly the fields the
-        /// settings-change flow can carry as a single value. The composite key (`stages`)
-        /// has no single-value shape, so the diff skips it.
+        /// settings-change flow can carry as a single value. The composite keys (`stages`,
+        /// `<role>_extra_agents`) have no single-value shape, so the diff skips them.
         ///
         /// Part of the cross-crate drift surface of finding 10: iterating this list,
         /// `patok-tui`'s drift test asserts every registry key has an overlay row and
@@ -1005,13 +1077,17 @@ daemon_table! {
         [opt_str builder_model "builder_model" label "builder model" help "The model the builder role runs on; empty uses the provider's default."],
         [opt_str reviewer_model "reviewer_model" label "reviewer model" help "The model the reviewer role runs on; empty uses the provider's default."],
         [opt_str discovery_model "discovery_model" label "discovery model" help "The model the discovery role runs on; empty uses the provider's default."],
-        [opt_str orchestrator_model "orchestrator_model" label "orchestrator model" help "The model the orchestrator role runs on; empty uses the provider's default."],
         [provider research_provider "research_provider" label "research provider" help "The provider the research role runs on. Applies at the next research session start."],
         [provider planner_provider "planner_provider" label "planner provider" help "The provider the planner role runs on. Applies at the next planner session start."],
         [provider builder_provider "builder_provider" label "builder provider" help "The provider the builder role runs on. Applies at the next builder session start."],
         [provider reviewer_provider "reviewer_provider" label "reviewer provider" help "The provider the reviewer role runs on. Applies at the next reviewer session start."],
         [provider discovery_provider "discovery_provider" label "discovery provider" help "The provider the discovery role runs on. Applies at the next discovery session start."],
-        [provider orchestrator_provider "orchestrator_provider" label "orchestrator provider" help "The provider the orchestrator role runs on. Applies at the next orchestrator session start."],
+        // Per-role extra agents (SPEC section 2): an array-of-tables list of `{provider, model?}` entries.
+        // Agent 1 is the `<role>_provider` / `<role>_model` pair above.
+        [agents research_extra_agents "research_extra_agents" help "Extra agents for the research role. Each entry: { provider = \"codex\", model = \"gpt-5\" }. A higher layer replaces the whole list; [] clears it. Duplicate (provider, model) pairs are warned and dropped (agent 1 always wins)."],
+        [agents planner_extra_agents "planner_extra_agents" help "Extra agents for the planner role. Each entry: { provider = \"codex\", model = \"gpt-5\" }. A higher layer replaces the whole list; [] clears it. Duplicate (provider, model) pairs are warned and dropped (agent 1 always wins)."],
+        [agents reviewer_extra_agents "reviewer_extra_agents" help "Extra agents for the reviewer role. Each entry: { provider = \"codex\", model = \"gpt-5\" }. A higher layer replaces the whole list; [] clears it. Duplicate (provider, model) pairs are warned and dropped (agent 1 always wins)."],
+        [agents discovery_extra_agents "discovery_extra_agents" help "Extra agents for the discovery role. Each entry: { provider = \"codex\", model = \"gpt-5\" }. A higher layer replaces the whole list; [] clears it. Duplicate (provider, model) pairs are warned and dropped (agent 1 always wins)."],
         // Pipeline flow (section 5).
         [enum run_mode "run_mode" RunMode label "run mode" help "sprint (default) or continuous. The running loop keeps the mode it started with; a change applies at the next run."],
         [stages stages "stages" help "The pipeline stage list. Only the review stage can be disabled: enabled = false on research, plan or build is ignored with a warning, and those stages still run."],
@@ -1114,6 +1190,101 @@ impl Fields<'_> {
             stages.push(entry);
         }
         Some(stages)
+    }
+
+    /// Parses a list of extra agents for a role (`[[daemon.<role>_extra_agents]]` or
+    /// inline array of tables). Wrong types fall back to the default with a warning;
+    /// unknown keys in an entry warn and are skipped; an entry missing a provider or
+    /// with an unrecognized provider name is skipped with a warning (and a hard error
+    /// for the unrecognized name). The caller (the `parse` arm of `daemon_entry!`)
+    /// passes `errors` through so an invalid provider value blocks runs.
+    fn extra_agents(
+        &mut self,
+        key: &str,
+        value: &toml::Value,
+        errors: &mut Vec<String>,
+    ) -> Option<Vec<RawExtraAgent>> {
+        let Some(entries) = value.as_array() else {
+            self.warnings.push(format!(
+                "{}: {}.{} must be an array of agent tables, got {}; using the default",
+                self.path.display(),
+                self.schema,
+                key,
+                value
+            ));
+            return None;
+        };
+        let mut agents = Vec::new();
+        for (index, entry) in entries.iter().enumerate() {
+            let Some(table) = entry.as_table() else {
+                self.warnings.push(format!(
+                    "{}: {}.{} entry {} must be a table, got {}; skipping it",
+                    self.path.display(),
+                    self.schema,
+                    key,
+                    index,
+                    entry
+                ));
+                continue;
+            };
+            let mut raw = RawExtraAgent {
+                provider: None,
+                model: None,
+            };
+            for (field, value) in table {
+                match field.as_str() {
+                    "provider" => {
+                        let Some(name) = value.as_str() else {
+                            self.warnings.push(format!(
+                                "{}: {}.{} entry {}: `provider` must be a string, got {}; skipping it",
+                                self.path.display(),
+                                self.schema,
+                                key,
+                                index,
+                                value
+                            ));
+                            continue;
+                        };
+                        match ProviderName::parse(name) {
+                            Some(provider) => raw.provider = Some(provider),
+                            None => {
+                                errors.push(format!(
+                                    "invalid config {}: {}.{}[{}].provider must be a provider name ({}), got {value}",
+                                    self.path.display(),
+                                    self.schema,
+                                    key,
+                                    index,
+                                    ProviderName::ACCEPTED_SPELLINGS
+                                ));
+                                continue;
+                            }
+                        }
+                    }
+                    "model" => {
+                        raw.model = self.free_string(
+                            &format!("{}.{}[{}].model", self.schema, key, index),
+                            value,
+                        );
+                    }
+                    other => {
+                        self.unknown(&format!("{}.{}[{}].key `{other}`", self.schema, key, index))
+                    }
+                }
+            }
+            // Skip entries without a provider
+            if raw.provider.is_none() {
+                self.warnings.push(format!(
+                    "{}: {}.{} entry {}: missing or invalid `provider`; skipping it",
+                    self.path.display(),
+                    self.schema,
+                    key,
+                    index
+                ));
+                continue;
+            }
+            agents.push(raw);
+        }
+        Some(agents)
     }
 }
 
@@ -1276,6 +1447,7 @@ pub fn load_daemon(
         }
     }
     model_selection_warnings(&settings, &mut warnings);
+    dedup_extra_agents(&mut settings, &mut warnings);
 
     DaemonConfig {
         settings,
@@ -1314,11 +1486,6 @@ fn model_selection_warnings(settings: &DaemonSettings, warnings: &mut Vec<String
             settings.discovery_provider,
             settings.discovery_model.as_deref().unwrap_or_default(),
         ),
-        (
-            "orchestrator_model",
-            settings.orchestrator_provider,
-            settings.orchestrator_model.as_deref().unwrap_or_default(),
-        ),
     ] {
         let Some(info) = provider.kind().map(ProviderKind::info) else {
             continue;
@@ -1329,6 +1496,97 @@ fn model_selection_warnings(settings: &DaemonSettings, warnings: &mut Vec<String
                 info.harness_name
             ));
         }
+    }
+    // Also warn for extra agents with a model on a provider without model selection.
+    for (key, agents) in [
+        ("research_extra_agents", &settings.research_extra_agents),
+        ("planner_extra_agents", &settings.planner_extra_agents),
+        ("reviewer_extra_agents", &settings.reviewer_extra_agents),
+        ("discovery_extra_agents", &settings.discovery_extra_agents),
+    ] {
+        for agent in agents {
+            let Some(info) = agent.provider.kind().map(ProviderKind::info) else {
+                continue;
+            };
+            if agent.model.as_deref().is_some_and(|m| !m.is_empty())
+                && !info.supports_model_selection
+            {
+                let model = agent.model.as_deref().unwrap_or_default();
+                warnings.push(format!(
+                    "`{key}[]` entry with provider `{}` and model `{model}` ignored: {} does not support model selection",
+                    agent.provider.as_str(),
+                    info.harness_name
+                ));
+            }
+        }
+    }
+}
+
+/// Deduplicates extra agents across agent 1 and the list: a pair is defined by
+/// (normalized_provider, normalized_model), where the normalized provider compares
+/// after parsing (so `mistral` equals `vibe`) and the normalized model is the trimmed
+/// string or absent/empty for the provider default. Agent 1 always wins (it is seeded
+/// first), and later entries in the list with the same pair are dropped with a warning.
+/// This runs after all layers are merged, so agent 1 and the list can come from
+/// different files.
+fn dedup_extra_agents(settings: &mut DaemonSettings, warnings: &mut Vec<String>) {
+    for (key, agent1_provider, agent1_model, extras) in [
+        (
+            "research_extra_agents",
+            settings.research_provider,
+            settings.research_model.as_deref(),
+            &mut settings.research_extra_agents,
+        ),
+        (
+            "planner_extra_agents",
+            settings.planner_provider,
+            settings.planner_model.as_deref(),
+            &mut settings.planner_extra_agents,
+        ),
+        (
+            "reviewer_extra_agents",
+            settings.reviewer_provider,
+            settings.reviewer_model.as_deref(),
+            &mut settings.reviewer_extra_agents,
+        ),
+        (
+            "discovery_extra_agents",
+            settings.discovery_provider,
+            settings.discovery_model.as_deref(),
+            &mut settings.discovery_extra_agents,
+        ),
+    ] {
+        let mut seen: Vec<(ProviderName, Option<String>)> = Vec::new();
+        // Seed with agent 1's effective pair: its provider and model (or None for default).
+        // Both are already normalized by parsing.
+        seen.push((
+            agent1_provider,
+            agent1_model
+                .map(|m| m.to_string())
+                .filter(|m| !m.is_empty()),
+        ));
+        // Retain only unseen extras.
+        extras.retain(|agent| {
+            let normalized_model = agent
+                .model
+                .as_deref()
+                .map(|m| m.trim().to_string())
+                .filter(|m| !m.is_empty());
+            let pair = (agent.provider, normalized_model.clone());
+            if seen.contains(&pair) {
+                warnings.push(format!(
+                    "`{key}[]` entry with provider `{}` and model {} is a duplicate and is ignored",
+                    agent.provider.as_str(),
+                    normalized_model
+                        .map(|m| format!("`{m}`"))
+                        .unwrap_or_else(|| "(default)".into())
+                ));
+                false
+            } else {
+                seen.push(pair);
+                true
+            }
+        });
     }
 }
 
@@ -1858,7 +2116,9 @@ enabled = false
             }
             FieldKind::Enum(accepted) => SettingValue::Str(accepted[accepted.len() - 1].into()),
             FieldKind::Provider => SettingValue::Str("codex".into()),
-            FieldKind::Composite => unreachable!("composite keys are not registry fields"),
+            FieldKind::Composite | FieldKind::Agents => {
+                unreachable!("composite keys are not registry fields")
+            }
         }
     }
 
@@ -1875,7 +2135,9 @@ enabled = false
             }
             FieldKind::Enum(accepted) => SettingValue::Str(accepted[0].into()),
             FieldKind::Provider => SettingValue::Str("claude".into()),
-            FieldKind::Composite => unreachable!("composite keys are not registry fields"),
+            FieldKind::Composite | FieldKind::Agents => {
+                unreachable!("composite keys are not registry fields")
+            }
         }
     }
 
@@ -2023,4 +2285,466 @@ enabled = false
         );
         assert_eq!(loaded.settings.confidence_threshold, 0.5);
     }
+
+    // ============ extra_agents tests ============
+
+    #[test]
+    fn both_toml_forms_parse_for_extra_agents() {
+        // Array-of-tables form
+        let loaded = load_project(
+            r#"[daemon]
+[[daemon.research_extra_agents]]
+provider = "codex"
+[[daemon.research_extra_agents]]
+provider = "claude"
+model = "opus"
+"#,
+        );
+        assert_eq!(loaded.settings.research_extra_agents.len(), 2);
+        assert_eq!(
+            loaded.settings.research_extra_agents[0].provider,
+            ProviderName::Codex
+        );
+        assert_eq!(loaded.settings.research_extra_agents[0].model, None);
+        assert_eq!(
+            loaded.settings.research_extra_agents[1].provider,
+            ProviderName::Claude
+        );
+        assert_eq!(
+            loaded.settings.research_extra_agents[1].model,
+            Some("opus".to_string())
+        );
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+
+        // Inline array form
+        let loaded = load_project(
+            r#"[daemon]
+research_extra_agents = [
+  { provider = "codex" },
+  { provider = "claude", model = "opus" },
+]
+"#,
+        );
+        assert_eq!(loaded.settings.research_extra_agents.len(), 2);
+        assert_eq!(
+            loaded.settings.research_extra_agents[0].provider,
+            ProviderName::Codex
+        );
+        assert_eq!(loaded.settings.research_extra_agents[0].model, None);
+        assert_eq!(
+            loaded.settings.research_extra_agents[1].provider,
+            ProviderName::Claude
+        );
+        assert_eq!(
+            loaded.settings.research_extra_agents[1].model,
+            Some("opus".to_string())
+        );
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    }
+
+    #[test]
+    fn extra_agents_default_to_empty_and_blank_model_is_none() {
+        let defaults = DaemonSettings::default();
+        assert!(defaults.research_extra_agents.is_empty());
+        assert!(defaults.planner_extra_agents.is_empty());
+        assert!(defaults.reviewer_extra_agents.is_empty());
+        assert!(defaults.discovery_extra_agents.is_empty());
+
+        let loaded = load_project("[daemon]\n");
+        assert!(loaded.settings.research_extra_agents.is_empty());
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+
+        // blank or absent model is None
+        let loaded = load_project(
+            r#"[daemon]
+[[daemon.research_extra_agents]]
+provider = "claude"
+model = ""
+[[daemon.research_extra_agents]]
+provider = "codex"
+"#,
+        );
+        // The first entry (claude with default model) is a duplicate of agent 1 (default is claude), so it's dropped
+        assert_eq!(loaded.settings.research_extra_agents.len(), 1);
+        assert_eq!(
+            loaded.settings.research_extra_agents[0].provider,
+            ProviderName::Codex
+        );
+        assert_eq!(loaded.settings.research_extra_agents[0].model, None);
+        // Only one warning for the duplicate
+        assert_eq!(loaded.warnings.len(), 1, "warnings: {:?}", loaded.warnings);
+        assert!(loaded.warnings[0].contains("is a duplicate"));
+    }
+
+    #[test]
+    fn dedup_drops_extra_equal_to_agent1() {
+        let loaded = load_project(
+            r#"[daemon]
+research_provider = "claude"
+research_model = "sonnet"
+[[daemon.research_extra_agents]]
+provider = "claude"
+model = "sonnet"
+"#,
+        );
+        assert_eq!(loaded.settings.research_extra_agents.len(), 0);
+        assert_eq!(loaded.warnings.len(), 1, "{:?}", loaded.warnings);
+        assert!(
+            loaded.warnings[0].contains("research_extra_agents[]"),
+            "{}",
+            loaded.warnings[0]
+        );
+        assert!(
+            loaded.warnings[0].contains("claude"),
+            "{}",
+            loaded.warnings[0]
+        );
+        assert!(
+            loaded.warnings[0].contains("is a duplicate"),
+            "{}",
+            loaded.warnings[0]
+        );
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    }
+
+    #[test]
+    fn dedup_drops_repeated_extra() {
+        let loaded = load_project(
+            r#"[daemon]
+research_provider = "claude"
+[[daemon.research_extra_agents]]
+provider = "codex"
+[[daemon.research_extra_agents]]
+provider = "codex"
+"#,
+        );
+        assert_eq!(loaded.settings.research_extra_agents.len(), 1);
+        assert_eq!(
+            loaded.settings.research_extra_agents[0].provider,
+            ProviderName::Codex
+        );
+        assert_eq!(loaded.warnings.len(), 1, "{:?}", loaded.warnings);
+        assert!(loaded.warnings[0].contains("research_extra_agents[]"));
+        assert!(loaded.warnings[0].contains("is a duplicate"));
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    }
+
+    #[test]
+    fn different_models_are_kept() {
+        let loaded = load_project(
+            r#"[daemon]
+research_provider = "claude"
+research_model = "sonnet"
+[[daemon.research_extra_agents]]
+provider = "claude"
+model = "opus"
+"#,
+        );
+        assert_eq!(loaded.settings.research_extra_agents.len(), 1);
+        assert_eq!(
+            loaded.settings.research_extra_agents[0].provider,
+            ProviderName::Claude
+        );
+        assert_eq!(
+            loaded.settings.research_extra_agents[0].model,
+            Some("opus".to_string())
+        );
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    }
+
+    #[test]
+    fn same_pair_in_different_roles_is_kept() {
+        let loaded = load_project(
+            r#"[daemon]
+[[daemon.research_extra_agents]]
+provider = "codex"
+[[daemon.planner_extra_agents]]
+provider = "codex"
+"#,
+        );
+        assert_eq!(loaded.settings.research_extra_agents.len(), 1);
+        assert_eq!(loaded.settings.planner_extra_agents.len(), 1);
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    }
+
+    #[test]
+    fn mistral_and_vibe_are_duplicates() {
+        let loaded = load_project(
+            r#"[daemon]
+research_provider = "vibe"
+[[daemon.research_extra_agents]]
+provider = "mistral"
+"#,
+        );
+        assert_eq!(loaded.settings.research_extra_agents.len(), 0);
+        assert_eq!(loaded.warnings.len(), 1, "{:?}", loaded.warnings);
+        assert!(loaded.warnings[0].contains("research_extra_agents[]"));
+        assert!(loaded.warnings[0].contains("is a duplicate"));
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    }
+
+    #[test]
+    fn two_vibe_entries_are_duplicates() {
+        let loaded = load_project(
+            r#"[daemon]
+research_provider = "claude"
+[[daemon.research_extra_agents]]
+provider = "vibe"
+[[daemon.research_extra_agents]]
+provider = "vibe"
+"#,
+        );
+        assert_eq!(loaded.settings.research_extra_agents.len(), 1);
+        assert_eq!(
+            loaded.settings.research_extra_agents[0].provider,
+            ProviderName::Vibe
+        );
+        assert_eq!(loaded.settings.research_extra_agents[0].model, None);
+        assert_eq!(loaded.warnings.len(), 1, "{:?}", loaded.warnings);
+        assert!(
+            loaded
+                .warnings
+                .iter()
+                .any(|w| w.contains("research_extra_agents[]") && w.contains("is a duplicate"))
+        );
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    }
+
+    #[test]
+    fn empty_and_absent_model_are_duplicates() {
+        let loaded = load_project(
+            r#"[daemon]
+research_provider = "claude"
+research_model = ""
+[[daemon.research_extra_agents]]
+provider = "claude"
+"#,
+        );
+        assert_eq!(loaded.settings.research_extra_agents.len(), 0);
+        assert_eq!(loaded.warnings.len(), 2, "{:?}", loaded.warnings);
+        assert!(
+            loaded
+                .warnings
+                .iter()
+                .any(|w| w.contains("research_extra_agents[]") && w.contains("is a duplicate"))
+        );
+        // research_model = "" also generates a warning
+        assert!(loaded.warnings.iter().any(|w| w.contains("research_model")));
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    }
+
+    #[test]
+    fn higher_layer_replaces_list() {
+        let project = tempfile::tempdir().unwrap();
+        let user = tempfile::tempdir().unwrap();
+        std::fs::write(
+            user.path().join("config.toml"),
+            r#"[daemon]
+[[daemon.research_extra_agents]]
+provider = "claude"
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            user.path().join("config.local.toml"),
+            r#"[daemon]
+research_extra_agents = [
+  { provider = "codex" },
+]
+"#,
+        )
+        .unwrap();
+        let loaded = load_daemon(
+            &ConfigFiles {
+                user_global: Some(user.path().join("config.toml")),
+                user_local: Some(user.path().join("config.local.toml")),
+            },
+            project.path(),
+            tempfile::tempdir().unwrap().path(),
+            &DaemonEnv::default(),
+        );
+        assert_eq!(loaded.settings.research_extra_agents.len(), 1);
+        assert_eq!(
+            loaded.settings.research_extra_agents[0].provider,
+            ProviderName::Codex
+        );
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    }
+
+    #[test]
+    fn empty_array_clears_list() {
+        let project = tempfile::tempdir().unwrap();
+        let user = tempfile::tempdir().unwrap();
+        std::fs::write(
+            user.path().join("config.toml"),
+            r#"[daemon]
+[[daemon.research_extra_agents]]
+provider = "claude"
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            user.path().join("config.local.toml"),
+            r#"[daemon]
+research_extra_agents = []
+"#,
+        )
+        .unwrap();
+        let loaded = load_daemon(
+            &ConfigFiles {
+                user_global: Some(user.path().join("config.toml")),
+                user_local: Some(user.path().join("config.local.toml")),
+            },
+            project.path(),
+            tempfile::tempdir().unwrap().path(),
+            &DaemonEnv::default(),
+        );
+        assert!(loaded.settings.research_extra_agents.is_empty());
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    }
+
+    #[test]
+    fn agent1_in_higher_layer_dedups_list_from_lower() {
+        let project = tempfile::tempdir().unwrap();
+        let user = tempfile::tempdir().unwrap();
+        std::fs::write(
+            user.path().join("config.toml"),
+            r#"[daemon]
+[[daemon.research_extra_agents]]
+provider = "claude"
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            user.path().join("config.local.toml"),
+            r#"[daemon]
+research_provider = "claude"
+"#,
+        )
+        .unwrap();
+        let loaded = load_daemon(
+            &ConfigFiles {
+                user_global: Some(user.path().join("config.toml")),
+                user_local: Some(user.path().join("config.local.toml")),
+            },
+            project.path(),
+            tempfile::tempdir().unwrap().path(),
+            &DaemonEnv::default(),
+        );
+        assert!(loaded.settings.research_extra_agents.is_empty());
+        assert_eq!(loaded.warnings.len(), 1, "{:?}", loaded.warnings);
+        assert!(loaded.warnings[0].contains("research_extra_agents[]"));
+        assert!(loaded.warnings[0].contains("is a duplicate"));
+    }
+
+    #[test]
+    fn bad_input_row_behaviors() {
+        // value is not an array
+        let loaded = load_project("[daemon]\nresearch_extra_agents = \"not an array\"\n");
+        assert!(loaded.settings.research_extra_agents.is_empty());
+        assert!(
+            loaded
+                .warnings
+                .iter()
+                .any(|w| w.contains("must be an array"))
+        );
+
+        // entry is not a table
+        let loaded = load_project(
+            r#"[daemon]
+research_extra_agents = ["not a table"]
+"#,
+        );
+        assert!(loaded.settings.research_extra_agents.is_empty());
+        assert!(
+            loaded
+                .warnings
+                .iter()
+                .any(|w| w.contains("must be a table"))
+        );
+
+        // provider missing
+        let loaded = load_project(
+            r#"[daemon]
+[[daemon.research_extra_agents]]
+model = "opus"
+"#,
+        );
+        assert!(loaded.settings.research_extra_agents.is_empty());
+        assert!(
+            loaded
+                .warnings
+                .iter()
+                .any(|w| w.contains("missing or invalid `provider`"))
+        );
+
+        // provider has wrong type
+        let loaded = load_project(
+            r#"[daemon]
+[[daemon.research_extra_agents]]
+provider = 123
+"#,
+        );
+        assert!(loaded.settings.research_extra_agents.is_empty());
+        assert!(
+            loaded
+                .warnings
+                .iter()
+                .any(|w| w.contains("must be a string"))
+        );
+
+        // unrecognized provider name
+        let loaded = load_project(
+            r#"[daemon]
+[[daemon.research_extra_agents]]
+provider = "not-a-provider"
+"#,
+        );
+        assert!(loaded.settings.research_extra_agents.is_empty());
+        assert_eq!(loaded.errors.len(), 1, "{:?}", loaded.errors);
+        assert!(loaded.errors[0].contains("must be a provider name"));
+
+        // unknown sub-key - use codex to avoid duplicate with default claude
+        let loaded = load_project(
+            r#"[daemon]
+[[daemon.research_extra_agents]]
+provider = "codex"
+unknown = "value"
+"#,
+        );
+        assert_eq!(loaded.settings.research_extra_agents.len(), 1);
+        assert!(loaded.warnings.iter().any(|w| w.contains("unknown key")));
+    }
+
+    #[test]
+    fn legacy_orchestrator_keys_and_builder_extra_agents_load_with_unknown_key_warnings() {
+        let loaded = load_project(
+            "[daemon]\norchestrator_provider = \"copilot\"\norchestrator_model = \"x\"\nbuilder_extra_agents = []\n",
+        );
+        assert_eq!(loaded.warnings.len(), 3, "{:?}", loaded.warnings);
+        assert!(
+            loaded
+                .warnings
+                .iter()
+                .any(|w| w.contains("ignoring unknown key daemon.orchestrator_provider"))
+        );
+        assert!(
+            loaded
+                .warnings
+                .iter()
+                .any(|w| w.contains("ignoring unknown key daemon.orchestrator_model"))
+        );
+        assert!(
+            loaded
+                .warnings
+                .iter()
+                .any(|w| w.contains("ignoring unknown key daemon.builder_extra_agents"))
+        );
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    }
+    // ============ end extra_agents tests ============
 }

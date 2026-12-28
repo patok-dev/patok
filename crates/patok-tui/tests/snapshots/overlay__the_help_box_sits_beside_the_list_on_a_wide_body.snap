@@ -20,12 +20,10 @@ expression: screen
 │      │      reviewer model  sonnet                                                       █│                                      ││      │
 │      │      discovery provider  ‹ claude ›                                               █│                                      ││      │
 │      │      discovery model  opus                                                        █│                                      ││      │
-│      │      orchestrator provider  ‹ claude ›                                            █│                                      ││      │
-│      │      orchestrator model  Provider default                                         █│                                      ││      │
 │      │  ▾ Pipeline                                                                       █│                                      ││      │
 │      │      run mode  ‹ sprint ›                                                         █│                                      ││      │
-│      │      [ ] plan enabled                                                             ││                                      ││      │
-│      │      [ ] skip research for simple                                                 ││                                      ││      │
+│      │      [ ] plan enabled                                                             █│                                      ││      │
+│      │      [ ] skip research for simple                                                 █│                                      ││      │
 │      │      [ ] skip review for simple                                                   ││                                      ││      │
 │      │      review confidence threshold  5                                               ││                                      ││      │
 │      │      review multipass threshold  8                                                ││                                      ││      │
@@ -34,7 +32,9 @@ expression: screen
 │      │      confidence threshold  0.5                                                    ││                                      ││      │
 │      │  ▾ Timeouts and pauses                                                            ││                                      ││      │
 │      │      agent timeout  600                                                           ││                                      ││      │
-│      │      pause between tasks  10                                                      │└──────────────────────────────────────┘│      │
+│      │      pause between tasks  10                                                      ││                                      ││      │
+│      │      pause between agents  3                                                      ││                                      ││      │
+│      │      pause between cycles  30                                                     │└──────────────────────────────────────┘│      │
 │      │                                                                                                                            │      │
 │      │ ↑↓ move · Enter/Space edit · ←→ fold/cycle                                                                   [ Esc ] Close │      │
 │      └────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘      │

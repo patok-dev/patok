@@ -17,16 +17,16 @@ expression: screen
 │    │      builder provider  ‹ claude ›                                                     █│    │
 │    │      builder model  opus                                                              █│    │
 │    │      reviewer provider  ‹ claude ›                                                    █│    │
-│    │      reviewer model  sonnet                                                           ││    │
+│    │      reviewer model  sonnet                                                           █│    │
 │    │      discovery provider  ‹ claude ›                                                   ││    │
 │    │      discovery model  opus                                                            ││    │
-│    │      orchestrator provider  ‹ claude ›                                                ││    │
-│    │      orchestrator model  Provider default                                             ││    │
 │    │▶ ▸ Pipeline                                                                           ││    │
 │    │  ▾ Timeouts and pauses                                                                ││    │
 │    │      agent timeout  600                                                               ││    │
 │    │      pause between tasks  10                                                          ││    │
 │    │      pause between agents  3                                                          ││    │
+│    │      pause between cycles  30                                                         ││    │
+│    │      engine idle timeout  1800                                                        ││    │
 │    │┌────────────────────────────────────── Pipeline ──────────────────────────────────────┐│    │
 │    ││How tasks flow through the pipeline: which stages may be skipped for simple tasks, how││    │
 │    ││the reviewer is scheduled, and how its findings are triaged.                          ││    │

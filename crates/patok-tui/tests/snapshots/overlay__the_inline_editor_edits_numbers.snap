@@ -7,10 +7,10 @@ expression: "draw(&app, W, H)"
 │no output yet                                                                                     │
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
-│    │      discovery provider  ‹ claude ›                                                   ││    │
-│    │      discovery model  opus                                                            ││    │
-└────│      orchestrator provider  ‹ claude ›                                                ││────┘
-┌ Tas│      orchestrator model  Provider default                                             ││────┐
+│    │      reviewer provider  ‹ claude ›                                                    ││    │
+│    │      reviewer model  sonnet                                                           ││    │
+└────│      discovery provider  ‹ claude ›                                                   ││────┘
+┌ Tas│      discovery model  opus                                                            ││────┐
 │○ T1│  ▾ Pipeline                                                                           █│    │
 │    │      run mode  ‹ sprint ›                                                             █│    │
 │    │      [ ] plan enabled                                                                 █│    │
@@ -19,7 +19,7 @@ expression: "draw(&app, W, H)"
 │    │      review confidence threshold  5                                                   █│    │
 │    │      review multipass threshold  8                                                    █│    │
 │    │      [ ] batch review                                                                 █│    │
-│    │      [ ] review in loop                                                               ││    │
+│    │      [ ] review in loop                                                               █│    │
 │    │      confidence threshold  0.5                                                        ││    │
 │    │  ▾ Timeouts and pauses                                                                ││    │
 │    │▶     agent timeout  600                                                               ││    │

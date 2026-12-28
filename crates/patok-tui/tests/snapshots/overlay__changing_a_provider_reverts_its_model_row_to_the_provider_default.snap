@@ -15,18 +15,18 @@ expression: screen
 │    │      planner provider  ‹ claude ›                                                     █│    │
 │    │      planner model  opus                                                              █│    │
 │    │▶     builder provider  ‹ codex ›                                                      █│    │
-│    │      builder model  Provider default                                                  ││    │
+│    │      builder model  Provider default                                                  █│    │
 │    │      reviewer provider  ‹ claude ›                                                    ││    │
 │    │      reviewer model  sonnet                                                           ││    │
 │    │      discovery provider  ‹ claude ›                                                   ││    │
 │    │      discovery model  opus                                                            ││    │
-│    │      orchestrator provider  ‹ claude ›                                                ││    │
-│    │      orchestrator model  Provider default                                             ││    │
 │    │  ▾ Pipeline                                                                           ││    │
 │    │      run mode  ‹ sprint ›                                                             ││    │
 │    │      [ ] plan enabled                                                                 ││    │
 │    │      [ ] skip research for simple                                                     ││    │
 │    │      [ ] skip review for simple                                                       ││    │
+│    │      review confidence threshold  5                                                   ││    │
+│    │      review multipass threshold  8                                                    ││    │
 │    │┌────────────────────────────────── builder provider ──────────────────────────────────┐│    │
 │    ││The provider the builder role runs on. Applies at the next builder session start.     ││    │
 │    ││                                                                                      ││    │

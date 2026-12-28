@@ -100,7 +100,7 @@ fn validate(
         )))
     };
     match (kind, value) {
-        (FieldKind::Composite, _) => Err(PersistError::new(format!(
+        (FieldKind::Composite | FieldKind::Agents, _) => Err(PersistError::new(format!(
             "{schema}.{name} cannot be changed as a single value through the settings change flow"
         ))),
         // Unset is accepted for every registered field: it removes the key.

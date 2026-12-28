@@ -43,9 +43,43 @@ override file stay there and still win; remove them to use the user-wide value.
 
 ## Models
 
-Each role (`research`, `planner`, `builder`, `reviewer`, `discovery`, `orchestrator`) has
+Each role (`research`, `planner`, `builder`, `reviewer`, `discovery`) has
 a `<role>_provider` and a `<role>_model`. An empty model, which is the default, means the
 provider's own default model.
+
+### Extra agents per role
+
+In addition to the main agent 1 for each role (configured by `<role>_provider` and
+`<role>_model`), you can configure extra agents for the research, planner, reviewer and
+discovery roles via `<role>_extra_agents`. The builder role has no extra agents.
+
+The value is an array of tables:
+
+```toml
+[daemon]
+research_extra_agents = [
+  { provider = "codex" },
+  { provider = "claude", model = "opus" },
+]
+```
+
+The inline form is equivalent to the array-of-tables form `[[daemon.research_extra_agents]]`.
+
+Each extra agent entry needs a `provider` field; the `model` field is optional and
+defaults to the provider's default when absent or empty. Agent 1 (the main `<role>_provider`
+/ `<role>_model` pair) always runs first; the extra agents follow in the order they
+appear in the list.
+
+**Uniqueness:** Duplicate (provider, effective-model) pairs are detected after all config
+layers are merged, with agent 1 always winning. A duplicate extra agent is warned about
+and ignored (not an error, so changing agent 1 in an overlay does not block runs). The
+provider is compared after parsing (so `mistral` equals `vibe`), and the model is
+trimmed, with empty/absent meaning the provider default.
+
+**Layering:** A higher layer replaces the entire list; an empty array `[]` clears it.
+
+Note: The extra agents do not run yet. This is a configuration-only feature for now.
+The lists are edited by hand for now; the settings overlay will support them in a later task.
 
 | Harness     | Model selection | Discovery                |
 | ----------- | --------------- | ------------------------ |

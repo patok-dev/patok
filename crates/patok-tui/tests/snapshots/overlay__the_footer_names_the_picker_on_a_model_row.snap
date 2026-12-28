@@ -15,18 +15,18 @@ expression: screen
 │    │      planner provider  ‹ claude ›                                                     █│    │
 │    │      planner model  opus                                                              █│    │
 │    │      builder provider  ‹ claude ›                                                     █│    │
-│    │▶     builder model  opus                                                              ││    │
+│    │▶     builder model  opus                                                              █│    │
 │    │      reviewer provider  ‹ claude ›                                                    ││    │
 │    │      reviewer model  sonnet                                                           ││    │
 │    │      discovery provider  ‹ claude ›                                                   ││    │
 │    │      discovery model  opus                                                            ││    │
-│    │      orchestrator provider  ‹ claude ›                                                ││    │
-│    │      orchestrator model  Provider default                                             ││    │
 │    │  ▾ Pipeline                                                                           ││    │
 │    │      run mode  ‹ sprint ›                                                             ││    │
 │    │      [ ] plan enabled                                                                 ││    │
 │    │      [ ] skip research for simple                                                     ││    │
 │    │      [ ] skip review for simple                                                       ││    │
+│    │      review confidence threshold  5                                                   ││    │
+│    │      review multipass threshold  8                                                    ││    │
 │    │┌─────────────────────────────────── builder model ────────────────────────────────────┐│    │
 │    ││The model the builder role runs on; empty uses the provider's default.                ││    │
 │    ││                                                                                      ││    │

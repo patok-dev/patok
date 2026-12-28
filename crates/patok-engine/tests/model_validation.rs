@@ -12,10 +12,10 @@ use patok_providers::mock::MockProvider;
 use patok_providers::{DiscoveredModel, ModelCache};
 use support::{Fixture, collect_until};
 
-const ALL_CLAUDE: &str = "research_provider = \"claude\"\nplanner_provider = \"claude\"\nbuilder_provider = \"claude\"\nreviewer_provider = \"claude\"\ndiscovery_provider = \"claude\"\norchestrator_provider = \"claude\"\nbuilder_model = \"opus\"\n";
+const ALL_CLAUDE: &str = "research_provider = \"claude\"\nplanner_provider = \"claude\"\nbuilder_provider = \"claude\"\nreviewer_provider = \"claude\"\ndiscovery_provider = \"claude\"\nbuilder_model = \"opus\"\n";
 
-const ALL_CODEX: &str = "research_provider = \"codex\"\nplanner_provider = \"codex\"\nbuilder_provider = \"codex\"\nreviewer_provider = \"codex\"\ndiscovery_provider = \"codex\"\norchestrator_provider = \"codex\"\nbuilder_model = \"gpt-5\"\n";
-const ALL_VIBE: &str = "research_provider = \"vibe\"\nplanner_provider = \"vibe\"\nbuilder_provider = \"vibe\"\nreviewer_provider = \"vibe\"\ndiscovery_provider = \"vibe\"\norchestrator_provider = \"vibe\"\n";
+const ALL_CODEX: &str = "research_provider = \"codex\"\nplanner_provider = \"codex\"\nbuilder_provider = \"codex\"\nreviewer_provider = \"codex\"\ndiscovery_provider = \"codex\"\nbuilder_model = \"gpt-5\"\n";
+const ALL_VIBE: &str = "research_provider = \"vibe\"\nplanner_provider = \"vibe\"\nbuilder_provider = \"vibe\"\nreviewer_provider = \"vibe\"\ndiscovery_provider = \"vibe\"\n";
 
 fn catalog_events(events: &[EngineEvent]) -> Vec<ProviderCatalog> {
     events

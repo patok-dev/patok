@@ -553,10 +553,9 @@ impl SessionContext {
                 self.settings.discovery_provider,
                 &self.settings.discovery_model,
             ),
-            AgentRole::Orchestrator => (
-                self.settings.orchestrator_provider,
-                &self.settings.orchestrator_model,
-            ),
+            // The orchestrator role has no settings of its own; its agent 1 is always
+            // the session's own provider (the builder's provider).
+            AgentRole::Orchestrator => return (self.provider.clone(), None),
         };
         let selectable = name
             .kind()

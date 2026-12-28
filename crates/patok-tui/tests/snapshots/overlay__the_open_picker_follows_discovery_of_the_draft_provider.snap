@@ -15,18 +15,18 @@ expression: screen
 │    │      planner provider  ‹ claude ›                                                     █│    │
 │    │      planner model  opus                                                              █│    │
 │    │      builder provider  ‹ codex ›                                                      █│    │
-│    │▶     builder model  Provider default                                                  ││    │
+│    │▶     builder model  Provider default                                                  █│    │
 │    │      reviewer provider  ‹ claude ›                                                    ││    │
 │    │      reviewer model  sonnet                                                           ││    │
 │    │      discover┌───────────────────── Model · codex ─────────────── [ x ] ┐             ││    │
 │    │      discover│ Discovering models...                                    │             ││    │
-│    │      orchestr│▶ Provider default  (current)                             │             ││    │
-│    │      orchestr│  Custom...                                               │             ││    │
-│    │  ▾ Pipeline  │                                                          │             ││    │
-│    │      run mode│ ↑↓/jk move              [ Enter ] Select  [ Esc ] Cancel │             ││    │
-│    │      [ ] plan└──────────────────────────────────────────────────────────┘             ││    │
-│    │      [ ] skip research for simple                                                     ││    │
-│    │      [ ] skip review for simple                                                       ││    │
+│    │  ▾ Pipeline  │▶ Provider default  (current)                             │             ││    │
+│    │      run mode│  Custom...                                               │             ││    │
+│    │      [ ] plan│                                                          │             ││    │
+│    │      [ ] skip│ ↑↓/jk move              [ Enter ] Select  [ Esc ] Cancel │             ││    │
+│    │      [ ] skip└──────────────────────────────────────────────────────────┘             ││    │
+│    │      review confidence threshold  5                                                   ││    │
+│    │      review multipass threshold  8                                                    ││    │
 │    │┌─────────────────────────────────── builder model ────────────────────────────────────┐│    │
 │    ││The model the builder role runs on; empty uses the provider's default.                ││    │
 │    ││                                                                                      ││    │

@@ -124,7 +124,9 @@ pub(crate) fn overlay_kind(kind: &CoreFieldKind) -> FieldKind {
         CoreFieldKind::Str | CoreFieldKind::OptStr | CoreFieldKind::FreeStr => FieldKind::Text,
         CoreFieldKind::Enum(accepted) => FieldKind::Enum(accepted),
         CoreFieldKind::Provider => FieldKind::Enum(ProviderName::SPELLINGS),
-        CoreFieldKind::Composite => unreachable!("composite keys are not registry fields"),
+        CoreFieldKind::Composite | CoreFieldKind::Agents => {
+            unreachable!("composite keys are not registry fields")
+        }
     }
 }
 
@@ -192,8 +194,6 @@ static PROVIDER_SECTION: LazyLock<Vec<Row>> = LazyLock::new(|| {
         model_row("reviewer_model", "reviewer_provider"),
         daemon_row("discovery_provider"),
         model_row("discovery_model", "discovery_provider"),
-        daemon_row("orchestrator_provider"),
-        model_row("orchestrator_model", "orchestrator_provider"),
     ]
 });
 
@@ -1905,14 +1905,7 @@ mod tests {
         readout
     }
 
-    const ROLES: [&str; 6] = [
-        "research",
-        "planner",
-        "builder",
-        "reviewer",
-        "discovery",
-        "orchestrator",
-    ];
+    const ROLES: [&str; 5] = ["research", "planner", "builder", "reviewer", "discovery"];
 
     fn shown(overlay: &SettingsOverlay, field: &str) -> bool {
         overlay

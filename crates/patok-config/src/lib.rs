@@ -23,8 +23,8 @@ mod spelling_tests;
 mod tui;
 
 pub use daemon::{
-    AcceptPolicy, DAEMON_FIELDS, DaemonConfig, DaemonEnv, DaemonSettings, FieldKind, RunMode,
-    StageConfig, daemon_field, daemon_field_value, daemon_help, daemon_label, load_daemon,
+    AcceptPolicy, DAEMON_FIELDS, DaemonConfig, DaemonEnv, DaemonSettings, ExtraAgent, FieldKind,
+    RunMode, StageConfig, daemon_field, daemon_field_value, daemon_help, daemon_label, load_daemon,
 };
 use patok_providers::ProviderName;
 pub use persist::{

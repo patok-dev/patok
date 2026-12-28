@@ -7,19 +7,19 @@ expression: screen
 │no output yet                                                                                     │
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
-│    │      shell version: 0.0.0                                                             █│    │
-│    │      research provider  ‹ claude ›                                                    █│    │
-└────│      research model  sonnet                                                           █│────┘
-┌ Tas│      planner provider  ‹ claude ›                                                     █│────┐
-│○ T1│      planner model  opus                                                              █│    │
+│    │  ▾ Provider and model                                                                 █│    │
+│    │      engine version: 0.1.0                                                            █│    │
+└────│      shell version: 0.0.0                                                             █│────┘
+┌ Tas│      research provider  ‹ claude ›                                                    █│────┐
+│○ T1│      research model  sonnet                                                           █│    │
+│    │      planner provider  ‹ claude ›                                                     █│    │
+│    │      planner model  opus                                                              █│    │
 │    │      builder provider  ‹ claude ›                                                     █│    │
 │    │      builder model  opus                                                              █│    │
-│    │      reviewer provider  ‹ claude ›                                                    █│    │
+│    │      reviewer provider  ‹ claude ›                                                    ││    │
 │    │      reviewer model  sonnet                                                           ││    │
 │    │      discovery provider  ‹ claude ›                                                   ││    │
 │    │      discovery model  opus                                                            ││    │
-│    │      orchestrator provider  ‹ claude ›                                                ││    │
-│    │      orchestrator model  Provider default                                             ││    │
 │    │  ▾ Pipeline                                                                           ││    │
 │    │      run mode  ‹ sprint ›                                                             ││    │
 │    │▶     [x] plan enabled                                                                 ││    │
