@@ -126,7 +126,7 @@ pub(crate) fn render_settings_overlay(frame: &mut Frame, app: &App) {
     // A model row that opens the model picker says so (T4.4); overridden rows are read-only.
     let edit = match app.overlay.focused() {
         Entry::Row(row) if app.override_source(row.schema, row.key).is_some() => "read-only",
-        Entry::Row(row) if app.overlay.model_provider(row).is_some() => "Enter/Space pick model",
+        Entry::Row(row) if app.overlay.model_provider(&row).is_some() => "Enter/Space pick model",
         _ => "Enter/Space edit",
     };
     render_modal_footer(
@@ -199,7 +199,7 @@ pub(crate) fn render_settings_confirm(frame: &mut Frame, app: &App) {
 pub(super) fn settings_row_line(
     app: &App,
     index: usize,
-    entry: &Entry<&'static Row>,
+    entry: &Entry<Row>,
     width: usize,
 ) -> Line<'static> {
     let theme = app.theme();
@@ -318,6 +318,34 @@ pub(super) fn settings_row_line(
                     }
                     Line::from(spans)
                 }
+                FieldKind::Agents => {
+                    // List row for agents
+                    let count = match setting_display_value(app, row.key) {
+                        Some(SettingValue::Agents(agents)) => agents.len(),
+                        _ => 0,
+                    };
+                    let label = if is_overridden {
+                        let count_str = if count == 0 { "none".to_string() } else { count.to_string() };
+                        format!("{row_marker}{}  {} · {}", row.label, count_str, suffix)
+                    } else {
+                        let hint = if count == 0 { "none · Enter to add" } else { &format!("{} · Enter to add", count) };
+                        format!("{row_marker}{}  {}", row.label, hint)
+                    };
+                    Line::from(label)
+                }
+                FieldKind::RemoveAgent => {
+                    // Remove row for an agent
+                    let label = if let Some(agent) = row.agent {
+                        if is_overridden {
+                            format!("{row_marker}remove agent {}  {}", agent.index + 1, suffix)
+                        } else {
+                            format!("{row_marker}remove agent {}", agent.index + 1)
+                        }
+                    } else {
+                        format!("{row_marker}remove agent")
+                    };
+                    Line::from(label)
+                }
             }
         }
     };
@@ -347,7 +375,7 @@ pub(super) fn setting_display_value(app: &App, key: &str) -> Option<SettingValue
         .iter()
         .flat_map(|section| section.rows.iter())
         .find(|row| row.key == key)?;
-    app.setting_value(Entry::Row(row))
+    app.setting_value(Entry::Row(*row))
 }
 
 /// An enum row's current choice, defaulting to the cycle's first value.

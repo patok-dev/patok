@@ -10,4 +10,4 @@ pub use spelling::EnumSpelling;
 // patok-core owns (the agent role, the pipeline stage, the update channel).
 // `#[macro_export]` also places them at the crate root.
 pub use crate::{config_enum, config_enum_aliased};
-pub use value::{ApplyTiming, SettingValue};
+pub use value::{AgentEntry, ApplyTiming, SettingValue};

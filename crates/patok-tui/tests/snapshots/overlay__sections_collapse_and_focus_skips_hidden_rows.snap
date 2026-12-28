@@ -7,12 +7,12 @@ expression: screen
 │no output yet                                                                                     │
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
-│    │      builder model  opus                                                              ││    │
-│    │      reviewer provider  ‹ claude ›                                                    ││    │
-└────│      reviewer model  sonnet                                                           ││────┘
-┌ Tas│      discovery provider  ‹ claude ›                                                   ││────┐
-│○ T1│      discovery model  opus                                                            █│    │
-│    │  ▾ Pipeline                                                                           █│    │
+│    │      reviewer model  sonnet                                                           ││    │
+│    │      reviewer extra agents  none · Enter to add                                       ││    │
+└────│      discovery provider  ‹ claude ›                                                   ││────┘
+┌ Tas│      discovery model  opus                                                            ││────┐
+│○ T1│      discovery extra agents  none · Enter to add                                      ││    │
+│    │  ▾ Pipeline                                                                           ││    │
 │    │      run mode  ‹ sprint ›                                                             █│    │
 │    │      [ ] plan enabled                                                                 █│    │
 │    │      [ ] skip research for simple                                                     █│    │

@@ -20,16 +20,14 @@
 //! Adding a daemon setting is the `daemon_table!` entry in `patok-config`, the proto
 //! oneof field, and one line in the list below -- nothing else on the wire.
 
-use patok_config::{
-    AcceptPolicy as CoreAcceptPolicy, EnumSpelling, RunMode as CoreRunMode, SettingValue,
-};
+use patok_config::{AgentEntry, AcceptPolicy as CoreAcceptPolicy, EnumSpelling, RunMode as CoreRunMode, SettingValue};
 use patok_core::event::{CatalogModel, ModelCatalogStatus, ProviderCatalog};
 use patok_proto::command_request;
 use patok_proto::settings_change::Change;
 use patok_proto::{
-    AcceptPolicy, CatalogModel as ProtoCatalogModel, DiscoverModels,
-    ModelCatalogStatus as ProtoModelCatalogStatus, Provider, ProviderModelCatalog, Role, RoleModel,
-    RoleProvider, RunMode,
+    AcceptPolicy, CatalogModel as ProtoCatalogModel, DiscoverModels, ExtraAgentEntry,
+    ModelCatalogStatus as ProtoModelCatalogStatus, Provider, ProviderModelCatalog, Role,
+    RoleExtraAgents, RoleModel, RoleProvider, RunMode,
 };
 use patok_providers::ProviderName;
 
@@ -182,6 +180,18 @@ macro_rules! wire_from_proto {
                 format!("{}_provider", role_name(of(role.role))),
                 $str(provider_name(of(role.provider))),
             ),
+            Change::RoleExtraAgents(agents) => {
+                let role_name = role_name(of(agents.role));
+                let agents_list: Vec<AgentEntry> = agents
+                    .agents
+                    .iter()
+                    .map(|a| AgentEntry {
+                        provider: provider_name(of(a.provider)).to_string(),
+                        model: a.model.clone(),
+                    })
+                    .collect();
+                (format!("{}_extra_agents", role_name), SettingValue::Agents(agents_list))
+            }
             $($acc)*
         }
     };
@@ -255,7 +265,7 @@ macro_rules! wire_from_proto {
             $($rest)*
         }
     };
-    // The per-role entries carry no per-entry data: the two arms above cover them.
+    // The per-role entries carry no per-entry data: the arms above cover them.
     (
         $str:ident, $change:ident, arms [$($acc:tt)*]
         [role_model $k:literal] $($rest:tt)*
@@ -265,6 +275,12 @@ macro_rules! wire_from_proto {
     (
         $str:ident, $change:ident, arms [$($acc:tt)*]
         [role_provider $k:literal] $($rest:tt)*
+    ) => {
+        wire_from_proto! { $str, $change, arms [$($acc)*] $($rest)* }
+    };
+    (
+        $str:ident, $change:ident, arms [$($acc:tt)*]
+        [role_agents $k:literal] $($rest:tt)*
     ) => {
         wire_from_proto! { $str, $change, arms [$($acc)*] $($rest)* }
     };
@@ -396,6 +412,43 @@ macro_rules! wire_to_proto {
             $($rest)*
         }
     };
+    (
+        $field:ident, $value:ident, $boolean:ident, $uint:ident, $string:ident, $wrong:ident,
+        arms [$($acc:tt)*]
+        [role_agents $k:literal] $($rest:tt)*
+    ) => {
+        wire_to_proto! {
+            $field, $value, $boolean, $uint, $string, $wrong,
+            arms [$($acc)*
+                $k => {
+                    // Extract the role name from the field name by removing "_extra_agents" suffix
+                    let role_str = &$field[..$field.len() - 13];
+                    let agents = match $value {
+                        SettingValue::Agents(list) => list,
+                        _ => return $wrong("a list of agents"),
+                    };
+                    let mut proto_agents = Vec::with_capacity(agents.len());
+                    for a in agents {
+                        match provider_of(&a.provider) {
+                            Ok(provider) => {
+                                proto_agents.push(ExtraAgentEntry {
+                                    provider: provider.into(),
+                                    model: a.model,
+                                });
+                            }
+                            Err(_) => return $wrong("a valid provider"),
+                        }
+                    }
+                    let role = role_of(role_str)?;
+                    Change::RoleExtraAgents(RoleExtraAgents {
+                        role: role as i32,
+                        agents: proto_agents,
+                    })
+                },
+            ]
+            $($rest)*
+        }
+    };
 }
 
 /// The settings-change wire table: the one key-to-case list both directions are
@@ -470,6 +523,12 @@ daemon_wire_table! {
         [role_provider "builder_provider"]
         [role_provider "reviewer_provider"]
         [role_provider "discovery_provider"]
+        // Per-role extra agents (SPEC section 2).
+        [role_agents "research_extra_agents"]
+        [role_agents "planner_extra_agents"]
+        [role_agents "builder_extra_agents"]
+        [role_agents "reviewer_extra_agents"]
+        [role_agents "discovery_extra_agents"]
         // Run modes and pipeline flow (proto section 3.5).
         [run_mode "run_mode" RunMode]
         [bool "skip_research_for_simple" SkipResearchForSimple]

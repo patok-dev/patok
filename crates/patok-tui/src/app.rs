@@ -232,7 +232,7 @@ pub enum DialogKind {
 /// opened from, so a choice knows its draft key and `Custom` can open the
 /// inline editor on that row.
 pub(crate) struct ModelPickerState {
-    pub(crate) row: &'static Row,
+    pub(crate) row: Row,
     pub(crate) picker: ModelPicker,
 }
 
@@ -1015,7 +1015,7 @@ impl App {
     /// the catalog events; a `Ready` or `Pending` catalog needs no request.
     pub(crate) fn open_model_picker(
         &mut self,
-        row: &'static Row,
+        row: Row,
         provider: &str,
         current: &str,
     ) -> Action {
@@ -1074,10 +1074,36 @@ impl App {
     /// edits drafts, not the live settings), otherwise the engine-reported readout
     /// for daemon fields and the shell's tui mirror for tui fields (`truecolor` as
     /// its auto/on/off choice).
-    pub(crate) fn setting_value(&self, entry: Entry<&'static Row>) -> Option<SettingValue> {
+    pub(crate) fn setting_value(&self, entry: Entry<Row>) -> Option<SettingValue> {
         let Entry::Row(row) = entry else {
             return None;
         };
+        
+        // For agent sub-rows, return the specific agent's field
+        if let Some(agent) = row.agent {
+            let agents = if let Some(draft) = self.overlay.drafts.get(row.key) {
+                match draft {
+                    SettingValue::Agents(list) => list,
+                    _ => return None,
+                }
+            } else if let Some(SettingValue::Agents(list)) = self.settings.get(row.key) {
+                list
+            } else {
+                return None;
+            };
+            
+            let agent_entry = agents.get(agent.index)?;
+            return match agent.part {
+                crate::overlay::AgentPart::Provider => {
+                    Some(SettingValue::Str(agent_entry.provider.clone()))
+                }
+                crate::overlay::AgentPart::Model => {
+                    Some(SettingValue::Str(agent_entry.model.clone()))
+                }
+                crate::overlay::AgentPart::Remove => None,
+            };
+        }
+        
         if let Some(draft) = self.overlay.drafts.get(row.key) {
             return Some(draft_display(row.key, draft));
         }

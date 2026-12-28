@@ -12,21 +12,21 @@ expression: screen
 └────│      shell version: 0.0.0                                                             █│────┘
 ┌ Tas│      research provider  ‹ claude ›                                                    █│────┐
 │○ T1│▶     research model  sonnet                                                           █│    │
+│    │      research extra agents  none · Enter to add                                       █│    │
 │    │      planner provider  ‹ claude ›                                                     █│    │
 │    │      planner model  opus                                                              █│    │
-│    │      builder provider  ‹ claude ›                                                     █│    │
-│    │      builder model  opus                                                              █│    │
-│    │      reviewer provider  ‹ claude ›                                                    ││    │
-│    │      reviewer model  sonnet                                                           ││    │
-│    │      discover┌───────────────────── Model · claude ────────────── [ x ] ┐             ││    │
-│    │      discover│ Discovering models...                                    │             ││    │
-│    │  ▾ Pipeline  │  Provider default                                        │             ││    │
-│    │      run mode│▶ sonnet            (current)                             │             ││    │
-│    │      [ ] plan│  Custom...                                               │             ││    │
-│    │      [ ] skip│ ↑↓/jk move              [ Enter ] Select  [ Esc ] Cancel │             ││    │
-│    │      [ ] skip└──────────────────────────────────────────────────────────┘             ││    │
-│    │      review confidence threshold  5                                                   ││    │
-│    │      review multipass threshold  8                                                    ││    │
+│    │      planner extra agents  none · Enter to add                                        ││    │
+│    │      builder provider  ‹ claude ›                                                     ││    │
+│    │      builder model  opus                                                              ││    │
+│    │      builder ┌───────────────────── Model · claude ────────────── [ x ] ┐             ││    │
+│    │      reviewer│ Discovering models...                                    │             ││    │
+│    │      reviewer│  Provider default                                        │             ││    │
+│    │      reviewer│▶ sonnet            (current)                             │             ││    │
+│    │      discover│  Custom...                                               │             ││    │
+│    │      discover│ ↑↓/jk move              [ Enter ] Select  [ Esc ] Cancel │             ││    │
+│    │      discover└──────────────────────────────────────────────────────────┘             ││    │
+│    │  ▾ Pipeline                                                                           ││    │
+│    │      run mode  ‹ sprint ›                                                             ││    │
 │    │┌─────────────────────────────────── research model ───────────────────────────────────┐│    │
 │    ││The model the research role runs on; empty uses the provider's default.               ││    │
 │    ││                                                                                      ││    │

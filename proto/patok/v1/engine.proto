@@ -440,6 +440,18 @@ message RoleProvider {
   Provider provider = 2;
 }
 
+// One extra agent entry: a provider and an optional model.
+message ExtraAgentEntry {
+  Provider provider = 1;
+  string model = 2;
+}
+
+// A list of extra agents for a role.
+message RoleExtraAgents {
+  Role role = 1;
+  repeated ExtraAgentEntry agents = 2;
+}
+
 // A single daemon-schema settings-overlay change: exactly one field of the `[daemon]` table, precisely typed
 // -- never a generic name/value pair -- so the engine and the shell agree
 // on each field's shape at compile time, not by parsing a string key.
@@ -453,6 +465,8 @@ message RoleProvider {
 // no case: the settings overlay has no list-editing field kind (Part VIII,
 // section 5, "Field kinds") to produce one, so that row currently has
 // no live single-field edit path at all, on disk or over the wire.
+// The <role>_extra_agents rows have cases and are carried as whole-list
+// replacements.
 message SettingsChange {
   // Field 20 was a removed duplicate of the RoleProvider route (T91.1); fields
   // 4, 5, 7, 12-14, 21-24, 26, 34, 35, 37-39 and 41-46 were settings nothing
@@ -505,6 +519,8 @@ message SettingsChange {
     // Whether the group-completion push runs at all (default off); the
     // remote is auto_push_remote.
     bool auto_push_enabled = 51;
+    // Per-role extra agents (SPEC section 2): whole-list replacement.
+    RoleExtraAgents role_extra_agents = 52;
   }
 }
 

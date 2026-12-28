@@ -17,7 +17,7 @@ expression: screen
 │    │      discovery cooldown cap  1800                                                     ││    │
 │    │  ▾ Git                                                                                ││    │
 │    │      [ ] auto-push enabled                                                            ││    │
-│    │      auto-push remote  (not set)                                                      █│    │
+│    │      auto-push remote  (not set)                                                      ││    │
 │    │  ▾ History                                                                            █│    │
 │    │      history dir  (not set)                                                           █│    │
 │    │      history retention tasks  (not set)                                               █│    │

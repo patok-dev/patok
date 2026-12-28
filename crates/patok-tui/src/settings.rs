@@ -153,8 +153,12 @@ mod tests {
             }
             CoreFieldKind::Enum(accepted) => SettingValue::Str(accepted[0].into()),
             CoreFieldKind::Provider => SettingValue::Str("claude".into()),
-            CoreFieldKind::Composite | CoreFieldKind::Agents => {
+            CoreFieldKind::Composite => {
                 panic!("composite keys are not registry fields")
+            }
+            CoreFieldKind::Agents => {
+                // Empty list for sample
+                SettingValue::Agents(vec![])
             }
         }
     }

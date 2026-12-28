@@ -20,7 +20,7 @@ use patok_providers::{ProviderKind, ProviderName};
 use super::{
     ConfigFiles, Fields, PROJECT_FILE, USER_LOCAL_FILE, migrate_project_file, project_file,
 };
-use patok_core::settings::{EnumSpelling, SettingValue, config_enum};
+use patok_core::settings::{AgentEntry, EnumSpelling, SettingValue, config_enum};
 
 use patok_core::pipeline::Stage;
 
@@ -482,7 +482,7 @@ macro_rules! daemon_names {
         $($tail:tt)*
     ) => {
         daemon_names! {
-            keys [$($acc)*]
+            keys [$($acc)* $k,]
             $($tail)*
         }
     };
@@ -716,7 +716,7 @@ macro_rules! daemon_entry {
     };
     (kind, $name:ident, [$(#[$doc:meta])* agents $f:ident $k:literal $($rest:tt)*]) => {
         if $name == $k {
-            return Some(FieldKind::Composite);
+            return Some(FieldKind::Agents);
         }
     };
     // The effective value.
@@ -790,6 +790,19 @@ macro_rules! daemon_entry {
     ) => {
         if $field == $k {
             return Some(SettingValue::Str($settings.$f.as_str().into()));
+        }
+    };
+    (
+        value, $settings:ident, $field:ident,
+        [$(#[$doc:meta])* agents $f:ident $k:literal $($rest:tt)*]
+    ) => {
+        if $field == $k {
+            return Some(SettingValue::Agents(
+                $settings.$f.iter().map(|a| AgentEntry {
+                    provider: a.provider.as_str().to_string(),
+                    model: a.model.clone().unwrap_or_default(),
+                }).collect()
+            ));
         }
     };
     // The effective value of a composite key cannot be a single value: skip.
@@ -913,6 +926,14 @@ macro_rules! daemon_entry {
             return $layer.$f.is_some();
         }
     };
+    (
+        set, $layer:ident, $field:ident,
+        [$(#[$doc:meta])* agents $f:ident $k:literal $($rest:tt)*]
+    ) => {
+        if $field == $k {
+            return $layer.$f.is_some();
+        }
+    };
     (set, $layer:ident, $field:ident, [$($rest:tt)*]) => {};
 }
 
@@ -989,8 +1010,9 @@ macro_rules! daemon_table {
         }
 
         /// Every non-composite `[daemon]` key, in table order: exactly the fields the
-        /// settings-change flow can carry as a single value. The composite keys (`stages`,
-        /// `<role>_extra_agents`) have no single-value shape, so the diff skips them.
+        /// settings-change flow can carry as a single value. The composite key (`stages`)
+        /// has no single-value shape, so the diff skips it. The `<role>_extra_agents` keys
+        /// are list-valued and are carried as whole-list replacements.
         ///
         /// Part of the cross-crate drift surface of finding 10: iterating this list,
         /// `patok-tui`'s drift test asserts every registry key has an overlay row and
@@ -1084,10 +1106,11 @@ daemon_table! {
         [provider discovery_provider "discovery_provider" label "discovery provider" help "The provider the discovery role runs on. Applies at the next discovery session start."],
         // Per-role extra agents (SPEC section 2): an array-of-tables list of `{provider, model?}` entries.
         // Agent 1 is the `<role>_provider` / `<role>_model` pair above.
-        [agents research_extra_agents "research_extra_agents" help "Extra agents for the research role. Each entry: { provider = \"codex\", model = \"gpt-5\" }. A higher layer replaces the whole list; [] clears it. Duplicate (provider, model) pairs are warned and dropped (agent 1 always wins)."],
-        [agents planner_extra_agents "planner_extra_agents" help "Extra agents for the planner role. Each entry: { provider = \"codex\", model = \"gpt-5\" }. A higher layer replaces the whole list; [] clears it. Duplicate (provider, model) pairs are warned and dropped (agent 1 always wins)."],
-        [agents reviewer_extra_agents "reviewer_extra_agents" help "Extra agents for the reviewer role. Each entry: { provider = \"codex\", model = \"gpt-5\" }. A higher layer replaces the whole list; [] clears it. Duplicate (provider, model) pairs are warned and dropped (agent 1 always wins)."],
-        [agents discovery_extra_agents "discovery_extra_agents" help "Extra agents for the discovery role. Each entry: { provider = \"codex\", model = \"gpt-5\" }. A higher layer replaces the whole list; [] clears it. Duplicate (provider, model) pairs are warned and dropped (agent 1 always wins)."],
+        [agents research_extra_agents "research_extra_agents" label "research extra agents" help "Extra agents for the research role. Each entry: { provider = \"codex\", model = \"gpt-5\" }. A higher layer replaces the whole list; [] clears it. Duplicate (provider, model) pairs are warned and dropped (agent 1 always wins)."],
+        [agents planner_extra_agents "planner_extra_agents" label "planner extra agents" help "Extra agents for the planner role. Each entry: { provider = \"codex\", model = \"gpt-5\" }. A higher layer replaces the whole list; [] clears it. Duplicate (provider, model) pairs are warned and dropped (agent 1 always wins)."],
+        [agents builder_extra_agents "builder_extra_agents" label "builder extra agents" help "Extra agents for the builder role. Each entry: { provider = \"codex\", model = \"gpt-5\" }. A higher layer replaces the whole list; [] clears it. Duplicate (provider, model) pairs are warned and dropped (agent 1 always wins)."],
+        [agents reviewer_extra_agents "reviewer_extra_agents" label "reviewer extra agents" help "Extra agents for the reviewer role. Each entry: { provider = \"codex\", model = \"gpt-5\" }. A higher layer replaces the whole list; [] clears it. Duplicate (provider, model) pairs are warned and dropped (agent 1 always wins)."],
+        [agents discovery_extra_agents "discovery_extra_agents" label "discovery extra agents" help "Extra agents for the discovery role. Each entry: { provider = \"codex\", model = \"gpt-5\" }. A higher layer replaces the whole list; [] clears it. Duplicate (provider, model) pairs are warned and dropped (agent 1 always wins)."],
         // Pipeline flow (section 5).
         [enum run_mode "run_mode" RunMode label "run mode" help "sprint (default) or continuous. The running loop keeps the mode it started with; a change applies at the next run."],
         [stages stages "stages" help "The pipeline stage list. Only the review stage can be disabled: enabled = false on research, plan or build is ignored with a warning, and those stages still run."],
@@ -1501,6 +1524,7 @@ fn model_selection_warnings(settings: &DaemonSettings, warnings: &mut Vec<String
     for (key, agents) in [
         ("research_extra_agents", &settings.research_extra_agents),
         ("planner_extra_agents", &settings.planner_extra_agents),
+        ("builder_extra_agents", &settings.builder_extra_agents),
         ("reviewer_extra_agents", &settings.reviewer_extra_agents),
         ("discovery_extra_agents", &settings.discovery_extra_agents),
     ] {
@@ -2116,9 +2140,19 @@ enabled = false
             }
             FieldKind::Enum(accepted) => SettingValue::Str(accepted[accepted.len() - 1].into()),
             FieldKind::Provider => SettingValue::Str("codex".into()),
-            FieldKind::Composite | FieldKind::Agents => {
+            FieldKind::Composite => {
                 unreachable!("composite keys are not registry fields")
             }
+            FieldKind::Agents => SettingValue::Agents(vec![
+                AgentEntry {
+                    provider: "codex".into(),
+                    model: "gpt-5".into(),
+                },
+                AgentEntry {
+                    provider: "vibe".into(),
+                    model: "".into(),
+                },
+            ]),
         }
     }
 
@@ -2135,9 +2169,13 @@ enabled = false
             }
             FieldKind::Enum(accepted) => SettingValue::Str(accepted[0].into()),
             FieldKind::Provider => SettingValue::Str("claude".into()),
-            FieldKind::Composite | FieldKind::Agents => {
+            FieldKind::Composite => {
                 unreachable!("composite keys are not registry fields")
             }
+            FieldKind::Agents => SettingValue::Agents(vec![AgentEntry {
+                provider: "codex".into(),
+                model: "".into(),
+            }]),
         }
     }
 
@@ -2148,6 +2186,23 @@ enabled = false
             SettingValue::Uint(u) => format!("{u}"),
             SettingValue::Float(f) => format!("{f}"),
             SettingValue::Str(s) => format!("{s:?}"),
+            SettingValue::Agents(agents) => {
+                if agents.is_empty() {
+                    "[]".into()
+                } else {
+                    let entries: Vec<_> = agents
+                        .iter()
+                        .map(|a| {
+                            if a.model.is_empty() {
+                                format!("{{ provider = {:?} }}", a.provider)
+                            } else {
+                                format!("{{ provider = {:?}, model = {:?} }}", a.provider, a.model)
+                            }
+                        })
+                        .collect();
+                    format!("[{}]", entries.join(", "))
+                }
+            }
             SettingValue::Unset => String::new(),
         }
     }
@@ -2721,11 +2776,13 @@ unknown = "value"
     }
 
     #[test]
-    fn legacy_orchestrator_keys_and_builder_extra_agents_load_with_unknown_key_warnings() {
+    fn legacy_orchestrator_keys_load_with_unknown_key_warnings() {
+        // builder_extra_agents is now a valid field, so it no longer generates
+        // an unknown key warning.
         let loaded = load_project(
-            "[daemon]\norchestrator_provider = \"copilot\"\norchestrator_model = \"x\"\nbuilder_extra_agents = []\n",
+            "[daemon]\norchestrator_provider = \"copilot\"\norchestrator_model = \"x\"\n",
         );
-        assert_eq!(loaded.warnings.len(), 3, "{:?}", loaded.warnings);
+        assert_eq!(loaded.warnings.len(), 2, "{:?}", loaded.warnings);
         assert!(
             loaded
                 .warnings
@@ -2737,12 +2794,6 @@ unknown = "value"
                 .warnings
                 .iter()
                 .any(|w| w.contains("ignoring unknown key daemon.orchestrator_model"))
-        );
-        assert!(
-            loaded
-                .warnings
-                .iter()
-                .any(|w| w.contains("ignoring unknown key daemon.builder_extra_agents"))
         );
         assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
     }

@@ -190,6 +190,23 @@ fn model_selection_kinds(settings: &DaemonSettings) -> Vec<ProviderKind> {
             kinds.push(kind);
         }
     }
+    // Also include providers from extra agents lists
+    for agent in [
+        &settings.research_extra_agents[..],
+        &settings.planner_extra_agents[..],
+        &settings.reviewer_extra_agents[..],
+        &settings.discovery_extra_agents[..],
+    ]
+    .iter()
+    .flat_map(|agents| agents.iter())
+    {
+        if let Some(kind) = agent.provider.kind()
+            && kind.info().supports_model_selection
+            && !kinds.contains(&kind)
+        {
+            kinds.push(kind);
+        }
+    }
     kinds
 }
 

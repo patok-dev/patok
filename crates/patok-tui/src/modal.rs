@@ -324,7 +324,7 @@ fn overlay_key(app: &mut App, key: KeyEvent) -> Action {
     if app.overlay.editor.is_none()
         && matches!(key.code, KeyCode::Enter | KeyCode::Char(' '))
         && let Entry::Row(row) = entry
-        && let Some(provider) = app.overlay.model_provider(row)
+        && let Some(provider) = app.overlay.model_provider(&row)
     {
         let current = current
             .as_ref()

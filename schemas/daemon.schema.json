@@ -21,6 +21,12 @@
     "batch_review": {
       "type": "boolean"
     },
+    "builder_extra_agents": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ExtraAgent"
+      }
+    },
     "builder_model": {
       "type": [
         "string",
@@ -182,6 +188,7 @@
     "discovery_provider",
     "research_extra_agents",
     "planner_extra_agents",
+    "builder_extra_agents",
     "reviewer_extra_agents",
     "discovery_extra_agents",
     "run_mode",

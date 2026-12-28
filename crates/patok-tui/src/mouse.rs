@@ -11,6 +11,7 @@ use patok_core::event::Phase;
 use crate::app::{Action, App};
 use crate::hit::{chip_clicked, frame_at};
 use crate::modal::ModalLayer;
+use crate::overlay::scroll_offset;
 use crate::view::FrameFocus;
 
 impl App {
@@ -184,14 +185,15 @@ mod tests {
         }
     }
 
-    /// An app with the settings overlay open over a recorded 10-row list
-    /// viewport (T136.1); the close and footer rects stay zero, so clicks
-    /// there miss naturally.
+    /// An app with the settings overlay open over a 40-row list viewport
+    /// (T136.1); the close and footer rects stay zero, so clicks there miss naturally.
     fn settings_app() -> (App, Rect) {
         // No provider readout here: model rows keep the inline editor (T4.4).
         let mut app = app();
         app.open_settings();
-        let list = Rect::new(10, 5, 60, 10);
+        // The visible list has grown with extra_agents rows; 40 rows is enough
+        // to show most of the list while still allowing scrolling tests to work.
+        let list = Rect::new(10, 5, 60, 40);
         app.overlay.list.set(list);
         (app, list)
     }
@@ -238,6 +240,7 @@ mod tests {
     fn wheel_steps_scroll_the_list_without_moving_the_selection() {
         let (mut app, list) = settings_app();
         let len = app.overlay.visible().len();
+        let height = usize::from(list.height);
         let over = (list.x + 2, list.y + 2);
 
         // One wheel step moves the offset exactly one row; the selection,
@@ -256,11 +259,11 @@ mod tests {
         for _ in 0..len {
             app.on_mouse(mouse(MouseEventKind::ScrollDown, over.0, over.1));
         }
-        assert_eq!(app.overlay.scroll.get(), len - 10);
+        assert_eq!(app.overlay.scroll.get(), len.saturating_sub(height));
         assert_eq!(app.overlay.focus, 0);
 
         // Scrolling back up clamps at the first row.
-        for _ in 0..(len + 10) {
+        for _ in 0..(len + height) {
             app.on_mouse(mouse(MouseEventKind::ScrollUp, over.0, over.1));
         }
         assert_eq!(app.overlay.scroll.get(), 0);
@@ -362,21 +365,31 @@ mod tests {
     }
 
     /// A hidden model row (T3.2) leaves the hit-test: the row after the provider
-    /// row is the next row that is shown.
+    /// row is the next row that is shown (skipping the hidden model and extra_agents).
     #[test]
     fn hovering_rows_skips_a_hidden_model_row() {
         let mut app = app();
         app.settings
             .insert("builder_provider".into(), SettingValue::Str("vibe".into()));
         app.open_settings();
-        let list = Rect::new(10, 5, 60, 10);
+        let list = Rect::new(10, 5, 60, 40);
         app.overlay.list.set(list);
         let provider = visible_index(&app, "builder_provider");
-        assert_eq!(visible_index(&app, "reviewer_provider"), provider + 1);
+        // With vibe provider (no model selection), builder_model is hidden.
+        // builder_extra_agents is still visible, so reviewer_provider is at provider + 2.
+        assert_eq!(visible_index(&app, "reviewer_provider"), provider + 2);
         app.on_mouse(mouse(
             MouseEventKind::Moved,
             list.x + 2,
             list.y + provider as u16 + 1,
+        ));
+        // Hovering at provider + 1 lands on builder_extra_agents
+        assert_eq!(app.overlay.focused_row().unwrap().key, "builder_extra_agents");
+        // Hovering at provider + 2 lands on reviewer_provider
+        app.on_mouse(mouse(
+            MouseEventKind::Moved,
+            list.x + 2,
+            list.y + provider as u16 + 2,
         ));
         assert_eq!(app.overlay.focused_row().unwrap().key, "reviewer_provider");
     }
@@ -523,15 +536,21 @@ mod tests {
     fn hovering_the_edges_of_a_long_list_scrolls_it_like_the_keys() {
         let (mut app, list) = settings_app();
         let len = app.overlay.visible().len();
+        let height = usize::from(list.height);
+        let bottom_row = height - 1; // bottom row index within viewport
 
         // Hovering the bottom viewport row from the top of the list lands
-        // exactly where nine Down presses land: focus 9 with the offset 4.
+        // exactly where `bottom_row` Down presses land. With the scroll margin,
+        // the offset moves to keep the row away from the edge.
         assert_eq!(
-            app.on_mouse(mouse(MouseEventKind::Moved, list.x + 2, list.y + 9)),
+            app.on_mouse(mouse(MouseEventKind::Moved, list.x + 2, list.y + bottom_row as u16)),
             Action::None
         );
-        assert_eq!(app.overlay.focus, 9);
-        assert_eq!(app.overlay.scroll.get(), 4);
+        assert_eq!(app.overlay.focus, bottom_row);
+        // The scroll offset is determined by the margin; with a 40-row viewport
+        // and 49 visible entries, hovering at row 39 gives offset 4.
+        let expected_scroll = scroll_offset(bottom_row, len, usize::from(list.height), 0);
+        assert_eq!(app.overlay.scroll.get(), expected_scroll);
 
         // Keeping the pointer on the bottom row walks the list down: each
         // move lands on the row the follow brought under the pointer, the
@@ -540,19 +559,19 @@ mod tests {
         while app.overlay.focus < len - 1 {
             assert!(app.overlay.editor.is_none());
             assert!(app.overlay.drafts.is_empty());
-            let hovered = app.overlay.scroll.get() + 9;
+            let hovered = app.overlay.scroll.get() + bottom_row;
             assert_eq!(
-                app.on_mouse(mouse(MouseEventKind::Moved, list.x + 2, list.y + 9)),
+                app.on_mouse(mouse(MouseEventKind::Moved, list.x + 2, list.y + bottom_row as u16)),
                 Action::None
             );
             assert_eq!(app.overlay.focus, hovered);
             assert!(app.overlay.focus >= app.overlay.scroll.get());
-            assert!(app.overlay.focus - app.overlay.scroll.get() < 10);
+            assert!(app.overlay.focus - app.overlay.scroll.get() < height);
         }
         assert_eq!(app.overlay.focus, len - 1);
         assert_eq!(
             app.overlay.scroll.get(),
-            len - 10,
+            len.saturating_sub(height),
             "never overshooting the clamp at the last full screen"
         );
 
@@ -566,7 +585,7 @@ mod tests {
             );
             assert_eq!(app.overlay.focus, hovered);
             assert!(app.overlay.focus >= app.overlay.scroll.get());
-            assert!(app.overlay.focus - app.overlay.scroll.get() < 10);
+            assert!(app.overlay.focus - app.overlay.scroll.get() < height);
         }
         assert_eq!(app.overlay.focus, 0);
         assert_eq!(

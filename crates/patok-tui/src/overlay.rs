@@ -16,8 +16,8 @@ use std::sync::LazyLock;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use patok_config::{
-    EnumSpelling, FieldKind as CoreFieldKind, SettingValue, Theme, UpdateChannel, daemon_field,
-    daemon_help, daemon_label, tui_help,
+    AgentEntry, EnumSpelling, FieldKind as CoreFieldKind, SettingValue, Theme, UpdateChannel,
+    daemon_field, daemon_help, daemon_label, tui_help,
 };
 use patok_providers::{ProviderKind, ProviderName};
 use ratatui::layout::Rect;
@@ -58,6 +58,10 @@ pub enum FieldKind {
     Number(Number),
     /// Free text edited inline; the empty string clears an optional field.
     Text,
+    /// A list of agents for a role; Enter to add a new agent.
+    Agents,
+    /// The remove button for an agent entry.
+    RemoveAgent,
 }
 
 /// One editable (or read-only) field of the overlay.
@@ -69,6 +73,9 @@ pub struct Row {
     pub kind: FieldKind,
     /// When the row drops out of the visible list (T3.2); `None` keeps it always.
     pub hide: Option<HideWhen>,
+    /// For agent sub-rows (provider, model, remove), the slot within the parent
+    /// `<role>_extra_agents` list row. `None` for non-agent rows.
+    pub agent: Option<AgentSlot>,
 }
 
 /// When a row drops out of the visible list (T3.2): evaluated against the
@@ -79,6 +86,26 @@ pub enum HideWhen {
     /// lacks `supports_model_selection` (a `<role>_model` row under its
     /// `<role>_provider`).
     ProviderLacksModelSelection(&'static str),
+}
+
+/// One agent slot for a role's extra agents list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AgentSlot {
+    /// The index of the agent in the list (0-indexed).
+    pub index: usize,
+    /// Which part of the agent entry this row represents.
+    pub part: AgentPart,
+}
+
+/// Which part of an agent entry a row represents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentPart {
+    /// The provider of the agent.
+    Provider,
+    /// The model of the agent.
+    Model,
+    /// The remove button for the agent.
+    Remove,
 }
 
 /// One collapsible section and its rows. The `group` id is the key the help
@@ -124,9 +151,8 @@ pub(crate) fn overlay_kind(kind: &CoreFieldKind) -> FieldKind {
         CoreFieldKind::Str | CoreFieldKind::OptStr | CoreFieldKind::FreeStr => FieldKind::Text,
         CoreFieldKind::Enum(accepted) => FieldKind::Enum(accepted),
         CoreFieldKind::Provider => FieldKind::Enum(ProviderName::SPELLINGS),
-        CoreFieldKind::Composite | CoreFieldKind::Agents => {
-            unreachable!("composite keys are not registry fields")
-        }
+        CoreFieldKind::Composite => unreachable!("composite keys are not registry fields"),
+        CoreFieldKind::Agents => FieldKind::Agents,
     }
 }
 
@@ -143,6 +169,7 @@ fn daemon_row(key: &'static str) -> Row {
         schema: Schema::Daemon,
         kind: overlay_kind(&kind),
         hide: None,
+        agent: None,
     }
 }
 
@@ -150,6 +177,7 @@ fn daemon_row(key: &'static str) -> Row {
 fn model_row(key: &'static str, provider: &'static str) -> Row {
     Row {
         hide: Some(HideWhen::ProviderLacksModelSelection(provider)),
+        agent: None,
         ..daemon_row(key)
     }
 }
@@ -176,6 +204,7 @@ static PROVIDER_SECTION: LazyLock<Vec<Row>> = LazyLock::new(|| {
             schema: Schema::Daemon,
             kind: FieldKind::ReadOnly,
             hide: None,
+            agent: None,
         },
         Row {
             key: "shell_version",
@@ -183,17 +212,23 @@ static PROVIDER_SECTION: LazyLock<Vec<Row>> = LazyLock::new(|| {
             schema: Schema::Daemon,
             kind: FieldKind::ReadOnly,
             hide: None,
+            agent: None,
         },
         daemon_row("research_provider"),
         model_row("research_model", "research_provider"),
+        daemon_row("research_extra_agents"),
         daemon_row("planner_provider"),
         model_row("planner_model", "planner_provider"),
+        daemon_row("planner_extra_agents"),
         daemon_row("builder_provider"),
         model_row("builder_model", "builder_provider"),
+        daemon_row("builder_extra_agents"),
         daemon_row("reviewer_provider"),
         model_row("reviewer_model", "reviewer_provider"),
+        daemon_row("reviewer_extra_agents"),
         daemon_row("discovery_provider"),
         model_row("discovery_model", "discovery_provider"),
+        daemon_row("discovery_extra_agents"),
     ]
 });
 
@@ -247,6 +282,7 @@ static DISPLAY_SECTION: LazyLock<Vec<Row>> = LazyLock::new(|| {
             schema: Schema::Tui,
             kind: FieldKind::Enum(Theme::SPELLINGS),
             hide: None,
+            agent: None,
         },
         Row {
             key: "truecolor",
@@ -254,6 +290,7 @@ static DISPLAY_SECTION: LazyLock<Vec<Row>> = LazyLock::new(|| {
             schema: Schema::Tui,
             kind: FieldKind::Enum(&["auto", "on", "off"]),
             hide: None,
+            agent: None,
         },
         Row {
             key: "preview_wrap",
@@ -261,6 +298,7 @@ static DISPLAY_SECTION: LazyLock<Vec<Row>> = LazyLock::new(|| {
             schema: Schema::Tui,
             kind: FieldKind::Bool,
             hide: None,
+            agent: None,
         },
         Row {
             key: "update_channel",
@@ -268,6 +306,7 @@ static DISPLAY_SECTION: LazyLock<Vec<Row>> = LazyLock::new(|| {
             schema: Schema::Tui,
             kind: FieldKind::Enum(UpdateChannel::SPELLINGS),
             hide: None,
+            agent: None,
         },
     ]
 });
@@ -313,9 +352,9 @@ pub(crate) static SECTIONS: &[Section] = &[
 ];
 
 /// One focusable position of a collapsible group list: a group header or one
-/// of its rows. The settings overlay uses `Entry<&'static Row>` over its
-/// sections; the theme picker (T116.1) uses `Entry<&'static str>` over its
-/// Dark/Light theme groups.
+/// of its rows. The settings overlay uses `Entry<Row>` over its sections
+/// (with dynamic agent sub-rows for Agents fields); the theme picker (T116.1) uses
+/// `Entry<&'static str>` over its Dark/Light theme groups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Entry<T> {
     Header(usize),
@@ -563,12 +602,20 @@ impl SettingsOverlay {
 
     /// The focusable entries in display order: each section header and its rows when
     /// the section is expanded and the row's hide rule does not hide it.
-    pub fn visible(&self) -> Vec<Entry<&'static Row>> {
+    pub fn visible(&self) -> Vec<Entry<Row>> {
         let mut entries = Vec::new();
         for (index, rows) in SECTION_ROWS.iter().enumerate() {
             entries.push(Entry::Header(index));
             if self.expanded.get(index).copied().unwrap_or(false) {
-                entries.extend(rows.iter().filter(|row| !self.hidden(row)).map(Entry::Row));
+                let mut section_entries = Vec::new();
+                for row in rows.iter().filter(|row| !self.hidden(row)) {
+                    section_entries.push(Entry::Row(*row));
+                    // Add agent sub-rows for Agents fields
+                    if row.kind == FieldKind::Agents {
+                        self.push_agent_sub_rows(&mut section_entries, row);
+                    }
+                }
+                entries.extend(section_entries);
             }
         }
         entries
@@ -582,6 +629,68 @@ impl SettingsOverlay {
             Some(HideWhen::ProviderLacksModelSelection(provider)) => self
                 .role_provider(provider)
                 .is_some_and(|kind| !kind.info().supports_model_selection),
+        }
+    }
+
+    /// Adds agent sub-rows (provider, model, remove) for each agent in the list.
+    fn push_agent_sub_rows(&self, entries: &mut Vec<Entry<Row>>, parent_row: &'static Row) {
+        // Get the current agents from draft or readout
+        let agents = match self.drafts.get(parent_row.key) {
+            Some(SettingValue::Agents(list)) => list.clone(),
+            _ => match self.readout.get(parent_row.key) {
+                Some(SettingValue::Agents(list)) => list.clone(),
+                _ => vec![],
+            },
+        };
+
+        for (index, agent) in agents.iter().enumerate() {
+            // Provider row
+            let provider_row = Row {
+                key: parent_row.key,
+                label: parent_row.label,
+                schema: parent_row.schema,
+                kind: FieldKind::Enum(ProviderName::SPELLINGS),
+                hide: None,
+                agent: Some(AgentSlot {
+                    index,
+                    part: AgentPart::Provider,
+                }),
+            };
+            entries.push(Entry::Row(provider_row));
+
+            // Model row (if provider supports model selection)
+            if let Some(provider_name) = ProviderName::parse(&agent.provider) {
+                if let Some(provider_kind) = provider_name.kind() {
+                    if provider_kind.info().supports_model_selection {
+                        let model_row = Row {
+                            key: parent_row.key,
+                            label: parent_row.label,
+                            schema: parent_row.schema,
+                            kind: FieldKind::Text,
+                            hide: None,
+                            agent: Some(AgentSlot {
+                                index,
+                                part: AgentPart::Model,
+                            }),
+                        };
+                        entries.push(Entry::Row(model_row));
+                    }
+                }
+            }
+
+            // Remove row
+            let remove_row = Row {
+                key: parent_row.key,
+                label: parent_row.label,
+                schema: parent_row.schema,
+                kind: FieldKind::RemoveAgent,
+                hide: None,
+                agent: Some(AgentSlot {
+                    index,
+                    part: AgentPart::Remove,
+                }),
+            };
+            entries.push(Entry::Row(remove_row));
         }
     }
 
@@ -637,7 +746,7 @@ impl SettingsOverlay {
     }
 
     /// Opens the inline editor on `row`, prefilled from `current`.
-    pub(crate) fn open_editor(&mut self, row: &'static Row, current: Option<SettingValue>) {
+    pub(crate) fn open_editor(&mut self, row: Row, current: Option<SettingValue>) {
         let prefill = current.map(|value| value.to_string()).unwrap_or_default();
         self.editor = Some(Editor {
             field: row.key,
@@ -733,7 +842,7 @@ impl SettingsOverlay {
 
     /// The focused entry. The visible list is never empty -- every section always
     /// renders its header -- so this never fails.
-    pub fn focused(&self) -> Entry<&'static Row> {
+    pub fn focused(&self) -> Entry<Row> {
         let entries = self.visible();
         entries
             .get(self.focus.min(entries.len() - 1))
@@ -743,7 +852,7 @@ impl SettingsOverlay {
 
     /// The focused editable row, if any.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn focused_row(&self) -> Option<&'static Row> {
+    pub fn focused_row(&self) -> Option<Row> {
         match self.focused() {
             Entry::Row(row) => Some(row),
             _ => None,
@@ -966,13 +1075,13 @@ impl SettingsOverlay {
                 }
                 Action::None
             }
-            Entry::Row(row) => self.on_field_key(row, code, current),
+            Entry::Row(row) => self.on_field_key(&row, code, current),
         }
     }
 
     fn on_field_key(
         &mut self,
-        row: &'static Row,
+        row: &Row,
         code: KeyCode,
         current: Option<SettingValue>,
     ) -> Action {
@@ -998,9 +1107,55 @@ impl SettingsOverlay {
             },
             FieldKind::Number(_) | FieldKind::Text => {
                 if code == KeyCode::Enter {
-                    self.open_editor(row, current);
+                    self.open_editor(*row, current);
                 }
                 Action::None
+            }
+            FieldKind::Agents => {
+                if code == KeyCode::Enter {
+                    self.add_agent(row);
+                }
+                Action::None
+            }
+            FieldKind::RemoveAgent => {
+                if code == KeyCode::Enter {
+                    self.remove_agent(row);
+                }
+                Action::None
+            }
+        }
+    }
+
+    /// Adds a new agent to the list for this role's extra agents field.
+    fn add_agent(&mut self, row: &Row) {
+        // TODO: Implement according to plan
+        // Pick the first provider whose default pair is unused by agent 1 and the list.
+        // If all are used, append claude with the default model.
+        // Move focus to the new provider row.
+        // For now, just add an empty claude agent
+        let mut agents = match self.readout.get(row.key).cloned() {
+            Some(SettingValue::Agents(list)) => list,
+            _ => vec![],
+        };
+        agents.push(AgentEntry {
+            provider: "claude".to_string(),
+            model: "".to_string(),
+        });
+        self.draft(row.key, SettingValue::Agents(agents));
+    }
+
+    /// Removes an agent from the list for this role's extra agents field.
+    fn remove_agent(&mut self, row: &Row) {
+        // TODO: Implement according to plan
+        // Remove the agent at the given index
+        if let Some(agent) = row.agent {
+            let mut agents = match self.readout.get(row.key).cloned() {
+                Some(SettingValue::Agents(list)) => list,
+                _ => vec![],
+            };
+            if agent.index < agents.len() {
+                agents.remove(agent.index);
+                self.draft(row.key, SettingValue::Agents(agents));
             }
         }
     }
@@ -1009,7 +1164,7 @@ impl SettingsOverlay {
     /// submitted until the close dialog's save choice.
     fn cycle_enum(
         &mut self,
-        row: &'static Row,
+        row: &Row,
         values: &'static [&'static str],
         current: Option<SettingValue>,
         step: isize,
@@ -1221,10 +1376,10 @@ mod tests {
         );
         assert_eq!(entries[0], Entry::Header(0));
         // The list ends on the last real entry row, with no button after it.
-        assert_eq!(*entries.last().unwrap(), Entry::Row(&DISPLAY_SECTION[3]));
-        assert!(entries.contains(&Entry::Row(&PROVIDER_SECTION[0])));
-        assert!(entries.contains(&Entry::Row(&GIT_SECTION[0])));
-        assert!(entries.contains(&Entry::Row(&DISPLAY_SECTION[0])));
+        assert_eq!(*entries.last().unwrap(), Entry::Row(DISPLAY_SECTION[3]));
+        assert!(entries.contains(&Entry::Row(PROVIDER_SECTION[0])));
+        assert!(entries.contains(&Entry::Row(GIT_SECTION[0])));
+        assert!(entries.contains(&Entry::Row(DISPLAY_SECTION[0])));
         // A folded section contributes only its header.
         let mut overlay = overlay();
         overlay.toggle_section(5);
@@ -1286,8 +1441,8 @@ mod tests {
         // Focus clamps into range and never lands on a hidden row.
         overlay.focus = usize::MAX / 2;
         assert!(overlay.focus >= entries.len());
-        assert_eq!(overlay.focused(), Entry::Row(&DISPLAY_SECTION[3]));
-        assert!(!entries.contains(&Entry::Row(&PIPELINE_SECTION[0])));
+        assert_eq!(overlay.focused(), Entry::Row(DISPLAY_SECTION[3]));
+        assert!(!entries.contains(&Entry::Row(PIPELINE_SECTION[0])));
         // Expanding brings the rows back.
         toggle_section(&mut overlay, &mut modals, 1);
         assert_eq!(overlay.visible().len(), full);

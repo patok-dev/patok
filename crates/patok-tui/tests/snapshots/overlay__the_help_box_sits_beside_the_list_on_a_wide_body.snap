@@ -12,29 +12,29 @@ expression: screen
 └──────│      shell version: 0.0.0                                                         █│roles run on. A change applies at the ││──────┘
 ┌ Tasks│      research provider  ‹ claude ›                                                █│next task or agent start; whatever is ││──────┐
 │○ T1.1│      research model  sonnet                                                       █│already running keeps the value it    ││      │
-│      │      planner provider  ‹ claude ›                                                 █│started with.                         ││      │
+│      │      research extra agents  none · Enter to add                                   █│started with.                         ││      │
+│      │      planner provider  ‹ claude ›                                                 █│                                      ││      │
 │      │      planner model  opus                                                          █│                                      ││      │
+│      │      planner extra agents  none · Enter to add                                    █│                                      ││      │
 │      │      builder provider  ‹ claude ›                                                 █│                                      ││      │
 │      │      builder model  opus                                                          █│                                      ││      │
+│      │      builder extra agents  none · Enter to add                                    █│                                      ││      │
 │      │      reviewer provider  ‹ claude ›                                                █│                                      ││      │
 │      │      reviewer model  sonnet                                                       █│                                      ││      │
+│      │      reviewer extra agents  none · Enter to add                                   █│                                      ││      │
 │      │      discovery provider  ‹ claude ›                                               █│                                      ││      │
-│      │      discovery model  opus                                                        █│                                      ││      │
-│      │  ▾ Pipeline                                                                       █│                                      ││      │
-│      │      run mode  ‹ sprint ›                                                         █│                                      ││      │
-│      │      [ ] plan enabled                                                             █│                                      ││      │
-│      │      [ ] skip research for simple                                                 █│                                      ││      │
+│      │      discovery model  opus                                                        ││                                      ││      │
+│      │      discovery extra agents  none · Enter to add                                  ││                                      ││      │
+│      │  ▾ Pipeline                                                                       ││                                      ││      │
+│      │      run mode  ‹ sprint ›                                                         ││                                      ││      │
+│      │      [ ] plan enabled                                                             ││                                      ││      │
+│      │      [ ] skip research for simple                                                 ││                                      ││      │
 │      │      [ ] skip review for simple                                                   ││                                      ││      │
 │      │      review confidence threshold  5                                               ││                                      ││      │
 │      │      review multipass threshold  8                                                ││                                      ││      │
 │      │      [ ] batch review                                                             ││                                      ││      │
 │      │      [ ] review in loop                                                           ││                                      ││      │
-│      │      confidence threshold  0.5                                                    ││                                      ││      │
-│      │  ▾ Timeouts and pauses                                                            ││                                      ││      │
-│      │      agent timeout  600                                                           ││                                      ││      │
-│      │      pause between tasks  10                                                      ││                                      ││      │
-│      │      pause between agents  3                                                      ││                                      ││      │
-│      │      pause between cycles  30                                                     │└──────────────────────────────────────┘│      │
+│      │      confidence threshold  0.5                                                    │└──────────────────────────────────────┘│      │
 │      │                                                                                                                            │      │
 │      │ ↑↓ move · Enter/Space edit · ←→ fold/cycle                                                                   [ Esc ] Close │      │
 │      └────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘      │

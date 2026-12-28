@@ -605,7 +605,7 @@ mod tests {
                 .expect("model is a settings row");
             // Index 0 matches the overlay's default focus, so the row renders
             // focused like the real open-editor render does.
-            let line = settings_row_line(&app, 0, &Entry::Row(row), 40);
+            let line = settings_row_line(&app, 0, &Entry::Row(*row), 40);
             let cursor = line.spans.last().expect("the editor cursor span");
             assert_eq!(cursor.content, " ", "{key:?}");
             assert_eq!(cursor.style.fg, Some(theme.highlighted_text), "{key:?}");

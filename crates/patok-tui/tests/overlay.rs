@@ -1263,7 +1263,9 @@ fn j_and_k_move_focus_exactly_like_down_and_up() {
     // the scroll offset (the T22.1 margin behaviour) is recomputed identically.
     let mut hjkl = open();
     let mut arrows = open();
-    for _ in 0..43 {
+    // The visible list now has 49 entries (6 headers + 43 rows, including the
+    // new extra_agents rows). Walk to the bottom.
+    for _ in 0..48 {
         press(&mut hjkl, KeyCode::Char('j'));
         press(&mut arrows, KeyCode::Down);
         let screen = draw(&hjkl, W, H);
@@ -1279,7 +1281,7 @@ fn j_and_k_move_focus_exactly_like_down_and_up() {
     }
     // The bottom of the list is reached with j alone and the last entry row shows.
     assert!(draw(&hjkl, W, H).contains("update channel"));
-    for _ in 0..43 {
+    for _ in 0..48 {
         press(&mut hjkl, KeyCode::Char('k'));
         press(&mut arrows, KeyCode::Up);
         let screen = draw(&hjkl, W, H);
@@ -1439,11 +1441,12 @@ fn the_list_ends_with_the_last_entry_and_no_enter_button() {
     assert!(screen.contains("update channel"), "{screen}");
     assert!(!screen.contains("Close settings"), "{screen}");
     // No line carries a stray Enter button: the only Enter hints are the status
-    // bar's "Enter start" and the footer's "Enter/Space edit".
+    // bar's "Enter start", the footer's "Enter/Space edit", and the extra_agents
+    // rows' "Enter to add".
     for line in screen.split('\n') {
         if line.contains("Enter") {
             assert!(
-                line.contains("Enter/Space") || line.contains("start"),
+                line.contains("Enter/Space") || line.contains("start") || line.contains("to add"),
                 "an Enter button row rendered: {line:?}"
             );
         }

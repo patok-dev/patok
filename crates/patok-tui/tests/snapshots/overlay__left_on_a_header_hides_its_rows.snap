@@ -7,26 +7,26 @@ expression: screen
 │no output yet                                                                                     │
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
-│    │  ▾ Provider and model                                                                 █│    │
-│    │      engine version: 0.1.0                                                            █│    │
-└────│      shell version: 0.0.0                                                             █│────┘
-┌ Tas│      research provider  ‹ claude ›                                                    █│────┐
-│○ T1│      research model  sonnet                                                           █│    │
-│    │      planner provider  ‹ claude ›                                                     █│    │
-│    │      planner model  opus                                                              █│    │
+│    │      research provider  ‹ claude ›                                                    ││    │
+│    │      research model  sonnet                                                           █│    │
+└────│      research extra agents  none · Enter to add                                       █│────┘
+┌ Tas│      planner provider  ‹ claude ›                                                     █│────┐
+│○ T1│      planner model  opus                                                              █│    │
+│    │      planner extra agents  none · Enter to add                                        █│    │
 │    │      builder provider  ‹ claude ›                                                     █│    │
 │    │      builder model  opus                                                              █│    │
+│    │      builder extra agents  none · Enter to add                                        █│    │
 │    │      reviewer provider  ‹ claude ›                                                    █│    │
 │    │      reviewer model  sonnet                                                           █│    │
+│    │      reviewer extra agents  none · Enter to add                                       ││    │
 │    │      discovery provider  ‹ claude ›                                                   ││    │
 │    │      discovery model  opus                                                            ││    │
+│    │      discovery extra agents  none · Enter to add                                      ││    │
 │    │▶ ▸ Pipeline                                                                           ││    │
 │    │  ▾ Timeouts and pauses                                                                ││    │
 │    │      agent timeout  600                                                               ││    │
 │    │      pause between tasks  10                                                          ││    │
 │    │      pause between agents  3                                                          ││    │
-│    │      pause between cycles  30                                                         ││    │
-│    │      engine idle timeout  1800                                                        ││    │
 │    │┌────────────────────────────────────── Pipeline ──────────────────────────────────────┐│    │
 │    ││How tasks flow through the pipeline: which stages may be skipped for simple tasks, how││    │
 │    ││the reviewer is scheduled, and how its findings are triaged.                          ││    │

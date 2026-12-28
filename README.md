@@ -79,7 +79,7 @@ trimmed, with empty/absent meaning the provider default.
 **Layering:** A higher layer replaces the entire list; an empty array `[]` clears it.
 
 Note: The extra agents do not run yet. This is a configuration-only feature for now.
-The lists are edited by hand for now; the settings overlay will support them in a later task.
+Lists can be added, edited and removed in the settings overlay (Enter to add, Enter/Delete on remove row to remove, arrow keys to cycle providers, Enter to open model picker). Saving goes to the user-wide `config.toml`; overridden lists are read-only; duplicates block the save.
 
 | Harness     | Model selection | Discovery                |
 | ----------- | --------------- | ------------------------ |

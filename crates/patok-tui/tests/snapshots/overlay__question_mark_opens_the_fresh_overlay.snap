@@ -18,14 +18,19 @@ expression: screen
 │    │      shell version: 0.0.0                                                              │    │
 │    │      research provider  ‹ claude ›                                                     │    │
 │    │      research model  sonnet                                                            │    │
+│    │      research extra agents  none · Enter to add                                        │    │
 │    │      planner provider  ‹ claude ›                                                      │    │
 │    │      planner model  opus                                                               │    │
+│    │      planner extra agents  none · Enter to add                                         │    │
 │    │      builder provider  ‹ claude ›                                                      │    │
 │    │      builder model  opus                                                               │    │
+│    │      builder extra agents  none · Enter to add                                         │    │
 │    │      reviewer provider  ‹ claude ›                                                     │    │
 │    │      reviewer model  sonnet                                                            │    │
+│    │      reviewer extra agents  none · Enter to add                                        │    │
 │    │      discovery provider  ‹ claude ›                                                    │    │
 │    │      discovery model  opus                                                             │    │
+│    │      discovery extra agents  none · Enter to add                                       │    │
 │    │  ▾ Pipeline                                                                            │    │
 │    │      run mode  ‹ sprint ›                                                              │    │
 │    │      [ ] plan enabled                                                                  │    │
@@ -57,11 +62,6 @@ expression: screen
 │    │      truecolor  ‹ auto ›                                                               │    │
 │    │      [x] preview wrap                                                                  │    │
 │    │      update channel  ‹ stable ›                                                        │    │
-│    │                                                                                        │    │
-│    │                                                                                        │    │
-│    │                                                                                        │    │
-│    │                                                                                        │    │
-│    │                                                                                        │    │
 │    │                                                                                        │    │
 │    │                                                                                        │    │
 │    │                                                                                        │    │

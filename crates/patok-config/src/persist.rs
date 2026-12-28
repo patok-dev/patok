@@ -13,7 +13,7 @@ use super::daemon::{
     daemon_field_value,
 };
 use super::tui::Theme;
-use patok_core::settings::{ApplyTiming, EnumSpelling, SettingValue};
+use patok_core::settings::{AgentEntry, ApplyTiming, EnumSpelling, SettingValue};
 use patok_core::update::UpdateChannel;
 use patok_core::utils::atomic_write::write_atomic;
 use patok_providers::ProviderName;
@@ -184,6 +184,7 @@ fn type_name(value: &SettingValue) -> String {
         SettingValue::Uint(_) => "a whole number".into(),
         SettingValue::Float(_) => "a number".into(),
         SettingValue::Str(_) => "a string".into(),
+        SettingValue::Agents(_) => "a list of agents".into(),
         SettingValue::Unset => "unset".into(),
     }
 }
@@ -203,9 +204,95 @@ pub fn set_daemon_field(
 ) -> Result<(), PersistError> {
     let kind = daemon_field(name)
         .ok_or_else(|| PersistError::new(format!("unknown daemon setting `{name}`")))?;
+    
+    // Special handling for Agents fields
+    if let FieldKind::Agents = kind {
+        return write_agents_field(files, name, value);
+    }
+    
     let value = validate("daemon", name, &kind, value)?;
     write_field(files, "daemon", name, value)
 }
+
+/// Validates and writes an agents list field.
+fn write_agents_field(
+    files: &ConfigFiles,
+    name: &str,
+    value: SettingValue,
+) -> Result<(), PersistError> {
+    // Validate the agents list
+    let agents = match value {
+        SettingValue::Unset => {
+            // Treat unset as empty list - remove the key
+            return remove_agents_field(files, name);
+        }
+        SettingValue::Agents(agents) => agents,
+        _ => {
+            return Err(PersistError::new(format!(
+                "daemon.{name} must be a list of agents"
+            )));
+        }
+    };
+
+    // Validate each agent entry
+    use std::collections::HashSet;
+    let mut seen = HashSet::new();
+    for entry in &agents {
+        // Validate provider
+        if ProviderName::parse(&entry.provider).is_none() {
+            return Err(PersistError::new(format!(
+                "daemon.{name}: invalid provider `{}` in agent list",
+                entry.provider
+            )));
+        }
+        // Normalize and validate the pair
+        let normalized_model = entry.model.trim().to_string();
+        let pair = (entry.provider.to_lowercase(), normalized_model.clone());
+        if !seen.insert(pair) {
+            return Err(PersistError::new(format!(
+                "daemon.{name}: duplicate (provider, model) pair ({}, {}) in agent list",
+                entry.provider,
+                if normalized_model.is_empty() { "(default)".to_string() } else { format!("\"{}\"", normalized_model) }
+            )));
+        }
+    }
+
+    // Write as inline array of tables
+    if agents.is_empty() {
+        // Empty list - remove the key
+        remove_agents_field(files, name)
+    } else {
+        // Build the TOML array-of-tables value directly
+        let edit_value = agents_to_toml_array(&agents);
+        write_field(files, "daemon", name, Some(edit_value))
+    }
+}
+
+/// Remove an agents field from the config file.
+fn remove_agents_field(files: &ConfigFiles, name: &str) -> Result<(), PersistError> {
+    write_field(files, "daemon", name, None)
+}
+
+/// Convert a list of AgentEntry to a TOML array-of-tables Value.
+fn agents_to_toml_array(agents: &[AgentEntry]) -> toml_edit::Value {
+    use toml_edit::{Array, InlineTable, Value};
+    
+    let mut arr = Array::new();
+    for entry in agents {
+        let mut table = InlineTable::new();
+        // Provider is required
+        table.insert("provider", Value::from(entry.provider.clone()));
+        // Model is optional - only include if non-empty
+        let trimmed_model = entry.model.trim();
+        if !trimmed_model.is_empty() {
+            table.insert("model", Value::from(trimmed_model.to_string()));
+        }
+        arr.push(Value::InlineTable(table));
+    }
+    Value::Array(arr)
+}
+
+
 
 /// Writes `value` to the tui field `name` in the user-wide `config.toml`, touching only
 /// that key of its `[tui]` table. The override files are never written.

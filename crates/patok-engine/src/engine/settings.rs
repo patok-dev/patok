@@ -38,6 +38,38 @@ fn newly_assigned_kinds(old: &DaemonSettings, new: &DaemonSettings) -> Vec<Provi
             kinds.push(kind);
         }
     }
+    // Also check extra agents lists: add kinds for providers that appear in new lists
+    // but not in old ones
+    let old_extra_providers: std::collections::HashSet<_> = [
+        &old.research_extra_agents[..],
+        &old.planner_extra_agents[..],
+        &old.reviewer_extra_agents[..],
+        &old.discovery_extra_agents[..],
+    ]
+    .iter()
+    .flat_map(|agents| agents.iter())
+    .map(|a| a.provider)
+    .collect();
+
+    let new_extra_providers: std::collections::HashSet<_> = [
+        &new.research_extra_agents[..],
+        &new.planner_extra_agents[..],
+        &new.reviewer_extra_agents[..],
+        &new.discovery_extra_agents[..],
+    ]
+    .iter()
+    .flat_map(|agents| agents.iter())
+    .map(|a| a.provider)
+    .collect();
+
+    for provider in new_extra_providers.difference(&old_extra_providers) {
+        if let Some(kind) = provider.kind()
+            && kind.info().supports_model_selection
+            && !kinds.contains(&kind)
+        {
+            kinds.push(kind);
+        }
+    }
     kinds
 }
 

@@ -17,7 +17,7 @@ mod daemon;
 mod merge;
 mod persist;
 mod review;
-mod schema;
+pub mod schema;
 #[cfg(test)]
 mod spelling_tests;
 mod tui;
@@ -35,7 +35,7 @@ pub use review::Severity;
 pub use schema::{daemon_json_schema, tui_json_schema};
 // The primitives patok-core itself uses are defined in `patok_core::settings`; re-exported so
 // the config consumers need one import path.
-pub use patok_core::settings::{ApplyTiming, EnumSpelling, SettingValue};
+pub use patok_core::settings::{AgentEntry, ApplyTiming, EnumSpelling, SettingValue};
 pub use tui::{THEME_KEYS, Theme, TuiSettings, load_tui, load_tui_sourced, tui_help};
 // The update channel is an updater concept the config schema also exposes; the single
 // definition lives with the updater in patok-core and is re-exported here so the config
