@@ -501,9 +501,13 @@ impl SessionContext {
     /// otherwise (T15.2).
     pub(crate) fn build_ended(&self) {
         let engine = self.engine();
-        // Read the central profile and limits before taking the state lock:
-        // the lock order is state first, central second, so the central lock
-        // is never held inside the state one.
+        let mut state = self.inner.state.lock().expect("engine state lock");
+        // The central profile and limits are read while the state lock is
+        // held (state first, central second -- the engine's lock order), so
+        // a concurrent profile switch either lands before this read or its
+        // schedule update runs after the held profile has been released
+        // here. The central guard is dropped before the rail refresh, which
+        // locks central again.
         let (central_profile, cooldown, cap) = {
             let central = self.inner.central.lock().expect("engine settings lock");
             (
@@ -512,7 +516,6 @@ impl SessionContext {
                 Duration::from_secs(central.settings.discovery_cooldown_cap_secs),
             )
         };
-        let mut state = self.inner.state.lock().expect("engine state lock");
         state.current_task = None;
         let held = state.build_profile.take();
         if let Some(held) = held
@@ -1043,5 +1046,32 @@ mod tests {
         assert_eq!(limits(&engine), (100, 1000));
         select_new(&engine);
         assert_eq!(limits(&engine), (200, 2000));
+    }
+
+    /// T15.2: `build_ended` reads the central profile and limits while
+    /// holding the state lock (state first, central second). The build-ended
+    /// thread blocks on the state lock this test holds, so the central
+    /// settings it reads are the ones written under that lock; with the old
+    /// read-before-lock order it read the stale limits before blocking and
+    /// left the schedule on them.
+    #[test]
+    fn build_ended_reads_the_limits_under_the_state_lock() {
+        let (_tmp, engine) = two_profile_engine();
+        let ctx = start_held_build(&engine);
+        std::thread::scope(|scope| {
+            let state = engine.state();
+            scope.spawn(move || ctx.build_ended());
+            // Let the spawned thread reach the state lock (on the old
+            // ordering, after it has already read the central settings).
+            std::thread::sleep(Duration::from_millis(200));
+            {
+                let mut central = engine.central();
+                central.settings.profile = Some("new".into());
+                central.settings.discovery_cooldown_secs = 300;
+                central.settings.discovery_cooldown_cap_secs = 3000;
+            }
+            drop(state);
+        });
+        assert_eq!(limits(&engine), (300, 3000));
     }
 }
