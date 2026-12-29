@@ -94,6 +94,21 @@ fn with_extras(role: &str, extra: &[(&str, &str)]) -> BTreeMap<String, SettingVa
     settings
 }
 
+/// A search path whose only entries are stub provider CLIs (executable empty
+/// files), so the "+ Add agent" entry's availability lookup never touches the
+/// real `PATH`. Returns the tempdir (kept alive by the caller) and the path.
+fn stub_clis(names: &[&str]) -> (tempfile::TempDir, std::ffi::OsString) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    for name in names {
+        let file = dir.path().join(name);
+        std::fs::write(&file, "").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = std::env::join_paths([dir.path()]).unwrap();
+    (dir, path)
+}
+
 /// Opens the role dialog from the summary row whose key is `provider_key`.
 fn open_dialog(app: &mut App, provider_key: &str) {
     focus_field(app, provider_key);
@@ -2946,6 +2961,406 @@ fn a_config_changed_provider_updates_the_open_dialog() {
     // The summary row behind the dialog shows just the provider.
     assert!(screen.contains("Builder    vibe"), "{screen}");
     assert!(!screen.contains("vibe/"), "{screen}");
+}
+
+// --- Adding and removing agents in the role dialog (SPEC section 8) ---
+
+#[test]
+fn two_unsaved_adds_are_both_kept() {
+    let (_dir, path) = stub_clis(&["claude", "codex", "vibe"]);
+    let mut app = open();
+    app.interactive.search_path = Some(path);
+    open_dialog(&mut app, "reviewer_provider");
+    // The reviewer starts with one agent (claude/sonnet); the "+ Add agent"
+    // entry follows it.
+    let screen = draw(&app, W, H);
+    assert!(screen.contains("+ Add agent"), "{screen}");
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.overlay.role_dialog.as_ref().unwrap().focus, 1);
+    // The first add takes claude: agent 1 uses claude/sonnet, so claude's
+    // default pair is still free.
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.overlay.role_dialog.as_ref().unwrap().focus, 1);
+    assert_eq!(
+        draft(&app, "reviewer_extra_agents"),
+        Some(agents_value(&[("claude", "")]))
+    );
+    // The second add steps past claude (its default pair is taken now) to
+    // codex. Both unsaved adds are kept in the one list draft.
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(
+        draft(&app, "reviewer_extra_agents"),
+        Some(agents_value(&[("claude", ""), ("codex", "")]))
+    );
+    assert_eq!(app.overlay.role_dialog.as_ref().unwrap().focus, 2);
+    // Drafts only: the readout is untouched.
+    assert_eq!(
+        app.settings["reviewer_provider"],
+        SettingValue::Str("claude".into())
+    );
+    insta::assert_snapshot!(draw(&app, W, H));
+}
+
+#[test]
+fn add_refuses_when_no_provider_qualifies() {
+    // Only claude is installed, and agent 1 already uses its default pair.
+    let (_dir, path) = stub_clis(&["claude"]);
+    let mut settings = readout();
+    settings.insert("reviewer_model".into(), str_value(""));
+    let mut app = open_with(settings);
+    app.interactive.search_path = Some(path);
+    open_dialog(&mut app, "reviewer_provider");
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(draft(&app, "reviewer_extra_agents"), None);
+    let screen = draw(&app, W, H);
+    assert!(
+        screen.contains("set a model on an existing agent first"),
+        "{screen}"
+    );
+    // With no provider installed at all, the same refusal -- the lookup
+    // reads the given search path, never the real PATH.
+    let empty = tempfile::tempdir().unwrap();
+    let mut app = open();
+    app.interactive.search_path = Some(std::env::join_paths([empty.path()]).unwrap());
+    open_dialog(&mut app, "reviewer_provider");
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(draft(&app, "reviewer_extra_agents"), None);
+    let screen = draw(&app, W, H);
+    assert!(
+        screen.contains("set a model on an existing agent first"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn the_add_entry_is_absent_for_the_builder_and_an_overridden_list() {
+    let (_dir, path) = stub_clis(&["claude", "codex", "vibe"]);
+    // The builder has one agent and no extras key.
+    let mut app = open();
+    app.interactive.search_path = Some(path.clone());
+    open_dialog(&mut app, "builder_provider");
+    let screen = draw(&app, W, H);
+    assert!(!screen.contains("+ Add agent"), "{screen}");
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.overlay.role_dialog.as_ref().unwrap().focus, 0);
+    assert!(app.overlay.drafts.is_empty());
+    // An overridden extras key removes the entry too.
+    let mut app = open();
+    app.interactive.search_path = Some(path);
+    app.daemon_overrides
+        .insert("reviewer_extra_agents".into(), "project".into());
+    open_dialog(&mut app, "reviewer_provider");
+    let screen = draw(&app, W, H);
+    assert!(!screen.contains("+ Add agent"), "{screen}");
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.overlay.role_dialog.as_ref().unwrap().focus, 0);
+    assert!(app.overlay.drafts.is_empty());
+}
+
+#[test]
+fn clicking_add_agent_adds_and_focuses_the_new_agent() {
+    let (_dir, path) = stub_clis(&["claude", "codex", "vibe"]);
+    let mut app = open();
+    app.interactive.search_path = Some(path);
+    open_dialog(&mut app, "reviewer_provider");
+    let screen = draw(&app, W, H);
+    let (row, line) = screen
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains("+ Add agent"))
+        .unwrap();
+    let column = u16::try_from(line.find("+ Add agent").unwrap()).unwrap();
+    assert_eq!(app.on_mouse(click(column, row as u16)), Action::None);
+    assert_eq!(
+        draft(&app, "reviewer_extra_agents"),
+        Some(agents_value(&[("claude", "")]))
+    );
+    assert_eq!(app.overlay.role_dialog.as_ref().unwrap().focus, 1);
+}
+
+#[test]
+fn x_removes_the_focused_agent_and_promotes_agent_2_with_its_model() {
+    let mut app = open_with(with_extras("reviewer", &[("codex", "gpt-5"), ("vibe", "")]));
+    open_dialog(&mut app, "reviewer_provider");
+    // The footer offers the removal while it applies.
+    let screen = draw(&app, W, H);
+    assert!(screen.contains("x remove"), "{screen}");
+    // Remove agent 1 (claude/sonnet): agent 2 is promoted with its model.
+    press(&mut app, KeyCode::Char('x'));
+    assert_eq!(draft(&app, "reviewer_provider"), Some(str_value("codex")));
+    assert_eq!(draft(&app, "reviewer_model"), Some(str_value("gpt-5")));
+    assert_eq!(
+        draft(&app, "reviewer_extra_agents"),
+        Some(agents_value(&[("vibe", "")]))
+    );
+    assert_eq!(app.overlay.role_dialog.as_ref().unwrap().focus, 0);
+    // Remove again: vibe is promoted, its empty model kept, the list emptied.
+    press(&mut app, KeyCode::Char('x'));
+    assert_eq!(draft(&app, "reviewer_provider"), Some(str_value("vibe")));
+    assert_eq!(draft(&app, "reviewer_model"), Some(str_value("")));
+    assert_eq!(
+        draft(&app, "reviewer_extra_agents"),
+        Some(agents_value(&[]))
+    );
+    // The last agent cannot be removed: a message shows, nothing changes.
+    press(&mut app, KeyCode::Char('x'));
+    let screen = draw(&app, W, H);
+    assert!(
+        screen.contains("The last agent cannot be removed"),
+        "{screen}"
+    );
+    assert_eq!(draft(&app, "reviewer_provider"), Some(str_value("vibe")));
+    assert!(!screen.contains("x remove"), "{screen}");
+    insta::assert_snapshot!(screen);
+}
+
+#[test]
+fn x_removes_a_focused_extra_agent() {
+    let mut app = open_with(with_extras("reviewer", &[("codex", "gpt-5"), ("vibe", "")]));
+    open_dialog(&mut app, "reviewer_provider");
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char('x'));
+    // Only the list is drafted; agent 1's keys are untouched, and the focus
+    // follows the removal (agent 3 moved up into agent 2's place).
+    assert_eq!(
+        draft(&app, "reviewer_extra_agents"),
+        Some(agents_value(&[("vibe", "")]))
+    );
+    assert_eq!(draft(&app, "reviewer_provider"), None);
+    assert_eq!(draft(&app, "reviewer_model"), None);
+    assert_eq!(app.overlay.role_dialog.as_ref().unwrap().focus, 1);
+}
+
+#[test]
+fn the_builder_and_overridden_rows_refuse_removal() {
+    // The builder has no remove.
+    let mut app = open();
+    open_dialog(&mut app, "builder_provider");
+    press(&mut app, KeyCode::Char('x'));
+    let screen = draw(&app, W, H);
+    assert!(screen.contains("single agent"), "{screen}");
+    assert!(app.overlay.drafts.is_empty());
+    // An overridden list makes the extras read-only: x refuses.
+    let mut app = open_with(with_extras("reviewer", &[("codex", "gpt-5")]));
+    app.daemon_overrides
+        .insert("reviewer_extra_agents".into(), "project".into());
+    open_dialog(&mut app, "reviewer_provider");
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char('x'));
+    assert!(app.overlay.drafts.is_empty());
+    // Removing agent 1 needs the list writable too.
+    press(&mut app, KeyCode::Up);
+    press(&mut app, KeyCode::Char('x'));
+    assert!(app.overlay.drafts.is_empty());
+    // An overridden agent 1 cannot be removed either.
+    let mut app = open_with(with_extras("reviewer", &[("codex", "gpt-5")]));
+    app.daemon_overrides
+        .insert("reviewer_provider".into(), "project".into());
+    open_dialog(&mut app, "reviewer_provider");
+    press(&mut app, KeyCode::Char('x'));
+    assert!(app.overlay.drafts.is_empty());
+}
+
+#[test]
+fn removing_agent_1_reloads_to_the_dialogs_list_in_either_save_order() {
+    // The lower config.toml sets a model and a list; the dialog removes
+    // agent 1 twice, promoting agent 2 each time with its model kept, until
+    // only vibe with the default model is left and the list is empty.
+    let global_text = "[daemon]\nreviewer_model = \"opus\"\nreviewer_extra_agents = [ { provider = \"codex\", model = \"gpt-5\" }, { provider = \"vibe\" } ]\n";
+    let mut settings = with_extras("reviewer", &[("codex", "gpt-5"), ("vibe", "")]);
+    settings.insert("reviewer_model".into(), str_value("opus"));
+    let mut app = open_with(settings);
+    open_dialog(&mut app, "reviewer_provider");
+    press(&mut app, KeyCode::Char('x'));
+    press(&mut app, KeyCode::Char('x'));
+    let pending: Vec<(String, SettingValue)> = app
+        .overlay
+        .pending()
+        .into_iter()
+        .map(|(_, key, value)| (key, value))
+        .collect();
+    assert_eq!(
+        pending,
+        vec![
+            ("reviewer_provider".to_string(), str_value("vibe")),
+            ("reviewer_model".to_string(), str_value("")),
+            ("reviewer_extra_agents".to_string(), agents_value(&[])),
+        ]
+    );
+    // Apply the changes to temporary config files in forward and reverse
+    // order; both must reload to exactly the dialog's list -- the emptied
+    // model and list must not let the config.toml values come back.
+    for reverse in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let global = dir.path().join("config.toml");
+        std::fs::write(&global, global_text).unwrap();
+        let local = dir.path().join("config.local.toml");
+        let files = patok_config::ConfigFiles {
+            user_global: Some(global),
+            user_local: Some(local),
+        };
+        let mut changes = pending.clone();
+        if reverse {
+            changes.reverse();
+        }
+        for (field, value) in &changes {
+            patok_config::set_daemon_field(&files, field, value.clone())
+                .unwrap_or_else(|error| panic!("saving `{field}` failed: {error}"));
+        }
+        let project = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let loaded = patok_config::load_daemon(
+            &files,
+            project.path(),
+            data.path(),
+            &patok_config::DaemonEnv::default(),
+        );
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+        let readout = patok_config::daemon_readout(&loaded.settings);
+        let text = |key: &str| {
+            readout
+                .get(key)
+                .and_then(SettingValue::as_str)
+                .unwrap_or("")
+                .to_string()
+        };
+        let mut list = vec![AgentEntry {
+            provider: text("reviewer_provider"),
+            model: text("reviewer_model"),
+        }];
+        if let Some(SettingValue::Agents(extra)) = readout.get("reviewer_extra_agents") {
+            list.extend(extra.iter().cloned());
+        }
+        assert_eq!(
+            list,
+            vec![AgentEntry {
+                provider: "vibe".into(),
+                model: String::new()
+            }],
+            "reverse={reverse}"
+        );
+    }
+}
+
+#[test]
+fn cycling_skips_a_provider_whose_default_pair_is_used() {
+    // Agent 1 is claude with the default model; agent 2 is codex with the
+    // default model.
+    let mut settings = with_extras("reviewer", &[("codex", "")]);
+    settings.insert("reviewer_model".into(), str_value(""));
+    let mut app = open_with(settings);
+    open_dialog(&mut app, "reviewer_provider");
+    // Right from claude would land on codex, but agent 2 uses that default
+    // pair: the cycle steps past it to vibe.
+    press(&mut app, KeyCode::Right);
+    assert_eq!(draft(&app, "reviewer_provider"), Some(str_value("vibe")));
+    assert_eq!(draft(&app, "reviewer_model"), Some(str_value("")));
+    // With every provider's default pair used by another agent, the cycle
+    // refuses with a message and the value stays.
+    let mut settings = with_extras("reviewer", &[("codex", ""), ("vibe", "")]);
+    settings.insert("reviewer_model".into(), str_value(""));
+    let mut app = open_with(settings);
+    open_dialog(&mut app, "reviewer_provider");
+    press(&mut app, KeyCode::Right);
+    assert_eq!(draft(&app, "reviewer_provider"), None);
+    assert!(app.overlay.drafts.is_empty());
+    let screen = draw(&app, W, H);
+    assert!(
+        screen.contains("Every other provider is already used by another agent"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn mistral_and_vibe_count_as_one_provider_for_the_duplicate_check() {
+    // Agent 2 spells the vibe provider by its alias `mistral`.
+    let mut settings = with_extras("reviewer", &[("mistral", "")]);
+    settings.insert("reviewer_model".into(), str_value(""));
+    let mut app = open_with(settings);
+    open_dialog(&mut app, "reviewer_provider");
+    // Left from claude would wrap to vibe, but agent 2's `mistral` is the
+    // same kind with the default model: the cycle steps past it to codex.
+    press(&mut app, KeyCode::Left);
+    assert_eq!(draft(&app, "reviewer_provider"), Some(str_value("codex")));
+}
+
+#[test]
+fn a_duplicate_picker_choice_is_refused_with_a_message() {
+    // Agent 1 is claude/opus; agent 2 is claude with the default model.
+    let mut settings = with_extras("reviewer", &[("claude", "")]);
+    settings.insert("reviewer_model".into(), str_value("opus"));
+    let mut app = open_with(settings);
+    apply_catalog(&mut app, claude_ready());
+    open_dialog(&mut app, "reviewer_provider");
+    press(&mut app, KeyCode::Down);
+    assert_eq!(press(&mut app, KeyCode::Enter), Action::None);
+    assert!(app.model_picker_open());
+    // Choose opus -- agent 1's pair: refused, the value unchanged.
+    press(&mut app, KeyCode::Home);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    assert!(!app.model_picker_open());
+    assert_eq!(draft(&app, "reviewer_extra_agents"), None);
+    assert_eq!(draft(&app, "reviewer_model"), None);
+    let screen = draw(&app, W, H);
+    assert!(
+        screen.contains("claude/opus is already used by another agent"),
+        "{screen}"
+    );
+    // A choice that does not duplicate still drafts.
+    press(&mut app, KeyCode::Enter);
+    assert!(app.model_picker_open());
+    press(&mut app, KeyCode::Home);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(
+        draft(&app, "reviewer_extra_agents"),
+        Some(agents_value(&[("claude", "sonnet")]))
+    );
+}
+
+#[test]
+fn a_duplicate_custom_model_is_refused_and_the_buffer_stays_open() {
+    let mut settings = with_extras("reviewer", &[("claude", "")]);
+    settings.insert("reviewer_model".into(), str_value("opus"));
+    let mut app = open_with(settings);
+    apply_catalog(&mut app, claude_ready());
+    open_dialog(&mut app, "reviewer_provider");
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    assert!(app.model_picker_open());
+    press(&mut app, KeyCode::End);
+    press(&mut app, KeyCode::Enter);
+    assert!(!app.model_picker_open());
+    for c in "opus".chars() {
+        press(&mut app, KeyCode::Char(c));
+    }
+    press(&mut app, KeyCode::Enter);
+    // Refused: the buffer stays open with the message, no draft written.
+    assert!(app.overlay.role_dialog.as_ref().unwrap().custom.is_some());
+    assert_eq!(draft(&app, "reviewer_extra_agents"), None);
+    let screen = draw(&app, W, H);
+    assert!(
+        screen.contains("claude/opus is already used by another agent"),
+        "{screen}"
+    );
+    // Correcting the value commits it.
+    for _ in 0..4 {
+        press(&mut app, KeyCode::Backspace);
+    }
+    for c in "sonnet".chars() {
+        press(&mut app, KeyCode::Char(c));
+    }
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(
+        draft(&app, "reviewer_extra_agents"),
+        Some(agents_value(&[("claude", "sonnet")]))
+    );
+    assert!(app.overlay.role_dialog.as_ref().unwrap().custom.is_none());
 }
 
 // --- The model picker over the role dialog (SPEC section 8) ---

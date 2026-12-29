@@ -25,7 +25,7 @@ expression: screen
 │    │      [ ] grou│All agents run in parallel, then agent 1 merges the       │             ││    │
 │    │      [ ] revi│results.                                                  │             ││    │
 │    │      review t│                                                          │             ││    │
-│    │      review f│ ↑↓ move · ←→ provider · Enter model         [ Esc ] Done │             ││    │
+│    │      review f│ ←→ provider · Enter model                   [ Esc ] Done │             ││    │
 │    │      confiden└──────────────────────────────────────────────────────────┘             ││    │
 │    │┌────────────────────────────────────── Research ──────────────────────────────────────┐│    │
 │    ││The provider the research role runs on. Applies at the next research session start.   ││    │

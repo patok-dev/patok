@@ -23,7 +23,7 @@ expression: screen
 │    │      [ ] grou│▶  1  claude    opus   lead                               │             ││    │
 │    │      [ ] grou│                                                          │             ││    │
 │    │      [ ] grou│                                                          │             ││    │
-│    │      [ ] revi│ ↑↓ move · ←→ provider · Enter model         [ Esc ] Done │             ││    │
+│    │      [ ] revi│ ←→ provider · Enter model                   [ Esc ] Done │             ││    │
 │    │      review t└──────────────────────────────────────────────────────────┘             ││    │
 │    │      review fix rounds  (not set)                                                     ││    │
 │    │      confidence threshold  0.5                                                        ││    │

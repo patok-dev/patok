@@ -166,6 +166,90 @@ pub(crate) fn agent_override_source(
     }
 }
 
+/// The pair identity of an agent (SPEC section 8): the provider kind -- so
+/// the alias `mistral` counts as `vibe` -- and the trimmed model, forced to
+/// empty for a provider without model selection (its model is ignored). An
+/// unrecognized provider compares by its trimmed, lowercased spelling. The
+/// same provider-model pair can never be drafted twice.
+pub(crate) fn pair_identity(provider: &str, model: &str) -> (String, String) {
+    let kind = ProviderName::parse(provider).and_then(ProviderName::kind);
+    let provider = match kind {
+        Some(kind) => kind.info().slug.to_string(),
+        None => provider.trim().to_lowercase(),
+    };
+    let model = match kind {
+        Some(kind) if !kind.info().supports_model_selection => String::new(),
+        _ => model.trim().to_string(),
+    };
+    (provider, model)
+}
+
+/// Whether the pair (`provider`, `model`) would duplicate another agent's
+/// pair in `agents` -- every entry but the one at `index`.
+pub(crate) fn duplicates_another(
+    agents: &[AgentEntry],
+    index: usize,
+    provider: &str,
+    model: &str,
+) -> bool {
+    let candidate = pair_identity(provider, model);
+    agents
+        .iter()
+        .enumerate()
+        .any(|(i, agent)| i != index && pair_identity(&agent.provider, &agent.model) == candidate)
+}
+
+/// The refusal message for a duplicate pair: `<provider>/<model> is already
+/// used by another agent`, or just the provider when the model is the
+/// default.
+pub(crate) fn duplicate_message(provider: &str, model: &str) -> String {
+    let model = model.trim();
+    let pair = if model.is_empty() {
+        provider.to_string()
+    } else {
+        format!("{provider}/{model}")
+    };
+    format!("{pair} is already used by another agent")
+}
+
+/// Whether the "+ Add agent" entry shows for `role`: every role but the
+/// builder, and only while the extras list key is not overridden (an
+/// overridden list cannot grow).
+pub(crate) fn add_row_shows(overrides: &BTreeMap<String, String>, role: usize) -> bool {
+    match ROLES[role].extras {
+        Some(key) => !overrides.contains_key(key),
+        None => false,
+    }
+}
+
+/// Whether `x` removes the agent at `index` right now -- the footer hint and
+/// the key share this test: not the builder, at least two agents, and every
+/// key the removal would write is writable. Removing agent 1 also rewrites
+/// the list (agent 2 is promoted into its pair), so it needs the list
+/// writable too.
+pub(crate) fn can_remove(
+    overlay: &SettingsOverlay,
+    overrides: &BTreeMap<String, String>,
+    role: usize,
+    index: usize,
+) -> bool {
+    let spec = &ROLES[role];
+    if spec.extras.is_none() {
+        return false;
+    }
+    let len = role_agents(overlay, role).len();
+    if index >= len || len < 2 {
+        return false;
+    }
+    if agent_override_source(overrides, role, index).is_some() {
+        return false;
+    }
+    if index == 0 && spec.extras.is_some_and(|key| overrides.contains_key(key)) {
+        return false;
+    }
+    true
+}
+
 /// The one write path every dialog edit goes through: it takes the role's
 /// whole agent list as the dialog now shows it and writes the drafts. Agent
 /// 1's pair goes to the `<role>_provider` / `<role>_model` keys when agent 1
@@ -237,34 +321,49 @@ fn dialog_target(app: &App) -> Option<(usize, usize)> {
         .map(|dialog| (dialog.role, dialog.focus))
 }
 
-/// Moves the focused agent by `delta`, clamped into the list, and scrolls the
-/// rows viewport to keep it visible with the overlay's margin band.
+/// The highest focusable index: the last agent, or the "+ Add agent" entry
+/// just past it when that entry shows.
+fn max_focus(
+    overlay: &SettingsOverlay,
+    overrides: &BTreeMap<String, String>,
+    role: usize,
+) -> usize {
+    let len = role_agents(overlay, role).len();
+    if add_row_shows(overrides, role) {
+        len
+    } else {
+        len.saturating_sub(1)
+    }
+}
+
+/// Moves the focused agent by `delta`, clamped into the list (the "+ Add
+/// agent" entry included when it shows), and scrolls the rows viewport to
+/// keep it visible with the overlay's margin band.
 fn move_focus(app: &mut App, delta: isize) -> Action {
     let Some((role, focus)) = dialog_target(app) else {
         return Action::None;
     };
-    let len = role_agents(&app.overlay, role).len();
-    let focus = focus
-        .saturating_add_signed(delta)
-        .min(len.saturating_sub(1));
+    let max = max_focus(&app.overlay, &app.daemon_overrides, role);
+    let focus = focus.saturating_add_signed(delta).min(max);
     focus_agent(app, focus);
     Action::None
 }
 
-/// Puts the focus on agent `index` and follows it with the scroll offset.
+/// Puts the focus on the row `index` (an agent, or the "+ Add agent" entry)
+/// and follows it with the scroll offset.
 fn focus_agent(app: &mut App, index: usize) {
     let Some(dialog) = app.overlay.role_dialog.as_ref() else {
         return;
     };
     let role = dialog.role;
-    let len = role_agents(&app.overlay, role).len();
+    let max = max_focus(&app.overlay, &app.daemon_overrides, role);
     let height = usize::from(dialog.list.get().height);
     let current = dialog.scroll.get();
     if let Some(dialog) = app.overlay.role_dialog.as_mut() {
-        dialog.focus = index.min(len.saturating_sub(1));
+        dialog.focus = index.min(max);
         dialog
             .scroll
-            .set(scroll_offset(dialog.focus, len, height, current));
+            .set(scroll_offset(dialog.focus, max + 1, height, current));
     }
 }
 
@@ -273,6 +372,11 @@ fn focus_agent(app: &mut App, index: usize) {
 /// spellings, so an alias such as `mistral` counts as `vibe` and cycles from
 /// its kind's position; a change of kind resets the model to `""`, the new
 /// provider's default (a model id belongs to the provider it was picked for).
+///
+/// A provider whose default pair (`kind`, `""`) another agent of the role
+/// already uses is stepped past: the same pair can never be drafted twice
+/// (SPEC section 8), and the kind change would reset the model to `""`.
+/// When every other provider is taken, the value stays and a message shows.
 /// Read-only rows ignore the edit.
 fn cycle_provider(app: &mut App, step: isize) -> Action {
     let Some((role, index)) = dialog_target(app) else {
@@ -293,7 +397,32 @@ fn cycle_provider(app: &mut App, step: isize) -> Action {
             ProviderName::parse(spelling).and_then(ProviderName::kind) == current_kind
         })
         .unwrap_or(0);
-    let next = spellings[((now as isize + step).rem_euclid(spellings.len() as isize)) as usize];
+    let mut next = None;
+    for k in 1..=spellings.len() as isize {
+        let position = ((now as isize + step * k).rem_euclid(spellings.len() as isize)) as usize;
+        let kind = ProviderName::parse(spellings[position]).and_then(ProviderName::kind);
+        if kind == current_kind {
+            // A full revolution back to the current provider: every other
+            // provider was stepped past.
+            break;
+        }
+        let candidate = pair_identity(spellings[position], "");
+        let taken = agents.iter().enumerate().any(|(i, other)| {
+            i != index && pair_identity(&other.provider, &other.model) == candidate
+        });
+        if !taken {
+            next = Some(position);
+            break;
+        }
+    }
+    let Some(position) = next else {
+        if let Some(dialog) = app.overlay.role_dialog.as_mut() {
+            dialog.status =
+                Some("Every other provider is already used by another agent".to_string());
+        }
+        return Action::None;
+    };
+    let next = spellings[position];
     let next_kind = ProviderName::parse(next).and_then(ProviderName::kind);
     let mut agents = agents;
     agents[index].provider = next.to_string();
@@ -307,6 +436,128 @@ fn cycle_provider(app: &mut App, step: isize) -> Action {
         &agents,
         index == 0,
     );
+    if let Some(dialog) = app.overlay.role_dialog.as_mut() {
+        dialog.status = None;
+    }
+    Action::None
+}
+
+/// Enter or a click on the "+ Add agent" entry: append an agent with the
+/// first provider in [`ProviderName::SPELLINGS`] order that is installed and
+/// whose default pair no agent of the role uses yet, and focus the new
+/// agent. "Installed" reads as the provider's CLI found on the search path
+/// -- the same `interactive_available_in` lookup the interactive picker
+/// uses, so the entry never touches the real `PATH` in tests. When no
+/// provider qualifies, nothing is added and the status line says to set a
+/// model on an existing agent first (that frees its provider's default
+/// pair). Absent for the builder and under an overridden list key.
+fn add_agent(app: &mut App) -> Action {
+    let Some((role, _)) = dialog_target(app) else {
+        return Action::None;
+    };
+    if !add_row_shows(&app.daemon_overrides, role) {
+        return Action::None;
+    }
+    let agents = role_agents(&app.overlay, role);
+    let path = app.interactive.search_path.as_deref();
+    let mut picked = None;
+    for spelling in ProviderName::SPELLINGS {
+        let Some(kind) = ProviderName::parse(spelling).and_then(ProviderName::kind) else {
+            continue;
+        };
+        if !kind.interactive_available_in(path) {
+            continue;
+        }
+        let default_pair = pair_identity(spelling, "");
+        if agents
+            .iter()
+            .any(|agent| pair_identity(&agent.provider, &agent.model) == default_pair)
+        {
+            continue;
+        }
+        picked = Some(*spelling);
+        break;
+    }
+    let Some(spelling) = picked else {
+        if let Some(dialog) = app.overlay.role_dialog.as_mut() {
+            dialog.status =
+                Some("No provider left -- set a model on an existing agent first".to_string());
+        }
+        return Action::None;
+    };
+    let mut agents = agents;
+    agents.push(AgentEntry {
+        provider: spelling.to_string(),
+        model: String::new(),
+    });
+    write_role_agents(
+        &mut app.overlay,
+        &app.daemon_overrides,
+        role,
+        &agents,
+        false,
+    );
+    if let Some(dialog) = app.overlay.role_dialog.as_mut() {
+        dialog.status = None;
+    }
+    focus_agent(app, agents.len() - 1);
+    Action::None
+}
+
+/// `x`: remove the focused agent. The last agent cannot be removed (a
+/// message shows), and the builder has no remove. Removing an extra needs
+/// the list writable; removing agent 1 needs agent 1 and the list both
+/// writable -- agent 2 is then promoted into the `<role>_provider` /
+/// `<role>_model` pair with its model kept, and the provider, model and
+/// list are all drafted through the shared write. Read-only rows ignore the
+/// edit silently, like the provider cycle. The focus stays in range.
+fn remove_focused(app: &mut App) -> Action {
+    let Some((role, index)) = dialog_target(app) else {
+        return Action::None;
+    };
+    let agents = role_agents(&app.overlay, role);
+    if index >= agents.len() {
+        // The "+ Add agent" entry has no agent to remove.
+        return Action::None;
+    }
+    let message = if ROLES[role].extras.is_none() {
+        Some("The builder role has a single agent".to_string())
+    } else if agents.len() < 2 {
+        Some("The last agent cannot be removed".to_string())
+    } else if can_remove(&app.overlay, &app.daemon_overrides, role, index) {
+        None
+    } else {
+        return Action::None;
+    };
+    if let Some(message) = message {
+        if let Some(dialog) = app.overlay.role_dialog.as_mut() {
+            dialog.status = Some(message);
+        }
+        return Action::None;
+    }
+    let mut agents = agents;
+    agents.remove(index);
+    // Removing agent 1 promotes agent 2: the shared write drafts the
+    // promoted pair and the rest of the list together.
+    write_role_agents(
+        &mut app.overlay,
+        &app.daemon_overrides,
+        role,
+        &agents,
+        index == 0,
+    );
+    if let Some(dialog) = app.overlay.role_dialog.as_mut() {
+        dialog.status = None;
+    }
+    // An agent before the focus shifts it down one; anything else stays,
+    // and focus_agent clamps the result into the new range.
+    let focus = app
+        .overlay
+        .role_dialog
+        .as_ref()
+        .map(|dialog| dialog.focus)
+        .unwrap_or(0);
+    focus_agent(app, if index < focus { focus - 1 } else { focus });
     Action::None
 }
 
@@ -359,8 +610,18 @@ fn custom_buffer_key(app: &mut App, key: KeyEvent, ctrl: bool) -> Action {
             // An override can have arrived while the buffer was open.
             if agent_override_source(&app.daemon_overrides, role, index).is_none() {
                 let mut agents = role_agents(&app.overlay, role);
-                if let Some(agent) = agents.get_mut(index) {
-                    agent.model = value;
+                if index < agents.len() {
+                    let provider = agents[index].provider.clone();
+                    // A value that would duplicate another agent's pair is
+                    // refused with a message; the buffer stays open so the
+                    // value can be corrected (SPEC section 8).
+                    if duplicates_another(&agents, index, &provider, &value) {
+                        if let Some(dialog) = app.overlay.role_dialog.as_mut() {
+                            dialog.status = Some(duplicate_message(&provider, &value));
+                        }
+                        return Action::None;
+                    }
+                    agents[index].model = value;
                     write_role_agents(
                         &mut app.overlay,
                         &app.daemon_overrides,
@@ -411,9 +672,11 @@ fn custom_buffer_key(app: &mut App, key: KeyEvent, ctrl: bool) -> Action {
 }
 
 /// The role dialog's keys: Up/Down and j/k move, Left/Right and h/l cycle the
-/// focused agent's provider, Enter opens the model picker, Esc (also q) pops
-/// the dialog and keeps the drafts. While the custom-model buffer is open it
-/// is modal like the overlay's inline editor and takes every key first.
+/// focused agent's provider, Enter opens the model picker (or adds an agent
+/// on the "+ Add agent" entry), `x` removes the focused agent, Esc (also q)
+/// pops the dialog and keeps the drafts. While the custom-model buffer is
+/// open it is modal like the overlay's inline editor and takes every key
+/// first.
 pub(crate) fn role_dialog_key(app: &mut App, key: KeyEvent) -> Action {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     if app
@@ -437,7 +700,20 @@ pub(crate) fn role_dialog_key(app: &mut App, key: KeyEvent) -> Action {
         KeyCode::Down => move_focus(app, 1),
         KeyCode::Left => cycle_provider(app, -1),
         KeyCode::Right => cycle_provider(app, 1),
-        KeyCode::Enter => open_picker_for_focused(app),
+        KeyCode::Enter => {
+            // Enter on the "+ Add agent" entry adds an agent; on an agent
+            // row it opens the model picker.
+            let on_add_row = dialog_target(app).is_some_and(|(role, focus)| {
+                add_row_shows(&app.daemon_overrides, role)
+                    && focus == role_agents(&app.overlay, role).len()
+            });
+            if on_add_row {
+                add_agent(app)
+            } else {
+                open_picker_for_focused(app)
+            }
+        }
+        KeyCode::Char('x') if !ctrl => remove_focused(app),
         KeyCode::Esc | KeyCode::Char('q') if !ctrl => close_role_dialog(app),
         _ => Action::None,
     }
@@ -445,9 +721,10 @@ pub(crate) fn role_dialog_key(app: &mut App, key: KeyEvent) -> Action {
 
 /// The role dialog's mouse handling: the title row's [x] and the Done button
 /// run the dialog's Esc key (keeping the drafts), a pointer move or a left
-/// click on an agent row focuses it -- a click does **not** open the picker --
-/// and the wheel scrolls the rows. While the custom-model buffer is open, row
-/// actions are swallowed. Everything else is swallowed.
+/// click on an agent row focuses it -- a click does **not** open the picker
+/// -- a click on the "+ Add agent" entry adds an agent, and the wheel
+/// scrolls the rows. While the custom-model buffer is open, row actions are
+/// swallowed. Everything else is swallowed.
 pub(crate) fn role_dialog_mouse(app: &mut App, mouse: MouseEvent) -> Action {
     let Some(dialog) = app.overlay.role_dialog.as_ref() else {
         return Action::None;
@@ -463,8 +740,11 @@ pub(crate) fn role_dialog_mouse(app: &mut App, mouse: MouseEvent) -> Action {
         return Action::None;
     }
     let position = ratatui::layout::Position::new(mouse.column, mouse.row);
-    let len = role_agents(&app.overlay, dialog.role).len();
-    let row = settings_row_at(position, dialog.list.get(), dialog.scroll.get(), len);
+    let role = dialog.role;
+    let agents_len = role_agents(&app.overlay, role).len();
+    let add_shows = add_row_shows(&app.daemon_overrides, role);
+    let total = agents_len + usize::from(add_shows);
+    let row = settings_row_at(position, dialog.list.get(), dialog.scroll.get(), total);
     match mouse.kind {
         MouseEventKind::Moved => {
             if let Some(index) = row {
@@ -474,7 +754,7 @@ pub(crate) fn role_dialog_mouse(app: &mut App, mouse: MouseEvent) -> Action {
         MouseEventKind::ScrollUp => {
             if let Some(dialog) = app.overlay.role_dialog.as_mut() {
                 let height = usize::from(dialog.list.get().height);
-                let max = len.saturating_sub(height);
+                let max = total.saturating_sub(height);
                 dialog
                     .scroll
                     .set(dialog.scroll.get().saturating_sub(1).min(max));
@@ -483,7 +763,7 @@ pub(crate) fn role_dialog_mouse(app: &mut App, mouse: MouseEvent) -> Action {
         MouseEventKind::ScrollDown => {
             if let Some(dialog) = app.overlay.role_dialog.as_mut() {
                 let height = usize::from(dialog.list.get().height);
-                let max = len.saturating_sub(height);
+                let max = total.saturating_sub(height);
                 dialog
                     .scroll
                     .set(dialog.scroll.get().saturating_add(1).min(max));
@@ -491,6 +771,10 @@ pub(crate) fn role_dialog_mouse(app: &mut App, mouse: MouseEvent) -> Action {
         }
         MouseEventKind::Down(MouseButton::Left) => {
             if let Some(index) = row {
+                if add_shows && index == agents_len {
+                    // A click on "+ Add agent" activates it, Enter does too.
+                    return add_agent(app);
+                }
                 // A click focuses the row only; Enter opens the picker.
                 focus_agent(app, index);
             }
@@ -576,6 +860,23 @@ mod tests {
 
     fn draft(app: &App, key: &str) -> Option<SettingValue> {
         app.overlay.drafts.get(key).cloned()
+    }
+
+    #[test]
+    fn pair_identity_collapses_aliases_and_ignores_a_unsupported_model() {
+        // `mistral` is `vibe`, and vibe has no model selection: any model
+        // collapses to the default pair.
+        assert_eq!(pair_identity("mistral", "x"), pair_identity("vibe", ""));
+        assert_eq!(
+            pair_identity("claude", " opus "),
+            pair_identity("claude", "opus")
+        );
+        assert_ne!(pair_identity("claude", ""), pair_identity("claude", "opus"));
+        // An unrecognized provider compares by its normalized spelling.
+        assert_eq!(
+            pair_identity("bogus", "m"),
+            ("bogus".to_string(), "m".to_string())
+        );
     }
 
     #[test]

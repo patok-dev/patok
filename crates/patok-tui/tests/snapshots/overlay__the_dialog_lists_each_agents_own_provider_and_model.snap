@@ -21,13 +21,13 @@ expression: screen
 │    │      review c│▶  1  claude    sonnet  lead                              │             ││    │
 │    │      review m│   2  codex     gpt-5                                     │             ││    │
 │    │      [ ] grou│   3  vibe      —                                         │             ││    │
+│    │      [ ] grou│  + Add agent                                             │             ││    │
 │    │      [ ] grou│                                                          │             ││    │
-│    │      [ ] grou│All agents run in parallel, then agent 1 merges the       │             ││    │
-│    │      [ ] revi│results.                                                  │             ││    │
-│    │      review t│                                                          │             ││    │
-│    │      review f│ ↑↓ move · ←→ provider · Enter model         [ Esc ] Done │             ││    │
-│    │      confiden└──────────────────────────────────────────────────────────┘             ││    │
-│    │┌────────────────────────────────────── Reviewer ──────────────────────────────────────┐│    │
+│    │      [ ] revi│All agents run in parallel, then agent 1 merges the       │             ││    │
+│    │      review t│results.                                                  │             ││    │
+│    │      review f│                                                          │             ││    │
+│    │      confiden│ ←→ provider · Enter model · x remove        [ Esc ] Done │             ││    │
+│    │┌─────────────└──────────────────────────────────────────────────────────┘─────────────┐│    │
 │    ││The provider the reviewer role runs on. Applies at the next reviewer session start.   ││    │
 │    ││                                                                                      ││    │
 │    ││                                                                                      ││    │

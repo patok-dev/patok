@@ -26,7 +26,7 @@ expression: screen
 │    │      [ ] revi│  Custom...                                               │             ││    │
 │    │      review t│ ↑↓/jk move              [ Enter ] Select  [ Esc ] Cancel │             ││    │
 │    │      review f└──────────────────────────────────────────────────────────┘             ││    │
-│    │      confidence threshold  0.5                                                        ││    │
+│    │      confiden└──────────────────────────────────────────────────────────┘             ││    │
 │    │┌────────────────────────────────────── Research ──────────────────────────────────────┐│    │
 │    ││The provider the research role runs on. Applies at the next research session start.   ││    │
 │    ││                                                                                      ││    │

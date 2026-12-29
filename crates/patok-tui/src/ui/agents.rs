@@ -15,18 +15,22 @@ use ratatui::widgets::Paragraph;
 
 use super::common::{base_style, render_modal_footer, selected_row_style};
 use super::modal::{ModalTitle, render_modal_frame};
-use crate::agents::{PARALLEL_EXPLANATION, ROLES, agent_override_source, role_agents};
+use crate::agents::{
+    PARALLEL_EXPLANATION, ROLES, add_row_shows, agent_override_source, can_remove, role_agents,
+};
 use crate::app::App;
 use crate::modal::{Modal, ModalLayer};
 
 /// The role dialog's rect: centered, three fifths of the width (at least 54
-/// columns), tall enough for the header, the agent rows, the explanation, the
-/// status line and the footer, clamped to the screen.
+/// columns), tall enough for the header, the agent rows (the "+ Add agent"
+/// entry included when it shows), the explanation, the status line and the
+/// footer, clamped to the screen.
 pub(crate) fn role_dialog_area(app: &App, screen: Rect) -> Rect {
     let Some(dialog) = app.overlay.role_dialog.as_ref() else {
         return Rect::default();
     };
-    let rows = role_agents(&app.overlay, dialog.role).len();
+    let rows = role_agents(&app.overlay, dialog.role).len()
+        + usize::from(add_row_shows(&app.daemon_overrides, dialog.role));
     let explanation = ROLES[dialog.role].extras.is_some();
     let width = (screen.width * 3 / 5).max(54).min(screen.width);
     // Borders (2) + column header (1) + rows + explanation (blank + wrapped
@@ -136,18 +140,24 @@ pub(crate) fn render_role_dialog(frame: &mut Frame, app: &App) {
         header,
     );
 
-    // The numbered agent rows, scrolled to keep the focus visible.
+    // The numbered agent rows, scrolled to keep the focus visible, then the
+    // "+ Add agent" entry when it shows.
+    let add_shows = add_row_shows(&app.daemon_overrides, dialog.role);
+    let total = agents.len() + usize::from(add_shows);
     let height = usize::from(rows.height.max(1));
-    let start = dialog.scroll.get().min(agents.len().saturating_sub(height));
+    let start = dialog.scroll.get().min(total.saturating_sub(height));
     dialog.scroll.set(start);
     dialog.list.set(rows);
-    let lines: Vec<Line> = agents
+    let mut lines: Vec<Line> = agents
         .iter()
         .enumerate()
         .map(|(index, agent)| {
             agent_row_line(app, dialog, index, agent, provider_width, model_width)
         })
         .collect();
+    if add_shows {
+        lines.push(add_row_line(app, dialog, agents.len()));
+    }
     frame.render_widget(Paragraph::new(lines[start..].to_vec()), rows);
     super::common::render_scrollbar(frame, theme, rows, start, lines.len());
 
@@ -174,15 +184,50 @@ pub(crate) fn render_role_dialog(frame: &mut Frame, app: &App) {
         );
     }
 
-    // The bottom line's two zones: the key hints left, Done right.
+    // The bottom line's two zones: the key hints left, Done right. The hints
+    // follow the focused row and match the SPEC mock's footer: the "+ Add
+    // agent" entry takes Enter, an agent row offers the provider cycle, the
+    // picker and -- when the removal would be allowed -- `x`. Hints that do
+    // not fit are dropped whole (the shared tail-drop), never clipped
+    // mid-word.
     dialog.footer.set(footer);
-    render_modal_footer(
-        frame,
-        footer,
-        &["↑↓ move", "←→ provider", "Enter model"],
-        &Modal::RoleDialog.buttons(app),
-        theme,
-    );
+    let on_add_row = add_shows && dialog.focus == agents.len();
+    let mut hints: Vec<&str> = Vec::new();
+    if on_add_row {
+        hints.push("Enter add");
+    } else {
+        hints.push("←→ provider");
+        hints.push("Enter model");
+        if can_remove(
+            &app.overlay,
+            &app.daemon_overrides,
+            dialog.role,
+            dialog.focus,
+        ) {
+            hints.push("x remove");
+        }
+    }
+    let buttons = Modal::RoleDialog.buttons(app);
+    let used: u16 = crate::hit::footer_button_rects(footer, &buttons)
+        .iter()
+        .map(|rect| rect.width)
+        .sum();
+    let hint_width = usize::from(footer.width.saturating_sub(used + 2));
+    let hints = super::common::fitted_hints(&hints, hint_width);
+    render_modal_footer(frame, footer, &hints, &buttons, theme);
+}
+
+/// The "+ Add agent" entry, rendered as the row just past the last agent:
+/// the focus marker and the label, highlighted when focused.
+fn add_row_line(app: &App, dialog: &crate::agents::RoleDialog, index: usize) -> Line<'static> {
+    let theme = app.theme();
+    let focused = index == dialog.focus;
+    let marker = if focused { "▶ " } else { "  " };
+    let mut line = Line::from(Span::raw(format!("{marker}+ Add agent"))).style(base_style(theme));
+    if focused {
+        line = line.style(selected_row_style(theme));
+    }
+    line
 }
 
 /// One agent row: the focus marker, the 1-based number, the provider and model

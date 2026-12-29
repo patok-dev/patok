@@ -1098,6 +1098,16 @@ impl App {
             PickerOutcome::Stay | PickerOutcome::Close => {}
             PickerOutcome::Choose(value) => {
                 let mut agents = agents;
+                let provider = agents[state.agent].provider.clone();
+                // A choice that would duplicate another agent's pair is
+                // refused with a message on the dialog's status line, the
+                // value unchanged (SPEC section 8).
+                if crate::agents::duplicates_another(&agents, state.agent, &provider, &value) {
+                    if let Some(dialog) = self.overlay.role_dialog.as_mut() {
+                        dialog.status = Some(crate::agents::duplicate_message(&provider, &value));
+                    }
+                    return Action::None;
+                }
                 agents[state.agent].model = value;
                 crate::agents::write_role_agents(
                     &mut self.overlay,
@@ -1107,6 +1117,9 @@ impl App {
                     state.agent == 0,
                 );
                 self.overlay.status = None;
+                if let Some(dialog) = self.overlay.role_dialog.as_mut() {
+                    dialog.status = None;
+                }
             }
             PickerOutcome::Custom => {
                 // The dialog's own text buffer, prefilled with the current

@@ -86,9 +86,16 @@ Note: Review, discovery and queue-creation extra agents run today (through `disc
 The settings overlay's Agents section shows one summary row per role (`provider/model` for
 each agent, joined with ` · `). Enter, Space or a click opens the role's dialog, which lists
 the role's agents: Left/Right (or h/l) cycle the focused agent's provider, resetting its
-model to the provider default, and Enter opens the model picker for that agent. Agents are
-added and removed in the config file. Saving goes to `config.local.toml`; a row whose value
-is overridden by the project file is read-only and names its source.
+model to the provider default, and Enter opens the model picker for that agent. "+ Add agent"
+(Enter or a click on the entry) appends an agent with the first installed provider whose
+default model is not yet used in the role, and focuses it; if none is left, it says to set a
+model on an existing agent first. `x` removes the focused agent -- removing agent 1 promotes
+agent 2 into its place with its model kept -- except the last agent and the builder's single
+agent, which cannot be removed. The same provider-model pair can never be drafted twice
+(aliases such as `mistral` and `vibe` are one provider): provider cycling steps past a pair
+another agent uses, and a duplicate picker or custom model choice is refused with a message,
+leaving the value unchanged. Saving goes to `config.local.toml`; a row whose value is
+overridden by the project file is read-only and names its source.
 
 | Harness     | Model selection | Discovery                |
 | ----------- | --------------- | ------------------------ |
