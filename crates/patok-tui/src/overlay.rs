@@ -764,6 +764,27 @@ impl SettingsOverlay {
         row.label.to_string()
     }
 
+    /// What a validation error calls `field`: a role section's row is named by
+    /// its section title and label, any other row by its config key.
+    fn error_subject(field: &str) -> String {
+        SECTIONS
+            .iter()
+            .filter(|section| {
+                section
+                    .rows
+                    .iter()
+                    .any(|row| matches!(row.kind, FieldKind::Role(_)))
+            })
+            .find_map(|section| {
+                section
+                    .rows
+                    .iter()
+                    .find(|row| row.key == field)
+                    .map(|row| format!("{} {}", section.title, row.label))
+            })
+            .unwrap_or_else(|| field.to_string())
+    }
+
     /// Opens the inline editor on `row`, prefilled from `current`.
     pub(crate) fn open_editor(&mut self, row: Row, current: Option<SettingValue>) {
         let prefill = current.map(|value| value.to_string()).unwrap_or_default();
@@ -1161,23 +1182,27 @@ impl SettingsOverlay {
     /// Validates the inline editor's buffer locally (the engine and the shell re-check
     /// on apply); a violation keeps the editor open with the reason in the status line.
     fn parse_editor_buffer(editor: &Editor) -> Result<SettingValue, String> {
+        // The error names the row the way the editing status does (SPEC
+        // section 11): a role section's row by its section title and label,
+        // any other row by its config key.
+        let subject = Self::error_subject(editor.field);
         match editor.kind {
             FieldKind::Number(Number::Uint) => {
                 let secs: u32 = editor
                     .buffer
                     .parse()
-                    .map_err(|_| format!("{} must be a whole number", editor.field))?;
+                    .map_err(|_| format!("{} must be a whole number", subject))?;
                 Ok(SettingValue::Uint(u64::from(secs)))
             }
             FieldKind::Number(Number::PositiveUint) => {
                 let secs: u32 = editor
                     .buffer
                     .parse()
-                    .map_err(|_| format!("{} must be a whole number", editor.field))?;
+                    .map_err(|_| format!("{} must be a whole number", subject))?;
                 if secs == 0 {
                     return Err(format!(
                         "{} must be a whole number of seconds greater than zero",
-                        editor.field
+                        subject
                     ));
                 }
                 Ok(SettingValue::Uint(u64::from(secs)))
@@ -1186,7 +1211,7 @@ impl SettingsOverlay {
                 let value: f64 = editor
                     .buffer
                     .parse()
-                    .map_err(|_| format!("{} must be a number", editor.field))?;
+                    .map_err(|_| format!("{} must be a number", subject))?;
                 // The bounds come from the field's registry entry (only the
                 // confidence threshold is a float today); a missing entry falls
                 // back to the 0.0..=1.0 range.
@@ -1197,7 +1222,7 @@ impl SettingsOverlay {
                 if !(min..=max).contains(&value) {
                     return Err(format!(
                         "{} must be a number between {min:?} and {max:?}",
-                        editor.field
+                        subject
                     ));
                 }
                 Ok(SettingValue::Float(value))
@@ -1514,6 +1539,72 @@ mod tests {
             status_text(&subject),
             "Editing agent timeout -- Enter confirms, Ctrl+U clears, Esc cancels"
         );
+    }
+
+    #[test]
+    fn a_validation_error_names_the_role_behind_a_short_label() {
+        // A local validation error names the row the way the editing status
+        // does: a role section's short label relies on its header, so the
+        // message carries the section title (SPEC section 11); a row outside
+        // the role sections keeps its config key.
+        let row = |key: &str| {
+            SECTIONS
+                .iter()
+                .flat_map(|section| section.rows.iter())
+                .find(|row| row.key == key)
+                .copied()
+                .unwrap_or_else(|| panic!("`{key}` has no row"))
+        };
+        let cases = [
+            (
+                "confidence_threshold",
+                "",
+                "Reviewer finding confidence must be a number",
+            ),
+            (
+                "confidence_threshold",
+                "1.5",
+                "Reviewer finding confidence must be a number between 0.0 and 1.0",
+            ),
+            (
+                "review_fix_rounds",
+                "",
+                "Reviewer fix rounds must be a whole number",
+            ),
+            (
+                "discovery_cooldown_secs",
+                "",
+                "Discovery cooldown must be a whole number",
+            ),
+            (
+                "discovery_cooldown_cap_secs",
+                "0",
+                "Discovery cooldown cap must be a whole number of seconds greater than zero",
+            ),
+            (
+                "agent_timeout_secs",
+                "0",
+                "agent_timeout_secs must be a whole number of seconds greater than zero",
+            ),
+        ];
+        for (field, input, expected) in cases {
+            let mut subject = overlay();
+            let mut modals = stack();
+            subject.open_editor(row(field), None);
+            for c in input.chars() {
+                subject.on_key(&mut modals, key(KeyCode::Char(c)), None);
+            }
+            subject.on_key(&mut modals, key(KeyCode::Enter), None);
+            assert_eq!(
+                subject.status,
+                Some((expected.to_string(), StatusLevel::Error)),
+                "field `{field}` with input `{input}`"
+            );
+            assert!(
+                subject.editor.is_some(),
+                "field `{field}` with input `{input}` keeps the editor open"
+            );
+        }
     }
 
     #[test]
