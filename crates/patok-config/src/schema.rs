@@ -13,7 +13,7 @@ pub fn daemon_json_schema() -> String {
     // Add the profiles property manually since it's not part of DaemonSettings
     // It's an object with additionalProperties that has the same properties as the profile keys
 
-    // First, get the properties of the 15 profile keys from the generated schema
+    // First, get the properties of the profile keys from the generated schema
     let mut profile_props = serde_json::Map::new();
     if let Some(serde_json::Value::Object(properties)) = schema.get("properties") {
         for key in PROFILE_KEYS {
@@ -26,7 +26,7 @@ pub fn daemon_json_schema() -> String {
     // Build the profiles property
     let profiles_schema = serde_json::json!({
         "type": "object",
-        "description": "Named profiles that override the top-level settings. Each profile name maps to an object containing the role-specific settings (model, provider, extra_agents for each of the 5 roles). Profile settings are merged with the top-level settings, with profile values taking precedence. The 'default' profile name is reserved and ignored.",
+        "description": "Named profiles that override the top-level settings. Each profile name maps to an object holding every role setting: the per-role model, provider and extra_agents, and the non-agent role settings (skip_research_for_simple, groupwise_research, plan_enabled, groupwise_plan, review_in_loop, skip_review_for_simple, review_confidence_threshold, groupwise_review, review_multipass_threshold, confidence_threshold, review_task_severity, review_fix_rounds, discovery_cooldown_secs, discovery_cooldown_cap_secs). Profile settings are merged with the top-level settings, with profile values taking precedence; an unset key falls back to the top-level value. The 'default' profile name is reserved and ignored.",
         "additionalProperties": {
             "type": "object",
             "properties": profile_props,

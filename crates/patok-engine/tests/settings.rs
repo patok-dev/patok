@@ -682,3 +682,189 @@ async fn clearing_a_config_toml_value_through_the_menu_takes_effect() {
     assert!(loaded.settings.research_extra_agents.is_empty());
     assert_eq!(loaded.settings.profile, None);
 }
+
+/// T15.1: with a profile selected, a non-agent role setting saves into
+/// `[daemon.profiles.<name>]` and leaves the top level unchanged -- the
+/// engine's save routing follows `is_profile_key`.
+#[tokio::test]
+async fn a_role_setting_saves_into_the_selected_profile() {
+    let fixture = Fixture::new(TASKS);
+    std::fs::create_dir_all(fixture.user_config().parent().unwrap()).unwrap();
+    std::fs::write(
+        fixture.user_config(),
+        "[daemon.profiles.x]\nbuilder_provider = \"codex\"\n",
+    )
+    .unwrap();
+    let config = defaults_config(&fixture);
+    let engine = Engine::new(config.clone(), Arc::new(MockProvider::new(vec![])));
+
+    engine
+        .apply_profile_action(patok_core::settings::ProfileAction::Select(Some(
+            "x".into(),
+        )))
+        .unwrap();
+    assert_eq!(engine.settings().profile.as_deref(), Some("x"));
+
+    engine
+        .apply_settings_change("plan_enabled", SettingValue::Bool(false))
+        .unwrap();
+    assert!(!engine.settings().plan_enabled);
+
+    // The value lands in the profile table; the top level keeps only the
+    // selection key.
+    let saved = local_config(&fixture);
+    let profiles_at = saved.find("[daemon.profiles.x]").expect("{saved}");
+    let (top, profiles) = saved.split_at(profiles_at);
+    assert!(profiles.contains("plan_enabled = false"), "{saved}");
+    assert!(!top.contains("plan_enabled"), "{saved}");
+
+    // A fresh load agrees: the profile sets the key, the top level does not.
+    let loaded = patok_config::load_daemon(
+        &config.config_files,
+        &config.project_dir,
+        &config.data_dir,
+        &DaemonEnv::default(),
+    );
+    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    assert!(
+        loaded.profiles["x"]
+            .keys
+            .iter()
+            .any(|k| k == "plan_enabled"),
+        "{:?}",
+        loaded.profiles["x"].keys
+    );
+    assert!(!loaded.default_keys.iter().any(|k| k == "plan_enabled"));
+    assert!(!loaded.settings.plan_enabled);
+}
+
+/// T15.1: `run_mode` stays outside profiles: with a profile selected it still
+/// saves to the top-level `[daemon]` table, while a role setting saves into
+/// the profile.
+#[tokio::test]
+async fn run_mode_still_saves_to_the_top_level_with_a_profile_selected() {
+    let fixture = Fixture::new(TASKS);
+    std::fs::create_dir_all(fixture.user_config().parent().unwrap()).unwrap();
+    std::fs::write(
+        fixture.user_config(),
+        "[daemon.profiles.x]\nbuilder_provider = \"codex\"\n",
+    )
+    .unwrap();
+    let config = defaults_config(&fixture);
+    let engine = Engine::new(config.clone(), Arc::new(MockProvider::new(vec![])));
+
+    engine
+        .apply_profile_action(patok_core::settings::ProfileAction::Select(Some(
+            "x".into(),
+        )))
+        .unwrap();
+
+    // A role setting first, so the local file carries a profile table to
+    // compare the top level against.
+    engine
+        .apply_settings_change("plan_enabled", SettingValue::Bool(false))
+        .unwrap();
+    engine
+        .apply_settings_change("run_mode", SettingValue::Str("continuous".into()))
+        .unwrap();
+    assert_eq!(engine.settings().run_mode, RunMode::Continuous);
+
+    let saved = local_config(&fixture);
+    let profiles_at = saved.find("[daemon.profiles.x]").expect("{saved}");
+    let (top, profiles) = saved.split_at(profiles_at);
+    assert!(top.contains("run_mode = \"continuous\""), "{saved}");
+    assert!(!top.contains("plan_enabled"), "{saved}");
+    assert!(profiles.contains("plan_enabled = false"), "{saved}");
+    assert!(!profiles.contains("run_mode"), "{saved}");
+
+    let loaded = patok_config::load_daemon(
+        &config.config_files,
+        &config.project_dir,
+        &config.data_dir,
+        &DaemonEnv::default(),
+    );
+    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    assert_eq!(loaded.settings.run_mode, RunMode::Continuous);
+    assert!(!loaded.settings.plan_enabled);
+}
+
+/// T15.1: adding a profile copies the non-agent role settings too -- from the
+/// top-level values when no profile is active, and from the active profile
+/// plus the top-level values when one is.
+#[tokio::test]
+async fn adding_a_profile_copies_the_role_settings() {
+    // From the top-level values: no profile is active.
+    let fixture = Fixture::new(TASKS);
+    std::fs::create_dir_all(fixture.user_config().parent().unwrap()).unwrap();
+    std::fs::write(
+        fixture.user_config(),
+        "[daemon]\nplan_enabled = false\ndiscovery_cooldown_secs = 600\n",
+    )
+    .unwrap();
+    let config = defaults_config(&fixture);
+    let engine = Engine::new(config.clone(), Arc::new(MockProvider::new(vec![])));
+
+    engine
+        .apply_profile_action(patok_core::settings::ProfileAction::Add("copied".into()))
+        .unwrap();
+
+    let saved = local_config(&fixture);
+    let profiles_at = saved.find("[daemon.profiles.copied]").expect("{saved}");
+    let profiles = &saved[profiles_at..];
+    assert!(profiles.contains("plan_enabled = false"), "{saved}");
+    assert!(
+        profiles.contains("discovery_cooldown_secs = 600"),
+        "{saved}"
+    );
+
+    let loaded = patok_config::load_daemon(
+        &config.config_files,
+        &config.project_dir,
+        &config.data_dir,
+        &DaemonEnv::default(),
+    );
+    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    for key in ["plan_enabled", "discovery_cooldown_secs"] {
+        assert!(
+            loaded.profiles["copied"].keys.iter().any(|k| k == key),
+            "{key}: {:?}",
+            loaded.profiles["copied"].keys
+        );
+    }
+
+    // From an active profile: the profile's own keys plus the top-level ones.
+    let fixture = Fixture::new(TASKS);
+    std::fs::create_dir_all(fixture.user_config().parent().unwrap()).unwrap();
+    std::fs::write(
+        fixture.user_config(),
+        "[daemon]\nprofile = \"x\"\nreview_fix_rounds = 5\n\n[daemon.profiles.x]\nplan_enabled = false\n",
+    )
+    .unwrap();
+    let config = defaults_config(&fixture);
+    let engine = Engine::new(config.clone(), Arc::new(MockProvider::new(vec![])));
+
+    engine
+        .apply_profile_action(patok_core::settings::ProfileAction::Add("copied".into()))
+        .unwrap();
+
+    let saved = local_config(&fixture);
+    let profiles_at = saved.find("[daemon.profiles.copied]").expect("{saved}");
+    let profiles = &saved[profiles_at..];
+    assert!(profiles.contains("plan_enabled = false"), "{saved}");
+    assert!(profiles.contains("review_fix_rounds = 5"), "{saved}");
+
+    let loaded = patok_config::load_daemon(
+        &config.config_files,
+        &config.project_dir,
+        &config.data_dir,
+        &DaemonEnv::default(),
+    );
+    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    for key in ["plan_enabled", "review_fix_rounds"] {
+        assert!(
+            loaded.profiles["copied"].keys.iter().any(|k| k == key),
+            "{key}: {:?}",
+            loaded.profiles["copied"].keys
+        );
+    }
+}

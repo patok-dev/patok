@@ -532,7 +532,7 @@ pub fn set_daemon_profile_field(
     // Validate that this is a profile key
     if !crate::daemon::is_profile_key(name) {
         return Err(PersistError::new(format!(
-            "cannot set non-profile key \"{}\" in a profile; only the 15 role keys are allowed",
+            "cannot set non-profile key \"{}\" in a profile; only role settings are allowed",
             name
         )));
     }
@@ -862,7 +862,7 @@ pub fn create_daemon_profile(
         // Validate that this is a profile key
         if !crate::daemon::is_profile_key(field_name) {
             return Err(PersistError::new(format!(
-                "cannot set non-profile key \"{}\" in profile \"{}\"; only the 15 role keys are allowed",
+                "cannot set non-profile key \"{}\" in profile \"{}\"; only role settings are allowed",
                 field_name, trimmed
             )));
         }
@@ -1931,5 +1931,99 @@ mod local_save_target_tests {
             assert_eq!(settings.truecolor, Some(false));
             assert!(warnings.is_empty(), "{warnings:?}");
         }
+    }
+
+    /// T15.1: every value kind of the non-agent role settings writes into a
+    /// profile through both profile write paths and reads back through the
+    /// loader; `Unset` removes the key again.
+    #[test]
+    fn profile_writes_cover_every_role_setting_value_kind() {
+        let cases: [(&str, SettingValue, &str); 5] = [
+            (
+                "plan_enabled",
+                SettingValue::Bool(false),
+                "plan_enabled = false",
+            ),
+            (
+                "review_fix_rounds",
+                SettingValue::Uint(5),
+                "review_fix_rounds = 5",
+            ),
+            (
+                "discovery_cooldown_secs",
+                SettingValue::Uint(600),
+                "discovery_cooldown_secs = 600",
+            ),
+            (
+                "confidence_threshold",
+                SettingValue::Float(0.75),
+                "confidence_threshold = 0.75",
+            ),
+            (
+                "review_task_severity",
+                SettingValue::Str("high".into()),
+                "review_task_severity = \"high\"",
+            ),
+        ];
+
+        // Through set_daemon_profile_field, one key at a time.
+        let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        for (key, value, _) in &cases {
+            set_daemon_profile_field(&files_in(dir.path()), "x", key, value.clone()).unwrap();
+        }
+        let text = std::fs::read_to_string(dir.path().join("config.local.toml")).unwrap();
+        for (_, _, line) in &cases {
+            assert!(text.contains(line), "{text}");
+        }
+        select_daemon_profile(&files_in(dir.path()), Some("x")).unwrap();
+        let loaded = reload(dir.path(), data.path());
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        for (key, value, _) in &cases {
+            assert_eq!(
+                daemon_field_value(&loaded.settings, key),
+                Some(value.clone()),
+                "{key}"
+            );
+        }
+        // Unset removes the key from the profile table.
+        set_daemon_profile_field(
+            &files_in(dir.path()),
+            "x",
+            "plan_enabled",
+            SettingValue::Unset,
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(dir.path().join("config.local.toml")).unwrap();
+        assert!(!text.contains("plan_enabled"), "{text}");
+
+        // Through create_daemon_profile, which also selects the new profile.
+        let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let entries: Vec<(&str, SettingValue)> = cases
+            .iter()
+            .map(|(key, value, _)| (*key, value.clone()))
+            .collect();
+        create_daemon_profile(&files_in(dir.path()), "y", &entries).unwrap();
+        let loaded = reload(dir.path(), data.path());
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        assert_eq!(loaded.settings.profile.as_deref(), Some("y"));
+        for (key, value, _) in &cases {
+            assert_eq!(
+                daemon_field_value(&loaded.settings, key),
+                Some(value.clone()),
+                "{key}"
+            );
+        }
+        // Unset entries are skipped.
+        let dir = tempfile::tempdir().unwrap();
+        create_daemon_profile(
+            &files_in(dir.path()),
+            "z",
+            &[("plan_enabled", SettingValue::Unset)],
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(dir.path().join("config.local.toml")).unwrap();
+        assert!(!text.contains("plan_enabled"), "{text}");
     }
 }

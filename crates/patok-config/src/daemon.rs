@@ -92,8 +92,10 @@ const ACCEPTED_STAGE_IDS: &str = "research, plan, build (alias implement), revie
 /// The old spelling of the groupwise review key, still read for backwards compatibility.
 pub(crate) const OLD_GROUPWISE_REVIEW_KEY: &str = "batch_review";
 
-/// The 15 profile keys: the per-role model, provider and extra_agents settings.
-pub const PROFILE_KEYS: [&str; 15] = [
+/// The 29 profile keys: the per-role model, provider and extra_agents settings plus
+/// every non-agent role setting of SPEC section 12. A profile table may set any of
+/// them; an unset key falls back to the top-level value.
+pub const PROFILE_KEYS: [&str; 29] = [
     "research_model",
     "research_provider",
     "research_extra_agents",
@@ -109,9 +111,23 @@ pub const PROFILE_KEYS: [&str; 15] = [
     "discovery_model",
     "discovery_provider",
     "discovery_extra_agents",
+    "skip_research_for_simple",
+    "groupwise_research",
+    "plan_enabled",
+    "groupwise_plan",
+    "review_in_loop",
+    "skip_review_for_simple",
+    "review_confidence_threshold",
+    "groupwise_review",
+    "review_multipass_threshold",
+    "confidence_threshold",
+    "review_task_severity",
+    "review_fix_rounds",
+    "discovery_cooldown_secs",
+    "discovery_cooldown_cap_secs",
 ];
 
-/// Returns true if `name` is one of the 15 profile keys.
+/// Returns true if `name` is one of the profile keys.
 pub fn is_profile_key(name: &str) -> bool {
     PROFILE_KEYS.contains(&name)
 }
@@ -1075,20 +1091,23 @@ macro_rules! daemon_table {
             }
         }
 
-        /// Parses one file's `[daemon]` table into a raw layer. Wrong types fall back
-        /// to the field's default with a warning; unknown keys warn; unrecognized
-        /// provider values push hard errors onto `errors` (the field still falls
-        /// back to its default).
-        pub(crate) fn parse_layer(
+        /// Parses one table of daemon keys into a raw layer, warning against the schema
+        /// name `schema`: the top-level `[daemon]` table and a profile's table share
+        /// the per-key type rules through this one function, so the two cannot drift.
+        /// Wrong types fall back to the field's default with a warning; unknown keys
+        /// warn; unrecognized provider values push hard errors onto `errors` (the
+        /// field still falls back to its default).
+        pub(crate) fn parse_table(
             table: &toml::Table,
             path: &Path,
+            schema: &str,
             warnings: &mut Vec<String>,
             errors: &mut Vec<String>,
         ) -> DaemonLayer {
             let mut layer = DaemonLayer::default();
             let mut f = Fields {
                 path,
-                schema: "daemon",
+                schema,
                 warnings,
             };
             for (key, value) in table {
@@ -1098,6 +1117,16 @@ macro_rules! daemon_table {
                 f.unknown(key);
             }
             layer
+        }
+
+        /// Parses one file's `[daemon]` table into a raw layer.
+        pub(crate) fn parse_layer(
+            table: &toml::Table,
+            path: &Path,
+            warnings: &mut Vec<String>,
+            errors: &mut Vec<String>,
+        ) -> DaemonLayer {
+            parse_table(table, path, "daemon", warnings, errors)
         }
 
         /// Turns the merged raw layer into the final settings: hardcoded defaults for
@@ -1250,34 +1279,6 @@ daemon_table! {
         [uint history_retention_days "history_retention_days" label "history retention days" help "How many days the history keeps its task records. Default 30." expect "a whole number" default 30],
     }
     normalize settings {
-    }
-}
-
-impl DaemonSettings {
-    /// Takes only the profile-relevant settings (the `profile` field and the 15
-    /// role keys) from `self` and returns a new `DaemonSettings` with those values
-    /// and defaults for everything else. Used when extracting a profile's settings
-    /// for merging over the top-level.
-    pub fn take_profile_settings(&self) -> DaemonSettings {
-        DaemonSettings {
-            profile: self.profile.clone(),
-            research_model: self.research_model.clone(),
-            research_provider: self.research_provider,
-            research_extra_agents: self.research_extra_agents.clone(),
-            planner_model: self.planner_model.clone(),
-            planner_provider: self.planner_provider,
-            planner_extra_agents: self.planner_extra_agents.clone(),
-            builder_model: self.builder_model.clone(),
-            builder_provider: self.builder_provider,
-            builder_extra_agents: self.builder_extra_agents.clone(),
-            reviewer_model: self.reviewer_model.clone(),
-            reviewer_provider: self.reviewer_provider,
-            reviewer_extra_agents: self.reviewer_extra_agents.clone(),
-            discovery_model: self.discovery_model.clone(),
-            discovery_provider: self.discovery_provider,
-            discovery_extra_agents: self.discovery_extra_agents.clone(),
-            ..Default::default()
-        }
     }
 }
 
@@ -1601,7 +1602,7 @@ pub(crate) fn parse_profiles(
         for (key, value) in profile_table {
             if !is_profile_key(key.as_str()) {
                 f.warnings.push(format!(
-                    "{}: {} has an unknown key \"{}\"; only the 15 role keys are allowed in profiles",
+                    "{}: {} has an unknown key \"{}\"; only role settings are allowed in profiles",
                     path.display(),
                     schema_prefix,
                     key
@@ -1666,7 +1667,16 @@ pub(crate) fn parse_profiles(
                     };
                     *agents = f.extra_agents(key, value, errors);
                 }
-                _ => {}
+                _ => {
+                    // Every other profile key (the non-agent role settings) parses
+                    // with exactly the top-level `[daemon]` type rules: a one-entry
+                    // table through `parse_table`, so the profile layer and the
+                    // top-level layer cannot drift apart.
+                    let mut one = toml::Table::new();
+                    one.insert(key.clone(), value.clone());
+                    let parsed = parse_table(&one, path, f.schema, f.warnings, errors);
+                    layer = merge(layer, parsed);
+                }
             }
         }
 
@@ -3462,5 +3472,185 @@ unknown = "value"
             vec!["config.toml".to_string(), "patok.config.toml".to_string()]
         );
         assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    }
+
+    /// T15.1: every profile key -- the agent keys and the non-agent role
+    /// settings of SPEC section 12 -- parses inside a profile table without
+    /// warnings, is listed in the profile's `ProfileInfo.keys` and takes effect
+    /// when the profile is selected. A key added to `PROFILE_KEYS` but dropped
+    /// by the profile parser fails here instead of drifting silently.
+    #[test]
+    fn every_profile_key_parses_takes_effect_and_is_listed() {
+        let defaults = DaemonSettings::default();
+        for key in PROFILE_KEYS {
+            let kind = daemon_field(key).expect("every profile key is a registered field");
+            let default =
+                daemon_field_value(&defaults, key).expect("every profile key has a value");
+            let sample = sample_value(&kind, &default);
+            assert_ne!(
+                sample, default,
+                "{key}: the sample must differ from the default"
+            );
+            let loaded = load_project(&format!(
+                "[daemon]\nprofile = \"x\"\n\n[daemon.profiles.x]\n{key} = {}\n",
+                toml_value(&sample)
+            ));
+            assert!(loaded.warnings.is_empty(), "{key}: {:?}", loaded.warnings);
+            assert!(loaded.errors.is_empty(), "{key}: {:?}", loaded.errors);
+            assert!(
+                loaded.profiles["x"].keys.iter().any(|k| k == key),
+                "{key}: missing from ProfileInfo.keys: {:?}",
+                loaded.profiles["x"].keys
+            );
+            assert_eq!(
+                daemon_field_value(&loaded.settings, key),
+                Some(sample),
+                "{key}: the profile value takes effect when selected"
+            );
+        }
+    }
+
+    /// T15.1: a profile key the profile does not set falls back to the
+    /// top-level value, so existing profiles behave as before.
+    #[test]
+    fn an_unset_profile_key_falls_back_to_the_top_level() {
+        let loaded = load_project(
+            "[daemon]\nprofile = \"x\"\nplan_enabled = false\nreview_fix_rounds = 5\n\n[daemon.profiles.x]\ndiscovery_cooldown_secs = 600\n",
+        );
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        // Set by the profile: takes effect.
+        assert_eq!(loaded.settings.discovery_cooldown_secs, 600);
+        // Unset in the profile: the top-level values hold.
+        assert!(!loaded.settings.plan_enabled);
+        assert_eq!(loaded.settings.review_fix_rounds, 5);
+        // Set nowhere: the default holds.
+        assert_eq!(
+            loaded.settings.discovery_cooldown_cap_secs,
+            crate::DEFAULT_DISCOVERY_COOLDOWN_CAP_SECS
+        );
+        assert!(
+            loaded.profiles["x"]
+                .keys
+                .iter()
+                .any(|k| k == "discovery_cooldown_secs")
+        );
+        assert!(
+            !loaded.profiles["x"]
+                .keys
+                .iter()
+                .any(|k| k == "plan_enabled"),
+            "{:?}",
+            loaded.profiles["x"].keys
+        );
+        assert!(loaded.default_keys.iter().any(|k| k == "plan_enabled"));
+        assert!(
+            !loaded
+                .default_keys
+                .iter()
+                .any(|k| k == "discovery_cooldown_secs")
+        );
+    }
+
+    /// T15.1: a wrong-typed or out-of-range profile value warns, naming
+    /// `daemon.profiles."x".<key>`, and falls back exactly like a top-level
+    /// wrong type.
+    #[test]
+    fn a_wrong_typed_profile_value_warns_and_falls_back() {
+        let loaded = load_project(
+            "[daemon]\nprofile = \"x\"\n\n[daemon.profiles.x]\nplan_enabled = \"yes\"\ndiscovery_cooldown_secs = 0\n",
+        );
+        assert_eq!(loaded.warnings.len(), 2, "{:?}", loaded.warnings);
+        assert!(
+            loaded.warnings.iter().any(|w| {
+                w.contains("daemon.profiles.\"x\".plan_enabled") && w.contains("must be a boolean")
+            }),
+            "{:?}",
+            loaded.warnings
+        );
+        assert!(
+            loaded.warnings.iter().any(|w| {
+                w.contains("daemon.profiles.\"x\".discovery_cooldown_secs")
+                    && w.contains("greater than zero")
+            }),
+            "{:?}",
+            loaded.warnings
+        );
+        // Both fall back to the defaults; the load carries no hard errors.
+        assert!(loaded.settings.plan_enabled);
+        assert_eq!(
+            loaded.settings.discovery_cooldown_secs,
+            crate::DEFAULT_DISCOVERY_COOLDOWN_SECS
+        );
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    }
+
+    /// T15.1: a profile value from the project file records the profile as the
+    /// override source, exactly like the agent keys.
+    #[test]
+    fn a_project_file_profile_value_records_the_profile_override() {
+        let loaded = load_project(
+            "[daemon]\nprofile = \"x\"\n\n[daemon.profiles.x]\nplan_enabled = false\nreview_fix_rounds = 4\n",
+        );
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        for key in ["plan_enabled", "review_fix_rounds"] {
+            assert_eq!(
+                loaded.overrides.get(key),
+                Some(&format!("profile \"x\" in {}", super::PROJECT_FILE)),
+                "{key}"
+            );
+        }
+    }
+
+    /// T15.1: a profile value from a user file beats a project-file top-level
+    /// value: the profile layer merges over the whole top level, regardless of
+    /// which file each comes from.
+    #[test]
+    fn a_user_file_profile_value_beats_a_project_top_level_value() {
+        let user = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        std::fs::write(
+            user.path().join("config.toml"),
+            "[daemon.profiles.x]\nplan_enabled = false\n",
+        )
+        .unwrap();
+        std::fs::write(
+            data.path().join(super::PROJECT_FILE),
+            "[daemon]\nprofile = \"x\"\nplan_enabled = true\n",
+        )
+        .unwrap();
+        let loaded = load_daemon(
+            &ConfigFiles {
+                user_global: Some(user.path().join("config.toml")),
+                user_local: None,
+            },
+            project.path(),
+            data.path(),
+            &DaemonEnv::default(),
+        );
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        assert!(!loaded.settings.plan_enabled);
+    }
+
+    /// T15.1: `run_mode` and the other non-role settings stay outside
+    /// profiles: a profile table setting one warns and the value is ignored.
+    #[test]
+    fn run_mode_in_a_profile_warns_and_is_ignored() {
+        let loaded = load_project(
+            "[daemon]\nprofile = \"x\"\n\n[daemon.profiles.x]\nrun_mode = \"continuous\"\n",
+        );
+        assert_eq!(loaded.warnings.len(), 1, "{:?}", loaded.warnings);
+        assert!(
+            loaded.warnings[0].contains("run_mode")
+                && loaded.warnings[0].contains("only role settings"),
+            "{:?}",
+            loaded.warnings
+        );
+        assert_eq!(loaded.settings.run_mode, RunMode::Sprint);
+        assert!(
+            !loaded.profiles["x"].keys.iter().any(|k| k == "run_mode"),
+            "{:?}",
+            loaded.profiles["x"].keys
+        );
     }
 }
