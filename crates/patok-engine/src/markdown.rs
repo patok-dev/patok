@@ -4,6 +4,9 @@
 //! Heading lines inside a closed ``` or ~~~ code fence are ignored, so a `#`
 //! comment or an attribute inside a fenced block never starts or ends a
 //! section. An opener with no closer is ordinary text and hides no headings.
+//! A fence opened on a list-item line (`- ```sh`, `* ~~~`, `1. ```sh`) is
+//! recognised too, but its closer must come before the item ends: before a
+//! non-blank line indented no deeper than the marker line.
 
 /// One heading-delimited section of a markdown text.
 #[derive(Debug, PartialEq)]
@@ -28,9 +31,13 @@ pub(crate) fn section<'a>(text: &'a str, name: &str) -> Option<Section<'a>> {
         if offset < fenced_until {
             continue;
         }
-        if let Some(fence) = fence_opener(line) {
+        if let Some((fence, item_indent)) = fence_opener(line) {
             // The first item is the empty remainder of the opener line.
-            let mut rest = text[offset + line.len()..].lines().skip(1);
+            let mut rest = text[offset + line.len()..]
+                .lines()
+                .skip(1)
+                // A list-item fence cannot outlast its item.
+                .take_while(|l| item_indent.is_none_or(|n| l.trim().is_empty() || indent(l) > n));
             if let Some(closer) = rest.find(|l| closes_fence(l, fence)) {
                 fenced_until = closer.as_ptr() as usize - text.as_ptr() as usize + closer.len();
             }
@@ -65,13 +72,38 @@ fn heading_name(line: &str) -> Option<&str> {
     if name.is_empty() { None } else { Some(name) }
 }
 
-/// The marker character and run length when `line` can open a code fence.
-fn fence_opener(line: &str) -> Option<(char, usize)> {
-    let trimmed = line.trim_start();
+/// The fence (marker character and run length) `line` can open, directly or
+/// after list markers. The second value is the line's indentation when the
+/// fence follows a list marker, and `None` otherwise.
+fn fence_opener(line: &str) -> Option<((char, usize), Option<usize>)> {
+    let mut trimmed = line.trim_start();
+    let mut item_indent = None;
+    while let Some(rest) = strip_list_marker(trimmed) {
+        trimmed = rest;
+        item_indent = Some(indent(line));
+    }
     let marker = trimmed.chars().next().filter(|c| matches!(c, '`' | '~'))?;
     let info = trimmed.trim_start_matches(marker);
     let len = trimmed.len() - info.len();
-    (len >= 3 && !(marker == '`' && info.contains('`'))).then_some((marker, len))
+    (len >= 3 && !(marker == '`' && info.contains('`'))).then_some(((marker, len), item_indent))
+}
+
+/// The width of the line's leading whitespace.
+fn indent(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}
+
+/// The text after one leading list marker (`-`, `*`, `+`, `N.` or `N)`,
+/// followed by whitespace), or `None` when `text` does not start with one.
+fn strip_list_marker(text: &str) -> Option<&str> {
+    let after_digits = text.trim_start_matches(|c: char| c.is_ascii_digit());
+    let rest = if after_digits.len() < text.len() {
+        after_digits.strip_prefix(['.', ')'])?
+    } else {
+        text.strip_prefix(['-', '*', '+'])?
+    };
+    rest.starts_with(char::is_whitespace)
+        .then(|| rest.trim_start())
 }
 
 /// Whether `line` closes a fence opened by `len` repetitions of `marker`.
@@ -206,6 +238,38 @@ mod tests {
         assert_eq!(
             &text[found.start..found.end],
             "## Claims\n```rust``` inline\n"
+        );
+    }
+
+    #[test]
+    fn a_fence_opened_on_a_list_item_line_hides_its_hash_lines() {
+        // Bullet and ordered-list openers, each with `#` lines and an
+        // indented closer inside the item, then a fenced block under the
+        // later `## Verification` heading.
+        let text = "## File Operations\n- ```sh\n  # comment\n  ```\n* ~~~\n  # comment\n\n  ~~~\n1. ```sh\n   # comment\n   ```\n## Verification\n```sh\n# comment\ncargo test\n```\n";
+        let found = section(text, "File Operations").unwrap();
+        assert_eq!(
+            &text[found.start..found.end],
+            &text[..text.find("## Verification").unwrap()]
+        );
+        let found = section(text, "Verification").unwrap();
+        assert_eq!(
+            &text[found.start..found.end],
+            &text[text.find("## Verification").unwrap()..]
+        );
+    }
+
+    #[test]
+    fn a_list_item_fence_does_not_close_past_its_item() {
+        // A bullet whose backticks are prose, and an inline-code bullet:
+        // neither opens a fence that could pair with a later block's closer
+        // and hide `## Other`.
+        let text =
+            "## Claims\n- ``` fences are skipped\n- ```rust``` inline\n## Other\n```sh\nx\n```\n";
+        let found = section(text, "Claims").unwrap();
+        assert_eq!(
+            &text[found.start..found.end],
+            &text[..text.find("## Other").unwrap()]
         );
     }
 }
