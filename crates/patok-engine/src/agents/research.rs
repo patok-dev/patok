@@ -49,16 +49,42 @@ const RESEARCH_PROPOSER_TOOLS: &[Tool] = &[
     Tool::WebSearch,
 ];
 
-/// The shared report rules: questions, answers with citations, and additional findings.
-const REPORT_RULES: &str = "1. Open with a numbered list of 3 to 5 investigation questions you pursued -- \
+/// The solo question rule (item 1 of the report rules): 3 to 5 questions about
+/// what the codebase does, not how to implement.
+const QUESTION_RULE_SOLO: &str = "1. Open with a numbered list of 3 to 5 investigation questions you pursued -- \
 questions about what the codebase currently does (existing conventions, the files and modules \
 the task touches, test and build conventions), not about how to implement the task, and each \
-answerable from this project alone.\n\
-2. Answer every question with what exists today, citing the file paths and lines your \
+answerable from this project alone.";
+
+/// The shared tail of the report rules (items 2, 3 and the closing line):
+/// answers with citations, additional findings, and the closing instruction.
+const REPORT_TAIL: &str = "2. Answer every question with what exists today, citing the file paths and lines your \
 answer rests on. Answer \"not found\" when the project has nothing to show; never speculate.\n\
 3. End with a brief additional-findings section: anything worth knowing that no \
 question captured.\n\n\
 Report what exists, not what should exist. The report is your final message.";
+
+/// The solo report rules: the solo question rule plus the shared tail.
+/// Byte-identical to the pre-split `REPORT_RULES`.
+fn report_rules_solo() -> String {
+    format!("{QUESTION_RULE_SOLO}\n{REPORT_TAIL}")
+}
+
+/// The group question rule (item 1 for a group research prompt, SPEC section
+/// 10): at least one question per task and at least `min_questions` in total,
+/// every task investigated, and every question, answer and additional finding
+/// labelled with the task ID(s) it applies to or `shared:`.
+fn question_rule_group(min_questions: usize) -> String {
+    format!(
+        "1. Open with a numbered list of investigation questions you pursued -- at least one per \
+task and at least {min_questions} in total. Questions are about what the codebase currently \
+does (existing conventions, the files and modules the tasks touch, test and build \
+conventions), not about how to implement the tasks, and each answerable from this project \
+alone. Investigate every task listed above. Start every question, every answer and every \
+additional finding with the task ID(s) it applies to, or with \"shared:\" when it applies to \
+the whole group."
+    )
+}
 
 pub(crate) fn research(task: &Task) -> String {
     format!(
@@ -68,17 +94,22 @@ pub(crate) fn research(task: &Task) -> String {
          Your report, returned as your final message:\n\n{rules}",
         id = task.id,
         description = task.description,
-        rules = REPORT_RULES,
+        rules = report_rules_solo(),
     )
 }
 
 /// The group research prompt: one report covering all pending tasks of the group.
+/// Per SPEC section 10, the report labels findings by task ID (or `shared:`)
+/// and investigates every task: at least one question per task and at least
+/// `max(3, tasks.len())` in total.
 pub(crate) fn group_research(tasks: &[Task]) -> String {
     let task_lines: String = tasks
         .iter()
         .map(|t| format!("{}: {}", t.id, t.description))
         .collect::<Vec<_>>()
         .join("\n");
+    let min_questions = 3usize.max(tasks.len());
+    let rules = format!("{}\n{}", question_rule_group(min_questions), REPORT_TAIL);
     format!(
         "Investigate the group of tasks below and return a research report for the planner.\n\n\
          Tasks:\n\
@@ -86,7 +117,7 @@ pub(crate) fn group_research(tasks: &[Task]) -> String {
          The full task list is in {TASK_FILE} for context; treat it as read-only.\n\n\
          Your report, returned as your final message, covers all tasks of the group at once,\n         for planners who will take them one at a time.\n\n{rules}",
         task_lines = task_lines,
-        rules = REPORT_RULES,
+        rules = rules,
     )
 }
 
@@ -477,7 +508,21 @@ Finish with your research report as your final message, opening with the investi
         assert!(p.contains("T1.2: second description"));
         assert!(p.contains("covers all tasks of the group at once"));
         assert!(p.contains("for planners who will take them one at a time"));
-        assert!(p.contains("3 to 5 investigation questions"));
+        // SPEC section 10: at least one question per task, at least 3 total
+        // (max(3, 2) = 3), every task investigated, findings labelled by ID.
+        assert!(p.contains("at least one per task"));
+        assert!(p.contains("at least 3 in total"));
+        assert!(p.contains("Investigate every task"));
+        assert!(p.contains("task ID(s) it applies to"));
+        assert!(p.contains("\"shared:\""));
+        // Keeps the "what the codebase does, not how to implement" wording.
+        assert!(p.contains("what the codebase currently does"));
+        assert!(p.contains("not about how to implement"));
+        // Must not say "3 to 5" (that is the solo rule).
+        assert!(!p.contains("3 to 5"));
+        // The shared tail is still present.
+        assert!(p.contains("citing the file paths and lines"));
+        assert!(p.contains("additional-findings section"));
         assert!(!p.contains("\\n"));
         // Ensure no doubled T prefix
         assert!(!p.contains("TT1.1"));
@@ -485,10 +530,54 @@ Finish with your research report as your final message, opening with the investi
     }
 
     #[test]
+    fn the_group_research_prompt_scales_the_question_minimum_with_task_count() {
+        // Four tasks: at least max(3, 4) = 4 questions in total.
+        let tasks: Vec<Task> = (1..=4)
+            .map(|i| Task {
+                id: format!("T1.{i}"),
+                origin: Some('T'),
+                description: format!("description {i}"),
+                done: false,
+                line: i,
+                raw: format!("- [ ] T1.{i}: description {i}"),
+            })
+            .collect();
+        let p = group_research(&tasks);
+        assert!(p.contains("at least one per task"));
+        assert!(p.contains("at least 4 in total"));
+        assert!(!p.contains("3 to 5"));
+        // Two tasks: at least max(3, 2) = 3 questions in total.
+        let two_tasks: Vec<Task> = tasks.into_iter().take(2).collect();
+        let p2 = group_research(&two_tasks);
+        assert!(p2.contains("at least 3 in total"));
+        assert!(!p2.contains("at least 4 in total"));
+        // The solo prompt still says "3 to 5".
+        let solo = research(&test_task());
+        assert!(solo.contains("3 to 5 investigation questions"));
+    }
+
+    #[test]
     fn report_rules_are_shared() {
-        assert!(REPORT_RULES.contains("3 to 5 investigation questions"));
-        assert!(REPORT_RULES.contains("citing the file paths and lines"));
-        assert!(REPORT_RULES.contains("additional-findings section"));
+        // The solo rules keep the "3 to 5" question rule and the shared tail.
+        let solo = report_rules_solo();
+        assert!(solo.contains("3 to 5 investigation questions"));
+        assert!(solo.contains("citing the file paths and lines"));
+        assert!(solo.contains("additional-findings section"));
+        // The shared tail is byte-identical between solo and group prompts.
+        assert!(solo.contains(REPORT_TAIL));
+        let group = format!("{}\n{}", question_rule_group(3), REPORT_TAIL);
+        assert!(group.contains(REPORT_TAIL));
+        // The solo prompt is byte-identical to the pre-split REPORT_RULES.
+        let expected_solo = "1. Open with a numbered list of 3 to 5 investigation questions you pursued -- \
+questions about what the codebase currently does (existing conventions, the files and modules \
+the task touches, test and build conventions), not about how to implement the task, and each \
+answerable from this project alone.\n\
+2. Answer every question with what exists today, citing the file paths and lines your \
+answer rests on. Answer \"not found\" when the project has nothing to show; never speculate.\n\
+3. End with a brief additional-findings section: anything worth knowing that no \
+question captured.\n\n\
+Report what exists, not what should exist. The report is your final message.";
+        assert_eq!(solo, expected_solo);
     }
 
     #[test]

@@ -314,7 +314,10 @@ attached.
 With `groupwise_research` enabled, patok runs one research session for each group
 (tasks with the same leading number) before its first task, and reuses that
 report for the group's other tasks. This avoids redundant research across tasks
-that belong together. The default is off.
+that belong together. The default is off. The group research prompt asks for at
+least one investigation question per task (at least 3 in total) and requires
+every question, answer and additional finding to start with the task ID(s) it
+applies to, or `shared:` when it applies to the whole group.
 
 The saved report lives in `<data_dir>/group-research-<number>.json`, holding
 the report text and the covered (task ID, description hash) pairs. It is reused
