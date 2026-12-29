@@ -9,7 +9,7 @@ expression: "draw(&app, W, H)"
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
 │    │  ▾ General                                                                            █│    │
 │    │      run mode  ‹ sprint ›                                                             █│    │
-└────│      Agent profile  ‹ default ›                                                       █│────┘
+└────│      Profile  ‹ default ›                                                             █│────┘
 ┌ Tas│  ▾ Research                                                                           █│────┐
 │○ T1│      agents  claude/sonnet                                                            █│    │
 │    │      [ ] skip for simple tasks                                                        █│    │

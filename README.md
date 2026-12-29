@@ -99,7 +99,7 @@ trimmed, with empty/absent meaning the provider default.
 **Layering:** A higher layer replaces the entire list; an empty array `[]` clears it.
 
 Note: Review, discovery and queue-creation extra agents run today (through `discovery_extra_agents` and `research_extra_agents`). With 2+ agents configured for the research (per-task, groupwise and queue creation), plan or discovery steps, all run in parallel as read-only proposers returning proposals as their final message, then agent 1 runs again as orchestrator with every proposal and is the only one that appends. For discovery and queue creation, it alone appends. Failed agents are skipped. If all fail or the orchestrator fails, research continues without a report and planning fails the task. Research and plan member files get `-N`, and only unsuffixed reports are reused. The add-tasks planner still runs a single agent.
-The settings overlay's sections are, in order: **General** (run mode and the Agent profile
+The settings overlay's sections are, in order: **General** (run mode and the Profile
 row), **Research**, **Planner**, **Builder**, **Reviewer**, **Discovery**, **Timeouts and
 pauses**, **Git**, **History** and **Display and theme**. Each role section starts with an
 `agents` row -- one summary row per role (`provider/model` for each agent, joined with
@@ -130,7 +130,7 @@ shown away from its row still names the role: the status line reads "Editing Rev
 rounds -- ..." or "Editing Discovery cooldown -- ..." when one of these rows is edited,
 while a row outside the role sections keeps its bare label ("Editing agent timeout -- ...").
 
-The General section's **Agent profile** row shows the selected profile as `‹ name ›`
+The General section's **Profile** row shows the selected profile as `‹ name ›`
 (`‹ default ›` when unset). Left/Right (or h/l) cycle `default` followed by every defined
 profile, wrapping, and switch at once through the engine's profile command -- not as a
 draft, so with unsaved changes the switch is refused with "Save or discard the drafted
@@ -141,7 +141,16 @@ the same engine command and are refused the same way, with engine rejections sho
 status line. `default` is fixed: it cannot be renamed or deleted. A new profile copies the
 current effective settings and becomes selected, and deleting the selected profile returns
 to `default`. A profile defined in a file patok does not write cannot be renamed or
-deleted; the refusal names the file. After a switch the role rows show the newly effective
+deleted; the refusal names the file.
+
+A profile holds every role setting: the per-role provider, model and extra agents, and the
+non-agent role settings (`skip_research_for_simple`, `groupwise_research`, `plan_enabled`,
+`groupwise_plan`, `review_in_loop`, `skip_review_for_simple`, `review_confidence_threshold`,
+`groupwise_review`, `review_multipass_threshold`, `confidence_threshold`,
+`review_task_severity`, `review_fix_rounds`, `discovery_cooldown_secs`,
+`discovery_cooldown_cap_secs`). An unset key falls back to the top-level value, so existing
+profiles behave as before; adding a profile copies these settings from the current
+effective values. After a switch the role rows show the newly effective
 values, and edits made while a non-default profile is selected are saved into that profile.
 A profile switch takes effect at the next task start; when a groupwise option (groupwise
 research, plan or review) is on in either the running or the new settings, it waits for the

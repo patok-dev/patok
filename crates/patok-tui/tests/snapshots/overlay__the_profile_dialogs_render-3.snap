@@ -9,7 +9,7 @@ expression: screen
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
 │    │  ▾ General                                                                            █│    │
 │    │      run mode  ‹ sprint ›                                                             █│    │
-└────│▶     Agent profile  ‹ alpha ›                                                         █│────┘
+└────│▶     Profile  ‹ alpha ›                                                               █│────┘
 ┌ Tas│  ▾ Research                                                                           █│────┐
 │○ T1│      agents  claude/sonnet                                                            █│    │
 │    │      [ ] skip for simple tasks                                                        █│    │
@@ -27,7 +27,7 @@ expression: screen
 │    │      skip aft│ ↑↓ move                [ Enter ] Confirm  [ Esc ] Cancel │             ││    │
 │    │      [ ] grou└──────────────────────────────────────────────────────────┘             ││    │
 │    │      multipass threshold  8                                                           ││    │
-│    │┌─────────────────────────────────── Agent profile ────────────────────────────────────┐│    │
+│    │┌────────────────────────────────────── Profile ───────────────────────────────────────┐│    │
 │    ││The active profile name. Unset, empty string or 'default' uses the default profile. A ││    │
 │    ││change applies at the next task start, or at the next group when a groupwise option is││    │
 │    ││on.                                                                                   ││    │

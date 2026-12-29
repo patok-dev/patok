@@ -2204,7 +2204,7 @@ pub fn daemon_help(key: &str) -> Option<&'static str> {
         return Some(help);
     }
     Some(match key {
-        "general" => "General settings: how a run proceeds, and which agent profile is selected.",
+        "general" => "General settings: how a run proceeds, and which profile is selected.",
         "research" => {
             "Research: the agents that investigate a task before it is planned, and when that is skipped or shared by a group."
         }

@@ -354,7 +354,7 @@ pub(super) fn settings_row_line(
             match row.kind {
                 FieldKind::Role(role) => role_row_line(app, row, role, &row_marker, width),
                 FieldKind::Profile => {
-                    // The Agent profile row (T8.3): the selected profile in
+                    // The Profile row (T8.3): the selected profile in
                     // cycle markers, `default` when unset. Overridden, it
                     // drops the markers and names its source, like the other
                     // read-only rows.

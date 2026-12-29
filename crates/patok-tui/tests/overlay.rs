@@ -370,7 +370,7 @@ fn question_mark_opens_the_fresh_overlay() {
     assert!(screen.contains("▾ History"), "{screen}");
     assert!(screen.contains("▾ Display and theme"), "{screen}");
     // Each role section opens with its `agents` summary row, carrying the
-    // provider/model summaries; the General section carries the Agent profile
+    // provider/model summaries; the General section carries the Profile
     // row; the versions left the sections and render as a muted line in the
     // status line while no status message shows.
     for title in ["Research", "Planner", "Builder", "Reviewer", "Discovery"] {
@@ -378,7 +378,7 @@ fn question_mark_opens_the_fresh_overlay() {
     }
     assert!(screen.contains("agents  claude/sonnet"), "{screen}");
     assert!(screen.contains("agents  claude/opus"), "{screen}");
-    assert!(screen.contains("Agent profile"), "{screen}");
+    assert!(screen.contains("Profile  ‹ default ›"), "{screen}");
     assert!(!screen.contains("engine version"), "{screen}");
     assert!(!screen.contains("shell version"), "{screen}");
     assert!(screen.contains("engine 0.1.0 · shell 0.0.0"), "{screen}");
@@ -951,7 +951,7 @@ fn overlay_keys_do_not_leak_and_ctrl_c_detaches() {
 fn arrows_move_focus_and_pages_jump() {
     let mut app = open();
     assert_eq!(app.overlay.focused(), Entry::Header(0));
-    // Down walks the General header, run mode, the Agent profile row, then the
+    // Down walks the General header, run mode, the Profile row, then the
     // Research header and its role row.
     press(&mut app, KeyCode::Down);
     assert!(matches!(app.overlay.focused(), Entry::Row(row) if row.key == "run_mode"));
@@ -2677,7 +2677,7 @@ fn profile_app(profiles: &[&str], selected: Option<&str>) -> App {
 fn the_profile_row_precedes_the_role_rows() {
     let app = open();
     let entries = app.overlay.visible();
-    // The General header, run mode, the Agent profile row, then the Research
+    // The General header, run mode, the Profile row, then the Research
     // header and its role row (T8.3, SPEC section 11).
     assert!(
         matches!(entries[2], Entry::Row(row) if row.key == "profile" && matches!(row.kind, FieldKind::Profile))
@@ -2687,8 +2687,8 @@ fn the_profile_row_precedes_the_role_rows() {
     let screen = draw(&app, W, H);
     let line = screen
         .split('\n')
-        .find(|line| line.contains("Agent profile"))
-        .unwrap_or_else(|| panic!("no Agent profile row\n{screen}"));
+        .find(|line| line.contains("Profile  ‹"))
+        .unwrap_or_else(|| panic!("no Profile row\n{screen}"));
     assert!(line.contains("‹ default ›"), "{line}");
 }
 
@@ -2814,8 +2814,8 @@ fn the_profile_row_is_read_only_when_the_profile_key_is_overridden() {
     let screen = draw(&app, W, H);
     let line = screen
         .split('\n')
-        .find(|line| line.contains("Agent profile"))
-        .unwrap_or_else(|| panic!("no Agent profile row\n{screen}"));
+        .find(|line| line.contains("Profile") && line.contains("[set by"))
+        .unwrap_or_else(|| panic!("no Profile row\n{screen}"));
     assert!(line.contains("[set by patok.config.toml]"), "{line}");
     assert!(!line.contains('‹'), "{line}");
 }
@@ -2866,6 +2866,129 @@ fn a_config_changed_after_a_profile_switch_updates_the_role_rows() {
     let screen = draw(&app, W, H);
     assert!(screen.contains("‹ cheap ›"), "{screen}");
     assert!(screen.contains("codex/gpt-5"), "{screen}");
+}
+
+#[test]
+fn a_profile_switch_refreshes_the_bool_number_float_and_enum_role_rows() {
+    let mut app = profile_app(&["cheap"], None);
+    focus_field(&mut app, "profile");
+    assert_eq!(
+        press(&mut app, KeyCode::Right),
+        Action::Profile(ProfileAction::Select(Some("cheap".into())))
+    );
+    // The engine applies the switch and broadcasts the newly effective values
+    // for every value kind the role rows edit (T15.3, SPEC section 12).
+    app.apply(EngineEvent::ProfilesChanged {
+        profiles: vec!["cheap".into()],
+        active: Some("cheap".into()),
+    });
+    // A bool row: plan_enabled false -> true.
+    app.apply(EngineEvent::ConfigChanged {
+        field: "plan_enabled".into(),
+        value: SettingValue::Bool(true),
+        timing: ApplyTiming::NextUnitOfWork,
+    });
+    // A number row: review_confidence_threshold 5 -> 9.
+    app.apply(EngineEvent::ConfigChanged {
+        field: "review_confidence_threshold".into(),
+        value: SettingValue::Uint(9),
+        timing: ApplyTiming::NextUnitOfWork,
+    });
+    // A float row: confidence_threshold 0.5 -> 0.8.
+    app.apply(EngineEvent::ConfigChanged {
+        field: "confidence_threshold".into(),
+        value: SettingValue::Float(0.8),
+        timing: ApplyTiming::NextUnitOfWork,
+    });
+    // An enum row: review_task_severity -> low.
+    app.apply(EngineEvent::ConfigChanged {
+        field: "review_task_severity".into(),
+        value: SettingValue::Str("low".into()),
+        timing: ApplyTiming::NextUnitOfWork,
+    });
+    // Each row shows its new value on the focused line (focusing scrolls the
+    // row into view; the short labels repeat across sections, so the focused
+    // line is the unambiguous assertion target).
+    focus_field(&mut app, "plan_enabled");
+    let screen = draw(&app, W, H);
+    assert!(screen.contains("‹ cheap ›"), "{screen}");
+    assert!(focused_line(&screen).contains("[x] enabled"), "{screen}");
+    focus_field(&mut app, "review_confidence_threshold");
+    let screen = draw(&app, W, H);
+    assert!(
+        focused_line(&screen).contains("skip after N passes  9"),
+        "{screen}"
+    );
+    focus_field(&mut app, "confidence_threshold");
+    let screen = draw(&app, W, H);
+    assert!(
+        focused_line(&screen).contains("finding confidence  0.8"),
+        "{screen}"
+    );
+    focus_field(&mut app, "review_task_severity");
+    let screen = draw(&app, W, H);
+    assert!(
+        focused_line(&screen).contains("task severity  ‹ low ›"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn saving_drafts_of_the_role_rows_submits_each_role_field() {
+    let mut app = profile_app(&["cheap"], Some("cheap"));
+    // Draft a bool change: plan_enabled false -> true.
+    focus_field(&mut app, "plan_enabled");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(draft(&app, "plan_enabled"), Some(SettingValue::Bool(true)));
+    // Draft a number change: review_confidence_threshold 5 -> 9.
+    focus_field(&mut app, "review_confidence_threshold");
+    press(&mut app, KeyCode::Enter);
+    ctrl(&mut app, 'u');
+    press(&mut app, KeyCode::Char('9'));
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(
+        draft(&app, "review_confidence_threshold"),
+        Some(SettingValue::Uint(9))
+    );
+    // Draft a float change: confidence_threshold 0.5 -> 0.8.
+    focus_field(&mut app, "confidence_threshold");
+    press(&mut app, KeyCode::Enter);
+    ctrl(&mut app, 'u');
+    for c in "0.8".chars() {
+        press(&mut app, KeyCode::Char(c));
+    }
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(
+        draft(&app, "confidence_threshold"),
+        Some(SettingValue::Float(0.8))
+    );
+    // Draft an enum change: review_task_severity cycles from the first
+    // spelling (high, absent from the readout) through medium to low.
+    focus_field(&mut app, "review_task_severity");
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Right);
+    assert_eq!(draft(&app, "review_task_severity"), Some(str_value("low")));
+    // Save submits every drafted role field through pending(), in row-model
+    // order: the Planner section's bool row, then the Reviewer section's
+    // number, float and enum rows.
+    let pending: Vec<(String, SettingValue)> = app
+        .overlay
+        .pending()
+        .into_iter()
+        .map(|(_, key, value)| (key, value))
+        .collect();
+    assert_eq!(
+        pending,
+        vec![
+            ("plan_enabled".to_string(), SettingValue::Bool(true)),
+            (
+                "review_confidence_threshold".to_string(),
+                SettingValue::Uint(9)
+            ),
+            ("confidence_threshold".to_string(), SettingValue::Float(0.8)),
+            ("review_task_severity".to_string(), str_value("low")),
+        ]
+    );
 }
 
 #[test]

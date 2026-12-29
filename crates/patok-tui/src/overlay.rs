@@ -71,7 +71,7 @@ pub enum FieldKind {
     /// or a click opens the role's dialog, which edits the role's agents. The
     /// index addresses [`ROLES`]; the row's key is the role's provider key.
     Role(usize),
-    /// The Agent profile row of the General section (T8.3): it shows the selected
+    /// The Profile row of the General section (T8.3): it shows the selected
     /// profile and Left/Right (h/l) switch it at once through the engine's
     /// profile command -- a selector, never a draft, so it is absent from
     /// [`SettingsOverlay::pending`]. Its key is `profile`, which is a
@@ -114,7 +114,7 @@ pub struct Section {
 // Deliberate exclusions: the composite key (`stages` -- no single-value
 // editor) and `agent_pane_split` (the TUI has a fixed split and no dragging).
 // The role sections are the exception to one-row-per-key: the General
-// section's Agent profile row is the `profile` selector (not a
+// section's Profile row is the `profile` selector (not a
 // `DAEMON_FIELDS` key, so the drift test ignores it) and the five role rows
 // stand for the fifteen `<role>_provider` / `<role>_model` /
 // `<role>_extra_agents` keys (the builder has no extras), which the drift
@@ -177,15 +177,15 @@ fn role_row(index: usize) -> Row {
     }
 }
 
-/// The General section (SPEC section 11): how a run proceeds, then the Agent
-/// profile row -- the `profile` selector field whose help the row routes
+/// The General section (SPEC section 11): how a run proceeds, then the Profile
+/// row -- the `profile` selector field whose help the row routes
 /// through.
 static GENERAL_SECTION: LazyLock<Vec<Row>> = LazyLock::new(|| {
     vec![
         daemon_row("run_mode"),
         Row {
             key: "profile",
-            label: "Agent profile",
+            label: "Profile",
             schema: Schema::Daemon,
             kind: FieldKind::Profile,
         },
@@ -1477,10 +1477,10 @@ mod tests {
         );
         assert_eq!(labels(5), ["agents", "cooldown", "cooldown cap"]);
         // The General section's second row is the profile selector, labelled
-        // "Agent profile"; each role section opens with its summary row,
+        // "Profile"; each role section opens with its summary row,
         // labelled "agents" (the header and the dialog title carry the role).
         assert!(matches!(SECTIONS[0].rows[1].kind, FieldKind::Profile));
-        assert_eq!(SECTIONS[0].rows[1].label, "Agent profile");
+        assert_eq!(SECTIONS[0].rows[1].label, "Profile");
         for (index, section) in SECTIONS[1..=5].iter().enumerate() {
             let row = section.rows[0];
             assert!(matches!(row.kind, FieldKind::Role(role) if role == index));
@@ -1634,7 +1634,7 @@ mod tests {
         assert!(
             subject
                 .focused_help()
-                .is_some_and(|(_, text)| text.contains("agent profile"))
+                .is_some_and(|(_, text)| text.contains("which profile is selected"))
         );
         focus_field(&mut subject, "research_provider");
         assert_eq!(

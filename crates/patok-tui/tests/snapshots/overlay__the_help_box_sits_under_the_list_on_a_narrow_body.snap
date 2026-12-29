@@ -9,7 +9,7 @@ expression: screen
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
 │    │▶ ▾ General                                                                            █│    │
 │    │      run mode  ‹ sprint ›                                                             █│    │
-└────│      Agent profile  ‹ default ›                                                       █│────┘
+└────│      Profile  ‹ default ›                                                             █│────┘
 ┌ Tas│  ▾ Research                                                                           █│────┐
 │○ T1│      agents  claude/sonnet                                                            █│    │
 │    │      [ ] skip for simple tasks                                                        █│    │
@@ -28,7 +28,7 @@ expression: screen
 │    │      [ ] groupwise                                                                    ││    │
 │    │      multipass threshold  8                                                           ││    │
 │    │┌────────────────────────────────────── General ───────────────────────────────────────┐│    │
-│    ││General settings: how a run proceeds, and which agent profile is selected.            ││    │
+│    ││General settings: how a run proceeds, and which profile is selected.                  ││    │
 │    ││                                                                                      ││    │
 │    ││                                                                                      ││    │
 │    ││                                                                                      ││    │

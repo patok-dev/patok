@@ -9,7 +9,7 @@ expression: screen
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
 │    │  ▾ General                                                                            █│    │
 │    │      run mode  ‹ sprint ›                                                             █│    │
-└────│      Agent profile  ‹ default ›                                                       █│────┘
+└────│      Profile  ‹ default ›                                                             █│────┘
 ┌ Tas│▶ ▸ Research                                                                           █│────┐
 │○ T1│  ▾ Planner                                                                            █│    │
 │    │      agents  claude/opus                                                              █│    │

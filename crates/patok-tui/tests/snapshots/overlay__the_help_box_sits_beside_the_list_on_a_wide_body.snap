@@ -9,7 +9,7 @@ expression: screen
 │      ┌──────────────────────────────────────────────────── Settings -- Patok ────────────────────────────────────────────── [ x ] ┐      │
 │      │▶ ▾ General                                                                        █┌────────────── General ───────────────┐│      │
 │      │      run mode  ‹ sprint ›                                                         █│General settings: how a run proceeds, ││      │
-└──────│      Agent profile  ‹ default ›                                                   █│and which agent profile is selected.  ││──────┘
+└──────│      Profile  ‹ default ›                                                         █│and which profile is selected.        ││──────┘
 ┌ Tasks│  ▾ Research                                                                       █│                                      ││──────┐
 │○ T1.1│      agents  claude/sonnet                                                        █│                                      ││      │
 │      │      [ ] skip for simple tasks                                                    █│                                      ││      │
