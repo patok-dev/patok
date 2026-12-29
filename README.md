@@ -42,6 +42,8 @@ written by patok; edit them by hand. Precedence is global < local < project < en
 settings page (named as the source, read-only); `config.local.toml` is the normal save
 target and is never reported as a source. Values already saved in `config.toml` still
 load, and the settings page now overrides them from `config.local.toml`.
+`tui.truecolor` accepts `true`, `false` or `"auto"`, and the settings page writes
+`"auto"` when needed to override `config.toml`.
 
 ## Models
 

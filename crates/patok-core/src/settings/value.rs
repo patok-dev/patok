@@ -25,7 +25,9 @@ pub enum SettingValue {
     Agents(Vec<AgentEntry>),
     /// Remove the key from its resolved layer file, so the lower layers (and finally
     /// the default) apply again. The only field that needs it is `tui.truecolor`, whose
-    /// "auto" state is the absence of the key; the engine never reports it.
+    /// "auto" state is the absent key -- or the string `"auto"` in the save file when
+    /// `config.toml` forces a value, so the lower value does not come back; the engine
+    /// never reports it.
     Unset,
 }
 

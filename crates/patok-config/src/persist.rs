@@ -5,7 +5,9 @@
 //! written. Writes validate types and reject unknown field names; optional-string
 //! fields written as the empty string become null (the key is removed), unless the
 //! lower `config.toml` layer sets the key -- then an explicit empty value is written
-//! so the lower value does not come back.
+//! so the lower value does not come back. Clearing `tui.truecolor` works the same
+//! way: the key is removed, unless `config.toml` forces a boolean -- then an
+//! explicit `"auto"` is written so the lower value does not come back.
 //! The daemon field registry itself (`daemon_field`, `DAEMON_FIELDS`,
 //! `IMMEDIATE_DAEMON_FIELDS`, `daemon_field_value`) is generated from the field table
 //! in `daemon.rs`; this module keeps the write path and the readout built on top of it.
@@ -209,14 +211,21 @@ fn write_path(files: &ConfigFiles) -> Result<&std::path::Path, PersistError> {
     })
 }
 
+/// The `table` value the user-global `config.toml` sets for `key`, if any.
+/// Read-only: a missing or unparsable file counts as not set, and the file is
+/// never written.
+fn global_table_value(files: &ConfigFiles, table: &str, key: &str) -> Option<toml::Value> {
+    let path = files.user_global.as_deref()?;
+    let text = std::fs::read_to_string(path).ok()?;
+    let parsed: toml::Table = text.parse().ok()?;
+    parsed.get(table)?.as_table()?.get(key).cloned()
+}
+
 /// The `[daemon]` value the user-global `config.toml` sets for `key`, if any.
 /// Read-only: a missing or unparsable file counts as not set, and the file is
 /// never written.
 fn global_daemon_value(files: &ConfigFiles, key: &str) -> Option<toml::Value> {
-    let path = files.user_global.as_deref()?;
-    let text = std::fs::read_to_string(path).ok()?;
-    let table: toml::Table = text.parse().ok()?;
-    table.get("daemon")?.as_table()?.get(key).cloned()
+    global_table_value(files, "daemon", key)
 }
 
 /// Whether `config.toml` sets a non-empty string for the `[daemon]` key `name`.
@@ -362,7 +371,9 @@ fn agents_to_toml_array(agents: &[AgentEntry]) -> toml_edit::Value {
 
 /// Writes `value` to the tui field `name` in the user-local `config.local.toml`,
 /// touching only that key of its `[tui]` table. `config.toml` and the project file
-/// are never written.
+/// are never written. Clearing `truecolor` removes the key, unless `config.toml`
+/// forces a boolean -- then an explicit `"auto"` is written so the lower value does
+/// not come back.
 pub fn set_tui_field(
     files: &ConfigFiles,
     name: &str,
@@ -371,6 +382,19 @@ pub fn set_tui_field(
     let kind = tui_field(name)
         .ok_or_else(|| PersistError::new(format!("unknown tui setting `{name}`")))?;
     let value = validate("tui", name, &kind, value)?;
+    // Clearing truecolor must not let a `config.toml` value come back: write an
+    // explicit "auto" when the lower file forces a boolean.
+    let value = match (name, value) {
+        ("truecolor", None)
+            if matches!(
+                global_table_value(files, "tui", "truecolor"),
+                Some(toml::Value::Boolean(_))
+            ) =>
+        {
+            Some(Value::from("auto"))
+        }
+        (_, value) => value,
+    };
     write_field(files, "tui", name, value)
 }
 
@@ -1864,5 +1888,48 @@ mod local_save_target_tests {
             std::fs::read_to_string(dir.path().join("config.toml")).unwrap(),
             global_text
         );
+    }
+
+    /// Clearing `tui.truecolor` while `config.toml` forces a boolean writes an
+    /// explicit `"auto"` to the local file, so the lower value does not come back;
+    /// the loader accepts it and the lower file stays byte-identical.
+    #[test]
+    fn clearing_truecolor_when_config_toml_forces_a_value_writes_an_explicit_auto() {
+        let global_text = "[tui]\ntruecolor = true\n";
+        // Both starting points: a local file that already overrides the lower
+        // value, and no local file at all (the case where the earlier menu saved
+        // the value in `config.toml`).
+        for local_text in [Some("[tui]\ntruecolor = false\n"), None] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("config.toml"), global_text).unwrap();
+            if let Some(local_text) = local_text {
+                std::fs::write(dir.path().join("config.local.toml"), local_text).unwrap();
+            }
+
+            set_tui_field(&files_in(dir.path()), "truecolor", SettingValue::Unset).unwrap();
+            let text = std::fs::read_to_string(dir.path().join("config.local.toml")).unwrap();
+            assert!(text.contains("truecolor = \"auto\""), "{text}");
+            let (settings, warnings) = crate::load_tui(&files_in(dir.path()), dir.path(), None);
+            assert_eq!(settings.truecolor, None);
+            assert!(warnings.is_empty(), "{warnings:?}");
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join("config.toml")).unwrap(),
+                global_text
+            );
+
+            // A forced value replaces the explicit "auto" and loads as forced.
+            set_tui_field(
+                &files_in(dir.path()),
+                "truecolor",
+                SettingValue::Bool(false),
+            )
+            .unwrap();
+            let text = std::fs::read_to_string(dir.path().join("config.local.toml")).unwrap();
+            assert!(text.contains("truecolor = false"), "{text}");
+            assert!(!text.contains("\"auto\""), "{text}");
+            let (settings, warnings) = crate::load_tui(&files_in(dir.path()), dir.path(), None);
+            assert_eq!(settings.truecolor, Some(false));
+            assert!(warnings.is_empty(), "{warnings:?}");
+        }
     }
 }
