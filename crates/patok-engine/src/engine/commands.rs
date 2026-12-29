@@ -172,6 +172,11 @@ impl Engine {
         state.group_base = None;
         state.current_task = Some(task.id.clone());
         state.current_task_dir = Some(task_path.clone());
+        // Hold the session's profile for the discovery-schedule rule: while
+        // the build runs, a central profile change waits for the session's
+        // task or group boundary instead of reconfiguring the schedule now
+        // (T15.2).
+        state.build_profile = Some(ctx.settings().profile.clone());
 
         // Emit session open marker and run retention pruning before first event
         let retention_tasks = ctx.settings().history_retention_tasks;

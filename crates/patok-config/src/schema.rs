@@ -42,7 +42,7 @@ pub fn daemon_json_schema() -> String {
         if !props.contains_key("profile") {
             props.insert("profile".to_string(), serde_json::json!({
                 "type": ["string", "null"],
-                "description": "The active profile name. Unset, empty string or 'default' uses the default profile. A change applies at the next task start."
+                "description": "The active profile name. Unset, empty string or 'default' uses the default profile. A change applies at the next task start, or at the next group when a groupwise option is on."
             }));
         }
     }

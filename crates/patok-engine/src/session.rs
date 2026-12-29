@@ -144,12 +144,13 @@ impl Session {
                     break;
                 }
 
-                // Apply profile switch before starting the next task
-                ctx.apply_profile_switch();
-
-                let Some(task) = Self::begin_next_task(&ctx) else {
+                // Apply a profile switch at the task boundary: the task used
+                // for the groupwise check is the one that runs (T15.2).
+                let Some(task) = ctx.next_pending() else {
                     break;
                 };
+                ctx.apply_profile_switch(Some(&task));
+                ctx.begin_task(&task);
                 if Self::run_task(&ctx, task).await != TaskOutcome::Done {
                     ctx.build_ended();
                     return;
@@ -169,8 +170,9 @@ impl Session {
                 break;
             }
 
-            // Apply profile switch before the scheduled discovery round
-            ctx.apply_profile_switch();
+            // Apply a profile switch before the scheduled discovery round:
+            // the queue is empty, so the group is over (T15.2).
+            ctx.apply_profile_switch(None);
 
             match Self::run_scheduled_discovery(&ctx).await {
                 Some(added) if added > 0 => {} // the round filled the queue: keep going
@@ -178,15 +180,6 @@ impl Session {
             }
         }
         ctx.build_ended();
-    }
-
-    /// Picks the first pending task, marks it current and announces it; `None`
-    /// when none remain (a task added externally mid-session is picked up here
-    /// like any other).
-    fn begin_next_task(ctx: &SessionContext) -> Option<Task> {
-        let task = ctx.next_pending()?;
-        ctx.begin_task(&task);
-        Some(task)
     }
 
     /// Runs one task's build session: [`BuildPipeline`] owns the task's

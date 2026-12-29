@@ -255,6 +255,7 @@ impl Engine {
                     group_number: None,
                     group_base: None,
                     discovery_ran: false,
+                    build_profile: None,
                     model_catalog: BTreeMap::new(),
                     model_cache: None,
                 }),

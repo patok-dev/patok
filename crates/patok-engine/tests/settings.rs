@@ -868,3 +868,313 @@ async fn adding_a_profile_copies_the_role_settings() {
         );
     }
 }
+
+// ============================================================================
+// T15.2: a profile switch applies at the task or group boundary
+// ============================================================================
+
+/// The config text for the profile-switch tests: two profiles with different
+/// builder models, the given groupwise settings, sprint mode, no plan or
+/// review, and zero pauses. `groupwise_review` is set explicitly (it defaults
+/// to on, which would defer every switch).
+fn profile_switch_config(groupwise: &str) -> String {
+    format!(
+        "[daemon]\nprofile = \"old\"\nplan_enabled = false\nreview_in_loop = false\nrun_mode = \"sprint\"\npause_between_tasks_secs = 0\npause_between_agents_secs = 0\npause_between_cycles_secs = 0\n{groupwise}\n\
+         [daemon.profiles.old]\nbuilder_model = \"old-model\"\n\
+         [daemon.profiles.new]\nbuilder_model = \"new-model\"\n"
+    )
+}
+
+/// A builder script that sleeps first (so the test can switch profiles
+/// mid-session) and then writes its file.
+fn sleeping_builder(path: &str, sleep_ms: u64) -> Vec<Step> {
+    vec![
+        Step::Sleep(Duration::from_millis(sleep_ms)),
+        Step::WriteFile {
+            path: path.into(),
+            contents: format!("{path}\n"),
+        },
+        Step::Event(AgentEvent::Result {
+            text: "Done.\n\n## Build Claims\n## Files Changed\n## Verification Results\n\n## Claims\n- [ ] done\n\n## Wire-Up Evidence\nN/A\n\n## Gaps and Assumptions\nnone\n".into(),
+        }),
+    ]
+}
+
+/// A plain builder script that writes its file.
+fn plain_builder(path: &str) -> Vec<Step> {
+    vec![
+        Step::WriteFile {
+            path: path.into(),
+            contents: format!("{path}\n"),
+        },
+        Step::Event(AgentEvent::Result {
+            text: "Done.\n\n## Build Claims\n## Files Changed\n## Verification Results\n\n## Claims\n- [ ] done\n\n## Wire-Up Evidence\nN/A\n\n## Gaps and Assumptions\nnone\n".into(),
+        }),
+    ]
+}
+
+/// Runs the profile-switch scenario: tasks T1.1, T1.2 (group 1) and T2.1
+/// (group 2), a build on profile "old" whose first builder sleeps, a switch
+/// to profile "new" mid-sleep, and the recorded builder models. The mock
+/// provider reports model selection, so each session records its model.
+/// Research sessions (the tasks are not classified Simple) are filtered out.
+async fn run_profile_switch_scenario(groupwise: &str) -> Vec<Option<String>> {
+    let tasks = "- [ ] T1.1: first\n- [ ] T1.2: second\n- [ ] T2.1: third\n";
+    let fixture = Fixture::new(tasks);
+    std::fs::create_dir_all(fixture.user_config().parent().unwrap()).unwrap();
+    std::fs::write(fixture.user_config(), profile_switch_config(groupwise)).unwrap();
+
+    let provider = MockProvider::per_session(vec![
+        // T1.1 research (skipped for simple tasks; these descriptions are not).
+        vec![Step::Event(AgentEvent::Result {
+            text: "research".into(),
+        })],
+        sleeping_builder("one.txt", 1500),
+        // T1.2 research.
+        vec![Step::Event(AgentEvent::Result {
+            text: "research".into(),
+        })],
+        plain_builder("two.txt"),
+        // T2.1 research.
+        vec![Step::Event(AgentEvent::Result {
+            text: "research".into(),
+        })],
+        plain_builder("three.txt"),
+    ])
+    .with_model_selection(true);
+    let recorded = provider.clone();
+    let provider = Arc::new(provider);
+    let config = fixture.config_review();
+    let engine = Engine::configured_with_env(config, &DaemonEnv::default(), move |_kind| {
+        Ok(provider.clone())
+    });
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    // Wait until T1.1's builder is running (and sleeping).
+    collect_until(
+        &mut attachment.events,
+        |event| matches!(event, EngineEvent::TaskStarted { id, .. } if id == "T1.1"),
+    )
+    .await;
+    // Give the builder a moment to enter its sleep.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    // Switch the profile mid-build.
+    engine
+        .apply_profile_action(patok_core::settings::ProfileAction::Select(Some(
+            "new".into(),
+        )))
+        .unwrap();
+
+    // Wait for the whole build to finish.
+    collect_until(&mut attachment.events, is_phase_startup).await;
+
+    // Only the builder sessions (labels T1.1, T1.2, T2.1) carry the model.
+    recorded
+        .sessions()
+        .iter()
+        .filter(|s| s.label.starts_with('T'))
+        .map(|s| s.model.clone())
+        .collect()
+}
+
+/// T15.2: with a groupwise option on only in the running settings, a profile
+/// switch mid-group waits for the next group: T1.2 (same group as T1.1) still
+/// runs on the old profile, T2.1 (a new group) on the new one.
+#[tokio::test]
+async fn a_profile_switch_waits_for_the_next_group_when_the_running_settings_are_groupwise() {
+    let models = run_profile_switch_scenario(
+        "groupwise_review = true\ngroupwise_research = false\ngroupwise_plan = false\n",
+    )
+    .await;
+    assert_eq!(
+        models,
+        vec![
+            Some("old-model".to_string()),
+            Some("old-model".to_string()),
+            Some("new-model".to_string()),
+        ]
+    );
+}
+
+/// T15.2: with a groupwise option on only in the new settings, the switch
+/// still waits for the next group.
+#[tokio::test]
+async fn a_profile_switch_waits_for_the_next_group_when_the_new_settings_are_groupwise() {
+    // The running profile "old" has all groupwise off; the new profile "new"
+    // turns groupwise_review on. The config text puts the groupwise keys at
+    // the top level for "old" and inside the profile for "new".
+    let tasks = "- [ ] T1.1: first\n- [ ] T1.2: second\n- [ ] T2.1: third\n";
+    let fixture = Fixture::new(tasks);
+    std::fs::create_dir_all(fixture.user_config().parent().unwrap()).unwrap();
+    std::fs::write(
+        fixture.user_config(),
+        "[daemon]\nprofile = \"old\"\nplan_enabled = false\nreview_in_loop = false\nrun_mode = \"sprint\"\npause_between_tasks_secs = 0\npause_between_agents_secs = 0\npause_between_cycles_secs = 0\ngroupwise_review = false\ngroupwise_research = false\ngroupwise_plan = false\n\
+         [daemon.profiles.old]\nbuilder_model = \"old-model\"\n\
+         [daemon.profiles.new]\nbuilder_model = \"new-model\"\ngroupwise_review = true\n",
+    )
+    .unwrap();
+
+    let provider = MockProvider::per_session(vec![
+        vec![Step::Event(AgentEvent::Result {
+            text: "research".into(),
+        })],
+        sleeping_builder("one.txt", 1500),
+        vec![Step::Event(AgentEvent::Result {
+            text: "research".into(),
+        })],
+        plain_builder("two.txt"),
+        vec![Step::Event(AgentEvent::Result {
+            text: "research".into(),
+        })],
+        plain_builder("three.txt"),
+    ])
+    .with_model_selection(true);
+    let recorded = provider.clone();
+    let provider = Arc::new(provider);
+    let config = fixture.config_review();
+    let engine = Engine::configured_with_env(config, &DaemonEnv::default(), move |_kind| {
+        Ok(provider.clone())
+    });
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    collect_until(
+        &mut attachment.events,
+        |event| matches!(event, EngineEvent::TaskStarted { id, .. } if id == "T1.1"),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    engine
+        .apply_profile_action(patok_core::settings::ProfileAction::Select(Some(
+            "new".into(),
+        )))
+        .unwrap();
+
+    collect_until(&mut attachment.events, is_phase_startup).await;
+
+    let models: Vec<_> = recorded
+        .sessions()
+        .iter()
+        .filter(|s| s.label.starts_with('T'))
+        .map(|s| s.model.clone())
+        .collect();
+    assert_eq!(
+        models,
+        vec![
+            Some("old-model".to_string()),
+            Some("old-model".to_string()),
+            Some("new-model".to_string()),
+        ]
+    );
+}
+
+/// T15.2: with all three groupwise options off in both the running and the
+/// new settings, the switch applies at the very next task boundary.
+#[tokio::test]
+async fn a_profile_switch_applies_at_the_next_task_when_no_groupwise_option_is_on() {
+    let models = run_profile_switch_scenario(
+        "groupwise_review = false\ngroupwise_research = false\ngroupwise_plan = false\n",
+    )
+    .await;
+    assert_eq!(
+        models,
+        vec![
+            Some("old-model".to_string()),
+            Some("new-model".to_string()),
+            Some("new-model".to_string()),
+        ]
+    );
+}
+
+/// T15.2: a switched profile's role settings take effect at the boundary, and
+/// a `run_mode` edit saved before the switch does not leak into the running
+/// session -- `apply_profile_settings` copies only the profile keys.
+#[tokio::test]
+async fn a_switched_profiles_role_settings_apply_and_run_mode_does_not_leak() {
+    let tasks = "- [ ] T1.1: first\n- [ ] T1.2: second\n";
+    let fixture = Fixture::new(tasks);
+    std::fs::create_dir_all(fixture.user_config().parent().unwrap()).unwrap();
+    // Profile "old" runs with the review on; profile "new" turns it off.
+    // The top level runs continuous, so a run_mode leak would end the session
+    // after the queue empties instead of running the scheduled discovery.
+    std::fs::write(
+        fixture.user_config(),
+        "[daemon]\nprofile = \"old\"\nplan_enabled = false\nrun_mode = \"continuous\"\npause_between_tasks_secs = 0\npause_between_agents_secs = 0\npause_between_cycles_secs = 0\ngroupwise_review = false\ngroupwise_research = false\ngroupwise_plan = false\n\
+         [daemon.profiles.old]\nreview_in_loop = true\nskip_review_for_simple = false\n\
+         [daemon.profiles.new]\nreview_in_loop = false\n",
+    )
+    .unwrap();
+
+    let provider = MockProvider::per_session(vec![
+        // T1.1 research.
+        vec![Step::Event(AgentEvent::Result {
+            text: "research".into(),
+        })],
+        sleeping_builder("one.txt", 1500),
+        // T1.1's review (old profile: review on).
+        vec![Step::Event(AgentEvent::Result {
+            text: "Verdict: PASS\n\n{\"high\": [], \"medium\": [], \"low\": []}\n".into(),
+        })],
+        // T1.2 research.
+        vec![Step::Event(AgentEvent::Result {
+            text: "research".into(),
+        })],
+        // T1.2's builder (new profile: review off, so no review session follows).
+        plain_builder("two.txt"),
+        // The scheduled discovery round at the empty end (continuous mode
+        // from the session snapshot, not the edited central run_mode).
+        vec![Step::Event(AgentEvent::Result {
+            text: "nothing worth doing".into(),
+        })],
+    ]);
+    let recorded = provider.clone();
+    let provider = Arc::new(provider);
+    let config = fixture.config_review();
+    let engine = Engine::configured_with_env(config, &DaemonEnv::default(), move |_kind| {
+        Ok(provider.clone())
+    });
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    collect_until(
+        &mut attachment.events,
+        |event| matches!(event, EngineEvent::TaskStarted { id, .. } if id == "T1.1"),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    // Edit run_mode to sprint (a top-level, non-profile key) and switch the
+    // profile, both mid-build.
+    engine
+        .apply_settings_change("run_mode", SettingValue::Str("sprint".into()))
+        .unwrap();
+    engine
+        .apply_profile_action(patok_core::settings::ProfileAction::Select(Some(
+            "new".into(),
+        )))
+        .unwrap();
+
+    collect_until(&mut attachment.events, is_phase_startup).await;
+
+    let sessions = recorded.sessions();
+    let labels: Vec<_> = sessions.iter().map(|s| s.label.as_str()).collect();
+    // T1.1 researches, builds and is reviewed (old profile); T1.2 researches
+    // and builds without a review (new profile: review_in_loop = false took
+    // effect at the boundary); the scheduled discovery round still runs, so
+    // the session kept its snapshotted continuous run_mode -- the sprint edit
+    // did not leak in.
+    assert_eq!(
+        labels,
+        [
+            "research",
+            "T1.1",
+            "review",
+            "research",
+            "T1.2",
+            "discovery"
+        ]
+    );
+}

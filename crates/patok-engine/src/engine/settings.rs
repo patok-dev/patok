@@ -345,7 +345,7 @@ impl Engine {
             assigned,
             profiles_changed,
             active_profile,
-            _old_active_profile,
+            old_active_profile,
         ) = {
             let mut central = self.central();
             let old_settings = std::mem::replace(&mut central.settings, new.clone());
@@ -366,10 +366,30 @@ impl Engine {
             )
         };
         let mut state = self.state();
-        state.schedule.reconfigure(
-            Duration::from_secs(new.discovery_cooldown_secs),
-            Duration::from_secs(new.discovery_cooldown_cap_secs),
-        );
+        // The discovery schedule follows the hold rule (T15.2): while a build
+        // session runs and the central profile differs from the one the
+        // session started with, the schedule is left alone -- the switch
+        // applies at the session's task or group boundary through
+        // `apply_profile_switch`, which calls `apply_profile` there. With no
+        // build running, or when the profile did not change, the schedule
+        // follows the new limits at once: `apply_profile` when the active
+        // profile changed (a profile can carry its own cooldown limits),
+        // `reconfigure` for an ordinary settings edit.
+        let held_profile = state.build_profile.clone();
+        let profile_changed = old_active_profile != new.profile;
+        let default = Duration::from_secs(new.discovery_cooldown_secs);
+        let cap = Duration::from_secs(new.discovery_cooldown_cap_secs);
+        match held_profile {
+            Some(held) if held != new.profile => {
+                // A build runs on a different profile: hold the schedule.
+            }
+            _ if profile_changed => {
+                state.schedule.apply_profile(default, cap);
+            }
+            _ => {
+                state.schedule.reconfigure(default, cap);
+            }
+        }
         // A sprint <-> continuous change re-mutes or unmutes the DISCOVER tile
         // live, so the rail follows the central mode; the running loop still
         // honors the mode from its session snapshot and picks the change up at

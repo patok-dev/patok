@@ -493,11 +493,35 @@ impl SessionContext {
 
     /// Ends the build session: nothing is current, the run state returns to
     /// idle through the phase-aware apply, and the rail is refreshed (a
-    /// safety refresh -- the task end already muted its tiles).
+    /// safety refresh -- the task end already muted its tiles). The held
+    /// `build_profile` is released and the discovery schedule catches up with
+    /// the central profile's limits: `apply_profile` when the held profile
+    /// differs from the central one (a switch was deferred to the boundary
+    /// and never applied, or the session ends mid-switch), `reconfigure`
+    /// otherwise (T15.2).
     pub(crate) fn build_ended(&self) {
         let engine = self.engine();
+        // Read the central profile and limits before taking the state lock:
+        // the lock order is state first, central second, so the central lock
+        // is never held inside the state one.
+        let (central_profile, cooldown, cap) = {
+            let central = self.inner.central.lock().expect("engine settings lock");
+            (
+                central.settings.profile.clone(),
+                Duration::from_secs(central.settings.discovery_cooldown_secs),
+                Duration::from_secs(central.settings.discovery_cooldown_cap_secs),
+            )
+        };
         let mut state = self.inner.state.lock().expect("engine state lock");
         state.current_task = None;
+        let held = state.build_profile.take();
+        if let Some(held) = held
+            && held != central_profile
+        {
+            state.schedule.apply_profile(cooldown, cap);
+        } else {
+            state.schedule.reconfigure(cooldown, cap);
+        }
         let run = state.run.build_ended();
         engine.apply_run_state(&mut state, run);
         engine.refresh_pipeline_locked(&mut state);
@@ -648,49 +672,81 @@ impl SessionContext {
         self.for_role(AgentRole::Reviewer)
     }
 
-    /// Applies a profile switch to this session context. If the central profile differs
-    /// from the snapshot's profile, it re-resolves the provider from the new settings.
-    /// On error, keeps the old provider and emits a warning notice.
-    /// This should be called between tasks and before scheduled discovery to pick up
-    /// profile changes.
-    pub(crate) fn apply_profile_switch(&mut self) {
-        let central = self.inner.central.lock().expect("engine settings lock");
-        let central_profile = central.settings.profile.clone();
-        let snapshot_profile = self.settings.profile.clone();
+    /// Applies a profile switch to this session context at a task or group
+    /// boundary (T15.2, SPEC section 12). `next` is the task about to start,
+    /// or `None` before a scheduled discovery round (the queue is empty, so
+    /// the group is over).
+    ///
+    /// The central settings are cloned and the lock released first. When the
+    /// central profile equals the snapshot's, there is no switch -- value
+    /// edits to the same profile are not a switch. When either the snapshot
+    /// or the new settings have a groupwise option on and `next` belongs to
+    /// the current group, the switch is deferred: the snapshot keeps the old
+    /// profile name, so the next boundary checks again. Otherwise the new
+    /// profile's role settings are applied through
+    /// [`DaemonSettings::apply_profile_settings`] -- `run_mode` and the other
+    /// non-profile settings stay as snapshotted -- the builder provider is
+    /// re-resolved from the updated snapshot (a resolver failure keeps the
+    /// old provider and emits a warning notice), and under the state lock the
+    /// held `build_profile` is updated and the discovery schedule takes the
+    /// new profile's cooldown limits through `apply_profile`.
+    pub(crate) fn apply_profile_switch(&mut self, next: Option<&Task>) {
+        // Clone the central settings and release the lock before any state
+        // access: the state lock is never taken while holding the central
+        // one (the lock order is state first, central second).
+        let central_settings = {
+            let central = self.inner.central.lock().expect("engine settings lock");
+            central.settings.clone()
+        };
 
-        if central_profile == snapshot_profile {
-            // No profile switch, nothing to do
+        if central_settings.profile == self.settings.profile {
+            // No profile switch; value edits to the same profile are not one.
             return;
         }
 
-        // Profile has changed, apply the new profile settings
-        // For now, we just take the profile settings and merge them
-        // A more complete implementation would need to re-resolve the provider
+        // A groupwise option on in either the running or the new settings
+        // defers the switch to the next group: while `next` belongs to the
+        // current group, the snapshot keeps the old profile name, so the next
+        // boundary checks again.
+        if (self.settings.any_groupwise() || central_settings.any_groupwise())
+            && let Some(task) = next
+            && let Some(group) = task.group_number()
+            && Some(group) == self.group_number()
+        {
+            return;
+        }
 
-        // Try to re-resolve the provider from the new builder_provider
-        let new_provider_result = self.inner.resolver.as_ref().and_then(|resolver| {
-            crate::engine::resolve_or_reject(resolver, &central.settings.builder_provider).ok()
-        });
+        // Apply the new profile's role settings; run_mode and the other
+        // non-profile settings stay as snapshotted.
+        self.settings.apply_profile_settings(&central_settings);
 
-        match new_provider_result {
-            Some(new_provider) => {
-                // Successfully resolved new provider
-                self.provider = new_provider;
-                // Take the profile settings from central
-                self.settings = central.settings.clone();
-            }
-            None => {
-                // Failed to resolve - keep old provider but emit warning
-                // For now, we'll just log this; in a real implementation, we'd emit a notice
-                tracing::warn!(
-                    "Failed to re-resolve provider after profile switch from {:?} to {:?}; keeping old provider",
-                    snapshot_profile,
-                    central_profile
-                );
-                // Still update settings but keep old provider
-                self.settings = central.settings.clone();
+        // Re-resolve the builder provider from the updated snapshot. A
+        // resolver failure keeps the old provider and warns.
+        if let Some(resolver) = self.inner.resolver.as_ref() {
+            match crate::engine::resolve_or_reject(resolver, &self.settings.builder_provider) {
+                Ok(provider) => {
+                    self.provider = provider;
+                }
+                Err(error) => {
+                    self.notice(
+                        NoticeLevel::Warning,
+                        format!(
+                            "the {} provider is unavailable after the profile switch ({error}); keeping the old provider",
+                            self.settings.builder_provider
+                        ),
+                    );
+                }
             }
         }
+
+        // Under the state lock, record the new profile as the held one and
+        // apply its discovery cooldown limits to the schedule.
+        let cooldown = Duration::from_secs(self.settings.discovery_cooldown_secs);
+        let cap = Duration::from_secs(self.settings.discovery_cooldown_cap_secs);
+        let new_profile = self.settings.profile.clone();
+        let mut state = self.inner.state.lock().expect("engine state lock");
+        state.build_profile = Some(new_profile);
+        state.schedule.apply_profile(cooldown, cap);
     }
 }
 

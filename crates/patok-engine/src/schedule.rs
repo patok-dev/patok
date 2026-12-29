@@ -67,6 +67,34 @@ impl DiscoverySchedule {
         self.effective = self.effective.min(cap);
     }
 
+    /// A profile switch applied at a task or group boundary (T15.2): like
+    /// [`Self::reconfigure`], but when the default cooldown changed, the
+    /// effective cooldown is reset to the new default as well. `reconfigure`
+    /// never raises `effective` (it only clamps down to the cap), so a profile
+    /// with a longer cooldown would otherwise not take effect until a UI-added
+    /// completion reset it. `next_eligible` is left alone, as in
+    /// `reconfigure`: a round already postponed stays postponed.
+    pub fn apply_profile(&mut self, default: Duration, cap: Duration) {
+        if default != self.default {
+            self.effective = default;
+        }
+        self.default = default;
+        self.cap = cap;
+        self.effective = self.effective.min(cap);
+    }
+
+    /// The configured default cooldown.
+    #[cfg(test)]
+    pub fn default_cooldown(&self) -> Duration {
+        self.default
+    }
+
+    /// The configured cooldown cap.
+    #[cfg(test)]
+    pub fn cooldown_cap(&self) -> Duration {
+        self.cap
+    }
+
     fn postpone(&mut self, now: Instant) {
         self.next_eligible = now + self.effective;
     }
@@ -211,5 +239,69 @@ mod tests {
         assert!(schedule.is_eligible(clock.now));
         schedule.round_finished(clock.now, 0);
         assert_eq!(schedule.effective_cooldown(), Duration::from_secs(120));
+    }
+
+    /// T15.2: `apply_profile` adopts a longer cooldown: unlike `reconfigure`,
+    /// it resets the effective cooldown to the new default when the default
+    /// changed, so a profile with a longer cooldown takes effect at once.
+    #[test]
+    fn apply_profile_adopts_a_longer_cooldown() {
+        let clock = FakeClock::new();
+        let mut schedule = DiscoverySchedule::new(COOLDOWN, CAP, clock.now);
+        // A doubled cooldown is in effect.
+        schedule.round_finished(clock.now, 0);
+        assert_eq!(schedule.effective_cooldown(), Duration::from_secs(10 * 60));
+
+        // A profile with a longer default and cap takes effect immediately.
+        schedule.apply_profile(Duration::from_secs(20 * 60), Duration::from_secs(60 * 60));
+        assert_eq!(schedule.default_cooldown(), Duration::from_secs(20 * 60));
+        assert_eq!(schedule.cooldown_cap(), Duration::from_secs(60 * 60));
+        assert_eq!(schedule.effective_cooldown(), Duration::from_secs(20 * 60));
+    }
+
+    /// T15.2: `apply_profile` adopts a shorter cooldown, clamped to the new cap.
+    #[test]
+    fn apply_profile_adopts_a_shorter_cooldown() {
+        let clock = FakeClock::new();
+        let mut schedule = DiscoverySchedule::new(COOLDOWN, CAP, clock.now);
+        schedule.round_finished(clock.now, 0);
+        assert_eq!(schedule.effective_cooldown(), Duration::from_secs(10 * 60));
+
+        schedule.apply_profile(Duration::from_secs(60), Duration::from_secs(120));
+        assert_eq!(schedule.default_cooldown(), Duration::from_secs(60));
+        assert_eq!(schedule.cooldown_cap(), Duration::from_secs(120));
+        assert_eq!(schedule.effective_cooldown(), Duration::from_secs(60));
+    }
+
+    /// T15.2: `apply_profile` with an equal default keeps the backoff (the
+    /// doubled effective cooldown) and only updates the cap.
+    #[test]
+    fn apply_profile_keeps_the_backoff_when_the_default_is_equal() {
+        let clock = FakeClock::new();
+        let mut schedule = DiscoverySchedule::new(COOLDOWN, CAP, clock.now);
+        schedule.round_finished(clock.now, 0);
+        schedule.round_finished(clock.now, 0);
+        assert_eq!(schedule.effective_cooldown(), Duration::from_secs(20 * 60));
+
+        // Same default, a higher cap: the doubled cooldown stays.
+        schedule.apply_profile(COOLDOWN, Duration::from_secs(60 * 60));
+        assert_eq!(schedule.effective_cooldown(), Duration::from_secs(20 * 60));
+        assert_eq!(schedule.cooldown_cap(), Duration::from_secs(60 * 60));
+    }
+
+    /// T15.2: `apply_profile` leaves `next_eligible` alone: a round already
+    /// postponed stays postponed.
+    #[test]
+    fn apply_profile_leaves_next_eligible_alone() {
+        let mut clock = FakeClock::new();
+        let mut schedule = DiscoverySchedule::new(COOLDOWN, CAP, clock.now);
+        schedule.round_finished(clock.now, 0);
+        assert!(!schedule.is_eligible(clock.now));
+
+        schedule.apply_profile(Duration::from_secs(60), Duration::from_secs(120));
+        // Still postponed by the old cooldown.
+        assert!(!schedule.is_eligible(clock.now));
+        clock.advance(Duration::from_secs(10 * 60));
+        assert!(schedule.is_eligible(clock.now));
     }
 }

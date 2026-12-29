@@ -1226,7 +1226,7 @@ daemon_table! {
     entries {
         // Profile selection (section 3).
         [/// The selected profile; None is the default profile.
-         selector profile "profile" label "profile" help "The active profile name. Unset, empty string or 'default' uses the default profile. A change applies at the next task start."],
+         selector profile "profile" label "profile" help "The active profile name. Unset, empty string or 'default' uses the default profile. A change applies at the next task start, or at the next group when a groupwise option is on."],
         // Routing (section 4).
         [opt_str research_model "research_model" label "research model" help "The model the research role runs on; empty uses the provider's default."],
         [opt_str planner_model "planner_model" label "planner model" help "The model the planner role runs on; empty uses the provider's default."],
@@ -1279,6 +1279,54 @@ daemon_table! {
         [uint history_retention_days "history_retention_days" label "history retention days" help "How many days the history keeps its task records. Default 30." expect "a whole number" default 30],
     }
     normalize settings {
+    }
+}
+
+impl DaemonSettings {
+    /// Copies the profile name and every profile key (the 29 entries of
+    /// [`PROFILE_KEYS`]) from `from` into `self`, and nothing else: `run_mode`
+    /// and the other non-profile settings stay as they are. A profile switch in
+    /// the engine applies through this at the task or group boundary, so the
+    /// running session picks up the new profile's role settings without
+    /// leaking unrelated central edits (T15.2, SPEC section 12).
+    pub fn apply_profile_settings(&mut self, from: &DaemonSettings) {
+        self.profile = from.profile.clone();
+        self.research_model = from.research_model.clone();
+        self.research_provider = from.research_provider;
+        self.research_extra_agents = from.research_extra_agents.clone();
+        self.planner_model = from.planner_model.clone();
+        self.planner_provider = from.planner_provider;
+        self.planner_extra_agents = from.planner_extra_agents.clone();
+        self.builder_model = from.builder_model.clone();
+        self.builder_provider = from.builder_provider;
+        self.builder_extra_agents = from.builder_extra_agents.clone();
+        self.reviewer_model = from.reviewer_model.clone();
+        self.reviewer_provider = from.reviewer_provider;
+        self.reviewer_extra_agents = from.reviewer_extra_agents.clone();
+        self.discovery_model = from.discovery_model.clone();
+        self.discovery_provider = from.discovery_provider;
+        self.discovery_extra_agents = from.discovery_extra_agents.clone();
+        self.skip_research_for_simple = from.skip_research_for_simple;
+        self.groupwise_research = from.groupwise_research;
+        self.plan_enabled = from.plan_enabled;
+        self.groupwise_plan = from.groupwise_plan;
+        self.review_in_loop = from.review_in_loop;
+        self.skip_review_for_simple = from.skip_review_for_simple;
+        self.review_confidence_threshold = from.review_confidence_threshold;
+        self.groupwise_review = from.groupwise_review;
+        self.review_multipass_threshold = from.review_multipass_threshold;
+        self.confidence_threshold = from.confidence_threshold;
+        self.review_task_severity = from.review_task_severity;
+        self.review_fix_rounds = from.review_fix_rounds;
+        self.discovery_cooldown_secs = from.discovery_cooldown_secs;
+        self.discovery_cooldown_cap_secs = from.discovery_cooldown_cap_secs;
+    }
+
+    /// Whether any groupwise option is on: a profile switch waits for the next
+    /// group when one is on in either the running or the new settings (SPEC
+    /// section 12).
+    pub fn any_groupwise(&self) -> bool {
+        self.groupwise_research || self.groupwise_plan || self.groupwise_review
     }
 }
 
@@ -3652,5 +3700,150 @@ unknown = "value"
             "{:?}",
             loaded.profiles["x"].keys
         );
+    }
+
+    /// T15.2: `apply_profile_settings` copies every profile key and nothing
+    /// else. The test iterates `PROFILE_KEYS` with non-default values and
+    /// compares them through `daemon_field_value`, so a hand-written copy that
+    /// drifts from the key list fails here instead of silently dropping a key.
+    #[test]
+    fn apply_profile_settings_copies_every_profile_key_and_nothing_else() {
+        let defaults = DaemonSettings::default();
+        let mut from = defaults.clone();
+        // Give every profile key a non-default value.
+        for key in PROFILE_KEYS {
+            let kind = daemon_field(key).expect("every profile key is a registered field");
+            let default =
+                daemon_field_value(&defaults, key).expect("every profile key has a value");
+            let sample = sample_value(&kind, &default);
+            assert_ne!(
+                sample, default,
+                "{key}: the sample must differ from the default"
+            );
+            set_field_value(&mut from, key, &sample);
+        }
+        from.profile = Some("new".into());
+
+        let mut target = defaults.clone();
+        // Non-profile fields carry sentinel values that must survive the copy.
+        target.run_mode = RunMode::Continuous;
+        target.agent_timeout_secs = 12345;
+        target.pause_between_tasks_secs = 777;
+
+        target.apply_profile_settings(&from);
+
+        // Every profile key matches the source.
+        for key in PROFILE_KEYS {
+            assert_eq!(
+                daemon_field_value(&target, key),
+                daemon_field_value(&from, key),
+                "{key}: the profile key must be copied"
+            );
+        }
+        assert_eq!(target.profile, Some("new".into()));
+        // Non-profile fields are untouched.
+        assert_eq!(target.run_mode, RunMode::Continuous);
+        assert_eq!(target.agent_timeout_secs, 12345);
+        assert_eq!(target.pause_between_tasks_secs, 777);
+    }
+
+    /// T15.2: `any_groupwise` is true when any of the three groupwise options
+    /// is on.
+    #[test]
+    fn any_groupwise_covers_all_three_options() {
+        let mut s = DaemonSettings::default();
+        // groupwise_review defaults to on.
+        assert!(s.any_groupwise());
+        s.groupwise_review = false;
+        assert!(!s.any_groupwise());
+        s.groupwise_research = true;
+        assert!(s.any_groupwise());
+        s.groupwise_research = false;
+        s.groupwise_plan = true;
+        assert!(s.any_groupwise());
+    }
+
+    /// Sets one field of `settings` from a `SettingValue`, for the drift test.
+    fn set_field_value(settings: &mut DaemonSettings, key: &str, value: &SettingValue) {
+        match (key, value) {
+            ("research_model", SettingValue::Str(s)) => settings.research_model = Some(s.clone()),
+            ("planner_model", SettingValue::Str(s)) => settings.planner_model = Some(s.clone()),
+            ("builder_model", SettingValue::Str(s)) => settings.builder_model = Some(s.clone()),
+            ("reviewer_model", SettingValue::Str(s)) => settings.reviewer_model = Some(s.clone()),
+            ("discovery_model", SettingValue::Str(s)) => settings.discovery_model = Some(s.clone()),
+            ("research_provider", SettingValue::Str(s)) => {
+                settings.research_provider = ProviderName::parse(s).unwrap()
+            }
+            ("planner_provider", SettingValue::Str(s)) => {
+                settings.planner_provider = ProviderName::parse(s).unwrap()
+            }
+            ("builder_provider", SettingValue::Str(s)) => {
+                settings.builder_provider = ProviderName::parse(s).unwrap()
+            }
+            ("reviewer_provider", SettingValue::Str(s)) => {
+                settings.reviewer_provider = ProviderName::parse(s).unwrap()
+            }
+            ("discovery_provider", SettingValue::Str(s)) => {
+                settings.discovery_provider = ProviderName::parse(s).unwrap()
+            }
+            ("research_extra_agents", SettingValue::Agents(a)) => {
+                settings.research_extra_agents = to_extra_agents(a)
+            }
+            ("planner_extra_agents", SettingValue::Agents(a)) => {
+                settings.planner_extra_agents = to_extra_agents(a)
+            }
+            ("builder_extra_agents", SettingValue::Agents(a)) => {
+                settings.builder_extra_agents = to_extra_agents(a)
+            }
+            ("reviewer_extra_agents", SettingValue::Agents(a)) => {
+                settings.reviewer_extra_agents = to_extra_agents(a)
+            }
+            ("discovery_extra_agents", SettingValue::Agents(a)) => {
+                settings.discovery_extra_agents = to_extra_agents(a)
+            }
+            ("skip_research_for_simple", SettingValue::Bool(b)) => {
+                settings.skip_research_for_simple = *b
+            }
+            ("groupwise_research", SettingValue::Bool(b)) => settings.groupwise_research = *b,
+            ("plan_enabled", SettingValue::Bool(b)) => settings.plan_enabled = *b,
+            ("groupwise_plan", SettingValue::Bool(b)) => settings.groupwise_plan = *b,
+            ("review_in_loop", SettingValue::Bool(b)) => settings.review_in_loop = *b,
+            ("skip_review_for_simple", SettingValue::Bool(b)) => {
+                settings.skip_review_for_simple = *b
+            }
+            ("review_confidence_threshold", SettingValue::Uint(u)) => {
+                settings.review_confidence_threshold = *u
+            }
+            ("groupwise_review", SettingValue::Bool(b)) => settings.groupwise_review = *b,
+            ("review_multipass_threshold", SettingValue::Uint(u)) => {
+                settings.review_multipass_threshold = *u
+            }
+            ("confidence_threshold", SettingValue::Float(f)) => settings.confidence_threshold = *f,
+            ("review_task_severity", SettingValue::Str(s)) => {
+                settings.review_task_severity = Severity::parse(s).unwrap()
+            }
+            ("review_fix_rounds", SettingValue::Uint(u)) => settings.review_fix_rounds = *u,
+            ("discovery_cooldown_secs", SettingValue::Uint(u)) => {
+                settings.discovery_cooldown_secs = *u
+            }
+            ("discovery_cooldown_cap_secs", SettingValue::Uint(u)) => {
+                settings.discovery_cooldown_cap_secs = *u
+            }
+            _ => panic!("{key}: unexpected value {value:?}"),
+        }
+    }
+
+    fn to_extra_agents(entries: &[AgentEntry]) -> Vec<ExtraAgent> {
+        entries
+            .iter()
+            .map(|a| ExtraAgent {
+                provider: ProviderName::parse(&a.provider).unwrap(),
+                model: if a.model.is_empty() {
+                    None
+                } else {
+                    Some(a.model.clone())
+                },
+            })
+            .collect()
     }
 }

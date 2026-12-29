@@ -29,8 +29,8 @@ expression: screen
 │    │      multipass threshold  8                                                           ││    │
 │    │┌─────────────────────────────────── Agent profile ────────────────────────────────────┐│    │
 │    ││The active profile name. Unset, empty string or 'default' uses the default profile. A ││    │
-│    ││change applies at the next task start.                                                ││    │
-│    ││                                                                                      ││    │
+│    ││change applies at the next task start, or at the next group when a groupwise option is││    │
+│    ││on.                                                                                   ││    │
 │    ││                                                                                      ││    │
 │    ││                                                                                      ││    │
 │    ││                                                                                      ││    │

@@ -75,6 +75,15 @@ pub(crate) struct State {
     pub(crate) group_base: Option<String>,
     /// A discovery round ran to completion this session.
     pub(crate) discovery_ran: bool,
+    /// The profile the running build session started with, held while the
+    /// session runs: `None` means no build loop is running, `Some(name)`
+    /// holds the session's profile (itself `None` for the default profile).
+    /// While a build runs and the central profile differs from the held one,
+    /// a settings swap leaves the discovery schedule alone -- the switch
+    /// applies at the session's task or group boundary instead (T15.2, SPEC
+    /// section 12), so a mid-run profile selection does not reconfigure the
+    /// cooldown out from under the running session.
+    pub(crate) build_profile: Option<Option<String>>,
     /// The model discovery state per provider, keyed by the canonical slug. Only
     /// providers that were asked have an entry; no entry means not discovered.
     pub(crate) model_catalog: BTreeMap<String, ProviderCatalog>,

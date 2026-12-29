@@ -143,6 +143,11 @@ current effective settings and becomes selected, and deleting the selected profi
 to `default`. A profile defined in a file patok does not write cannot be renamed or
 deleted; the refusal names the file. After a switch the role rows show the newly effective
 values, and edits made while a non-default profile is selected are saved into that profile.
+A profile switch takes effect at the next task start; when a groupwise option (groupwise
+research, plan or review) is on in either the running or the new settings, it waits for the
+next group instead. The discovery cooldown and its cap follow the new profile at the same
+boundary. `run_mode` and the other non-profile settings stay outside profiles: a profile
+switch never changes them mid-session.
 
 | Harness     | Model selection | Discovery                |
 | ----------- | --------------- | ------------------------ |
