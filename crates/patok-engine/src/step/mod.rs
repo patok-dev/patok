@@ -16,4 +16,5 @@ pub(crate) mod push;
 pub(crate) mod queue_research;
 pub(crate) mod research;
 pub(crate) mod review;
+pub(crate) mod review_scope;
 pub(crate) mod validate_append;

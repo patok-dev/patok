@@ -136,22 +136,15 @@ impl<'a> BuildPipeline<'a> {
                     .update_tiles(|tiles| tiles.set(Stage::Review, TileStatus::Active));
                 let base = self.ctx.group_base();
                 let review_dir = self.group_review_dir(task);
-                // For group plans, prefix the plan with a note for the reviewer
-                let review_plan = plan_text.as_deref().map(|plan| {
-                    if group_plan {
-                        format!(
-                            "This plan covers all tasks of the group; {} is only one of them, so work planned for tasks not yet built is not missing.\n\n{plan}",
-                            task.id
-                        )
-                    } else {
-                        plan.to_string()
-                    }
-                });
+                // The raw plan and the group-plan flag: the review step
+                // builds the group scope the reviewer prompts carry (SPEC
+                // section 10), so no prefix note is added here.
                 let review = ReviewStep::new(self.ctx)
                     .run(
                         task,
-                        review_plan.as_deref(),
+                        plan_text.as_deref(),
                         claims.as_deref(),
+                        group_plan,
                         base.as_deref(),
                         &review_dir,
                     )

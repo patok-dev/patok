@@ -4656,6 +4656,26 @@ async fn groupwise_review_defers_every_task_but_the_last_and_the_last_diff_spans
     assert!(reviewer_prompt.contains("third.txt"), "{reviewer_prompt}");
     // The last task's claims ride along.
     assert!(reviewer_prompt.contains("## Build Claims"));
+    // The review covers the whole group (SPEC section 10): every covered
+    // task's ID and description, and each task's build claims.
+    assert!(
+        reviewer_prompt.contains("covers the whole group"),
+        "{reviewer_prompt}"
+    );
+    for (id, description, file) in [
+        ("T1.1", "add the first file", "first.txt"),
+        ("T1.2", "add the second file", "second.txt"),
+        ("T1.3", "add the third file", "third.txt"),
+    ] {
+        assert!(
+            reviewer_prompt.contains(&format!("Task {id}: {description}")),
+            "the group review should list {id}: {reviewer_prompt}"
+        );
+        assert!(
+            reviewer_prompt.contains(&format!("CREATE {file}")),
+            "the group review should carry {id}'s build claims: {reviewer_prompt}"
+        );
+    }
 }
 
 /// T107.1: the groupwise review passes the group's last task, ticks it, and the
@@ -4833,6 +4853,150 @@ async fn multi_agent_review_members_get_the_plan_when_claims_are_missing() {
     assert!(
         member2_prompt.contains("Create greeting.txt with hello."),
         "member 2 prompt should carry the plan text: {member2_prompt}"
+    );
+}
+
+// ============================================================================
+// Group review scope: every covered task, its claims and every plan (T11.3)
+// ============================================================================
+
+/// T11.3: with the plan and groupwise plan enabled, the group's last review
+/// receives the group plan and every covered task with its claims (SPEC
+/// section 10).
+#[tokio::test]
+async fn groupwise_review_receives_the_group_plan_and_every_covered_task() {
+    let tasks = "- [ ] T1.1: add the first file\n- [ ] T1.2: add the second file\n";
+    let fixture = Fixture::new(tasks);
+    let group_plan = "## File Operations\n- T1.1: create first.txt\n- T1.2: create second.txt\n\n## Verification\n- T1.1: first.txt contains first\n- T1.2: second.txt contains second";
+    let provider = MockProvider::per_session(vec![
+        // Group 1 plan session.
+        vec![Step::Event(AgentEvent::Result {
+            text: group_plan.into(),
+        })],
+        // T1.1 build.
+        builder_with_claims("first.txt", "first\n", "none"),
+        // T1.2 build (group plan reused).
+        builder_with_claims("second.txt", "second\n", "none"),
+        // The group's review.
+        review_pass(),
+    ]);
+    let recorded = provider.clone();
+    let engine = {
+        std::fs::create_dir_all(fixture.user_config().parent().unwrap()).unwrap();
+        std::fs::write(
+            fixture.user_config(),
+            "[daemon]\nplan_enabled = true\ngroupwise_plan = true\nskip_review_for_simple = false\nrun_mode = \"sprint\"\nreview_in_loop = true\npause_between_tasks_secs = 0\npause_between_agents_secs = 0\npause_between_cycles_secs = 0\n",
+        )
+        .unwrap();
+        let config = fixture.config_review();
+        let provider = Arc::new(provider);
+        Engine::configured_with_env(config, &patok_config::DaemonEnv::default(), move |_kind| {
+            Ok(provider.clone())
+        })
+    };
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    let events = collect_until(&mut attachment.events, is_phase_startup).await;
+
+    assert!(events.iter().all(|e| !matches!(
+        e,
+        EngineEvent::TaskFinished {
+            outcome: TaskOutcome::Failed | TaskOutcome::Cancelled,
+            ..
+        }
+    )));
+    let sessions = recorded.sessions();
+    let labels: Vec<_> = sessions.iter().map(|s| s.label.as_str()).collect();
+    assert_eq!(labels, ["plan", "T1.1", "T1.2", "review"]);
+    let reviewer_prompt = &sessions[3].prompt;
+    // The review covers the whole group: every task with its claims, and
+    // the group plan even though claims exist.
+    assert!(
+        reviewer_prompt.contains("covers the whole group"),
+        "{reviewer_prompt}"
+    );
+    assert!(
+        reviewer_prompt.contains("Task T1.1: add the first file"),
+        "{reviewer_prompt}"
+    );
+    assert!(
+        reviewer_prompt.contains("Task T1.2: add the second file"),
+        "{reviewer_prompt}"
+    );
+    assert!(
+        reviewer_prompt.contains("CREATE first.txt"),
+        "{reviewer_prompt}"
+    );
+    assert!(
+        reviewer_prompt.contains("CREATE second.txt"),
+        "{reviewer_prompt}"
+    );
+    assert!(
+        reviewer_prompt.contains("- T1.1: create first.txt"),
+        "the group plan should reach the group review: {reviewer_prompt}"
+    );
+    assert!(
+        reviewer_prompt.contains("- T1.2: create second.txt"),
+        "{reviewer_prompt}"
+    );
+}
+
+/// T11.3: in a multi-agent group review, every member reviewer and the
+/// orchestrator get the group scope (SPEC section 10).
+#[tokio::test]
+async fn multi_agent_group_review_members_get_the_group_scope() {
+    let tasks = "- [ ] T1.1: add the first file\n- [ ] T1.2: add the second file\n";
+    let fixture = Fixture::new(tasks);
+    let claude = MockProvider::per_session(vec![
+        builder_with_claims("first.txt", "first\n", "none"),
+        builder_with_claims("second.txt", "second\n", "none"),
+        review_pass(),
+        review_pass(),
+    ]);
+    let codex = MockProvider::per_session(vec![review_pass()]);
+    let engine = fixture.engine_multi_agent_review(claude.clone(), codex.clone(), false);
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    let events = collect_until(&mut attachment.events, is_phase_startup).await;
+
+    assert!(events.iter().all(|e| !matches!(
+        e,
+        EngineEvent::TaskFinished {
+            outcome: TaskOutcome::Failed | TaskOutcome::Cancelled,
+            ..
+        }
+    )));
+
+    // T1.1's review is deferred; T1.2's group review runs both members and
+    // then the orchestrator on the claude mock.
+    let claude_sessions = claude.sessions();
+    let codex_sessions = codex.sessions();
+    assert_eq!(claude_sessions.len(), 4, "{claude_sessions:#?}");
+    assert_eq!(codex_sessions.len(), 1, "{codex_sessions:#?}");
+
+    // Both member prompts carry the group scope: every covered task with
+    // its claims.
+    for prompt in [&claude_sessions[2].prompt, &codex_sessions[0].prompt] {
+        assert!(prompt.contains("covers the whole group"), "{prompt}");
+        assert!(prompt.contains("Task T1.1: add the first file"), "{prompt}");
+        assert!(
+            prompt.contains("Task T1.2: add the second file"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("CREATE first.txt"), "{prompt}");
+        assert!(prompt.contains("CREATE second.txt"), "{prompt}");
+    }
+    // The orchestrator prompt carries it too.
+    let orchestrator_prompt = &claude_sessions[3].prompt;
+    assert!(
+        orchestrator_prompt.contains("covers the whole group"),
+        "{orchestrator_prompt}"
+    );
+    assert!(
+        orchestrator_prompt.contains("Task T1.1: add the first file"),
+        "{orchestrator_prompt}"
     );
 }
 

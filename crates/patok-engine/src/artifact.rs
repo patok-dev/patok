@@ -73,6 +73,30 @@ fn timestamp(name: &str, prefix: &str) -> Option<u64> {
     middle(name, prefix).and_then(|secs| secs.parse().ok())
 }
 
+/// Every `<prefix>-<unix seconds>.md` artifact in `dir` as (timestamp, path),
+/// sorted by timestamp ascending. Only names whose middle after `<prefix>-`
+/// is all digits are accepted, which excludes the `-N` member proposal
+/// reports (a group review collects plans, not member proposals).
+pub(crate) fn timestamped_artifacts(dir: &Path, prefix: &str) -> Vec<(u64, PathBuf)> {
+    let prefix = format!("{prefix}-");
+    let mut found: Vec<(u64, PathBuf)> = std::fs::read_dir(dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let secs = middle(&name, &prefix)?;
+            if secs.is_empty() || !secs.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            Some((secs.parse().ok()?, dir.join(name)))
+        })
+        .collect();
+    found.sort_by_key(|(timestamp, _)| *timestamp);
+    found
+}
+
 /// The newest `<prefix>-*.md` artifact in `dir`.
 ///
 /// `Some(max_age)` keeps only names whose middle parses as seconds within
@@ -156,6 +180,38 @@ mod tests {
         let stale = tempfile::tempdir().unwrap();
         std::fs::write(stale.path().join(format!("T1.1-{}.md", now - 601)), "seed").unwrap();
         assert_eq!(newest_artifact(stale.path(), "T1.1", Some(600)), None);
+    }
+
+    #[test]
+    fn timestamped_artifacts_accepts_only_all_digit_middles() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "T1.1-plan-200.md",
+            "T1.1-plan-100.md",
+            // A suffixed member proposal plan is not a plan artifact.
+            "T1.1-plan-300-2.md",
+            "T1.1-plan-notes.md",
+            "T1.2-plan-150.md",
+            "notes.txt",
+        ] {
+            std::fs::write(dir.path().join(name), "seed").unwrap();
+        }
+        let found = timestamped_artifacts(dir.path(), "T1.1-plan");
+        let names: Vec<String> = found
+            .iter()
+            .map(|(_, path)| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        // Sorted by timestamp ascending, suffixed and non-numeric names out.
+        assert_eq!(names, ["T1.1-plan-100.md", "T1.1-plan-200.md"]);
+        assert_eq!(
+            found
+                .iter()
+                .map(|(timestamp, _)| *timestamp)
+                .collect::<Vec<_>>(),
+            [100, 200]
+        );
+        // A missing directory gives an empty list.
+        assert!(timestamped_artifacts(&dir.path().join("missing"), "T1.1-plan").is_empty());
     }
 
     #[test]

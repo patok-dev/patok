@@ -356,6 +356,16 @@ Every review also checks completeness against the task, not only the correctness
 of what was built: required work that is missing or partly done is a `high`
 finding (SPEC section 10).
 
+With groupwise review on, the group's last task's review covers the whole group:
+its prompt lists the ID and description of every covered task, each task's build
+claims (or that they are missing) and every plan the tasks were built from (the
+group plan, a redone group plan or per-task plans), and requires each task and
+each plan entry to be checked, so nothing is lost between build sessions. This
+applies to the combined, integration, multi-agent member and orchestrator
+reviews; per-file reviewers stay limited to their one file. A review of a single
+task that has a group plan checks that task's entries completely; entries of
+tasks not yet built are not missing.
+
 ### Multi-agent review
 
 With `reviewer_extra_agents` configured, all reviewers run in parallel, read-only.

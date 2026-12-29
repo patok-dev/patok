@@ -12,17 +12,18 @@ use patok_core::task::Task;
 use patok_providers::Provider;
 
 use crate::agents::{
-    self, Agent, FileReviewerAgent, Findings, ReviewConfidence, ReviewerAgent, SkipInputs, Verdict,
-    compute_verdict, fix_description, is_generated, merge_findings, parse_report, skip_review,
-    verdict_over,
+    self, Agent, FileReviewerAgent, Findings, ReviewConfidence, ReviewMaterial, ReviewerAgent,
+    SkipInputs, Verdict, compute_verdict, fix_description, is_generated, merge_findings,
+    parse_report, skip_review, verdict_over,
 };
 use crate::artifact;
 use crate::context::{Member, SessionContext};
-use crate::pipeline::group::{GroupFixRecord, group_deferred};
+use crate::pipeline::group::{GroupFixRecord, OpenGroup, group_deferred};
 use crate::step::agent_run::{
     AgentPrompt, ResultRecord, StageExit, StageStart, StageWords, run_stage, run_stage_inner,
 };
 use crate::step::fanout::{MemberResult, Proposals, announce_members, collect};
+use crate::step::review_scope;
 use serde::Serialize;
 
 /// Formats an AgentSlot for display: "2" for Agent(2), "orchestrator" for Orchestrator.
@@ -66,7 +67,7 @@ const DIFF_LIMIT_BYTES: usize = 50 * 1024;
 
 /// The build claims prerequisite gate: a claims text under
 /// this many bytes warns and the reviewer falls back to the plan and files.
-const CLAIMS_MIN_BYTES: usize = 10;
+pub(crate) const CLAIMS_MIN_BYTES: usize = 10;
 
 /// The outcome of one task's review step. A passed or skipped review
 /// carries whether the task was group-deferred: the deferral is not the
@@ -112,8 +113,9 @@ enum ReviewExit {
 /// writes the review file, records the learned-confidence outcome and turns
 /// qualifying findings into R tasks. `plan` and `claims` are the prior plan and
 /// build-claims artifacts the build flow hands it (`claims` comes from the
-/// build step, not from disk, section 11), and `group_base` is the SHA the
-/// groupwise-review group diffs across. The step sets no tiles and does not
+/// build step, not from disk, section 11), `group_plan` says the plan covers
+/// the whole group, and `group_base` is the SHA the groupwise-review group
+/// diffs across. The step sets no tiles and does not
 /// close the group: both are the caller's. No crash-recovery checkpoint is
 /// written for the step.
 pub(crate) struct ReviewStep<'a> {
@@ -130,6 +132,7 @@ impl<'a> ReviewStep<'a> {
         task: &Task,
         plan: Option<&str>,
         claims: Option<&str>,
+        group_plan: bool,
         group_base: Option<&str>,
         review_dir: &std::path::Path,
     ) -> ReviewOutcome {
@@ -142,6 +145,30 @@ impl<'a> ReviewStep<'a> {
         // the group deferral is not the group's last task, and its skip is
         // not a completed review.
         let deferred = group_deferred(&task.id, &pending_after);
+        // The tasks this review covers besides the current one (SPEC section
+        // 10): only a groupwise review that is not deferred covers a group,
+        // and only when the open-group record for this group number names
+        // other members still in the task file. Computed before the skip
+        // decision so the skip rules can see the coverage too.
+        let open_group = if ctx.settings().groupwise_review && !deferred {
+            OpenGroup::load(ctx.open_group_path())
+                .filter(|record| task.group_number().as_ref() == Some(&record.number))
+        } else {
+            None
+        };
+        let covered = match &open_group {
+            Some(record) => match crate::task_list::file::load(ctx.task_file()) {
+                Ok(file_tasks) => review_scope::covered_tasks(record, &file_tasks, task),
+                Err(error) => {
+                    ctx.notice(
+                        NoticeLevel::Warning,
+                        format!("cannot read the task file for the group review scope: {error}"),
+                    );
+                    Vec::new()
+                }
+            },
+            None => Vec::new(),
+        };
         // The group's last R task.
         let last_fix_task = task.origin == Some('R') && !deferred;
         let inputs = SkipInputs {
@@ -213,6 +240,22 @@ impl<'a> ReviewStep<'a> {
         let diff = git.diff(group_base).await;
         let diff = (!diff.trim().is_empty() && diff.len() <= DIFF_LIMIT_BYTES).then_some(diff);
 
+        // The review material every non-per-file reviewer receives (SPEC
+        // section 10): the gated claims, the raw plan and, when this review
+        // covers other tasks of the group, the group scope with every covered
+        // task's claims and every plan they were built from.
+        let material = ReviewMaterial {
+            claims: claims.map(str::to_string),
+            plan: plan.map(str::to_string),
+            group_plan,
+            group: match &open_group {
+                Some(record) if !covered.is_empty() => Some(review_scope::group_scope(
+                    record, &covered, task, claims, plan,
+                )),
+                _ => None,
+            },
+        };
+
         // Generated files (snapshots, lockfiles) are no unit for a per-file
         // pass: they neither trigger multipass nor get a reviewer of their own,
         // so a snapshot-heavy change does not run dozens of per-file sessions.
@@ -239,7 +282,16 @@ impl<'a> ReviewStep<'a> {
                 if ctx.settings().review_multipass_threshold > 0
                     && reviewable.len() as u64 > ctx.settings().review_multipass_threshold
                 {
-                    match multipass_review(ctx, task, &reviewable, &changed, &mut reviewer).await {
+                    match multipass_review(
+                        ctx,
+                        task,
+                        &material,
+                        &reviewable,
+                        &changed,
+                        &mut reviewer,
+                    )
+                    .await
+                    {
                         Ok((outcome, record)) => ReviewRun::Outcome(outcome, Box::new(record)),
                         Err(ReviewExit::Cancelled) => ReviewRun::Cancelled,
                         Err(ReviewExit::Failed) => ReviewRun::Failed,
@@ -247,8 +299,7 @@ impl<'a> ReviewStep<'a> {
                 } else {
                     let agent = ReviewerAgent::combined(
                         task,
-                        claims,
-                        plan,
+                        &material,
                         &changed,
                         diff.as_deref(),
                         1,
@@ -271,6 +322,7 @@ impl<'a> ReviewStep<'a> {
                 let mut futures = Vec::new();
                 for (i, member) in members.iter().enumerate() {
                     let task = task.clone();
+                    let material = &material;
                     let changed = changed.clone();
                     let diff = diff.clone();
                     let review_dir = review_dir.to_path_buf();
@@ -289,10 +341,9 @@ impl<'a> ReviewStep<'a> {
                             ctx,
                             &task,
                             member,
+                            material,
                             &changed,
                             diff.as_deref(),
-                            claims,
-                            plan,
                             &review_dir,
                             announced,
                             sequence,
@@ -328,8 +379,7 @@ impl<'a> ReviewStep<'a> {
                         // Create the orchestrator agent with proposals
                         let agent = ReviewerAgent::combined(
                             task,
-                            claims,
-                            plan,
+                            &material,
                             &changed,
                             diff.as_deref(),
                             1,
@@ -383,7 +433,9 @@ impl<'a> ReviewStep<'a> {
             if ctx.settings().review_multipass_threshold > 0
                 && reviewable.len() as u64 > ctx.settings().review_multipass_threshold
             {
-                match multipass_review(ctx, task, &reviewable, &changed, &mut reviewer).await {
+                match multipass_review(ctx, task, &material, &reviewable, &changed, &mut reviewer)
+                    .await
+                {
                     Ok((outcome, record)) => ReviewRun::Outcome(outcome, Box::new(record)),
                     Err(ReviewExit::Cancelled) => ReviewRun::Cancelled,
                     Err(ReviewExit::Failed) => ReviewRun::Failed,
@@ -391,8 +443,7 @@ impl<'a> ReviewStep<'a> {
             } else {
                 let agent = ReviewerAgent::combined(
                     task,
-                    claims,
-                    plan,
+                    &material,
                     &changed,
                     diff.as_deref(),
                     1,
@@ -620,10 +671,9 @@ async fn review_member(
     ctx: &SessionContext,
     task: &Task,
     member: &Member,
+    material: &ReviewMaterial,
     changed: &[String],
     diff: Option<&str>,
-    claims: Option<&str>,
-    plan: Option<&str>,
     review_dir: &std::path::Path,
     announced: Instant,
     sequence: &AtomicU32,
@@ -650,7 +700,7 @@ async fn review_member(
         && reviewable.len() as u64 > ctx.settings().review_multipass_threshold;
 
     if needs_multipass {
-        match multipass_review(ctx, task, &reviewable, changed, &mut reviewer).await {
+        match multipass_review(ctx, task, material, &reviewable, changed, &mut reviewer).await {
             Ok((outcome, record)) => {
                 // Write the member's review file with suffix
                 if !outcome.verdict.report_missing {
@@ -683,8 +733,7 @@ async fn review_member(
         // Single pass review
         let agent = ReviewerAgent::combined(
             task,
-            claims,
-            plan,
+            material,
             changed,
             diff,
             1,
@@ -829,10 +878,13 @@ async fn one_review<A: Agent>(
 /// The multipass review: one read-only reviewer
 /// session per changed file (a failed file review is skipped, the loop
 /// continues), then one integration reviewer session over the merged,
-/// de-duplicated findings that produces the final report.
+/// de-duplicated findings that produces the final report. The integration
+/// session receives the same review material as a single reviewer (SPEC
+/// section 10); the per-file sessions stay limited to their one file.
 async fn multipass_review(
     ctx: &SessionContext,
     task: &Task,
+    material: &ReviewMaterial,
     reviewable: &[String],
     changed: &[String],
     reviewer: &mut Reviewer<'_>,
@@ -870,11 +922,14 @@ async fn multipass_review(
     let findings_json = serde_json::to_string_pretty(&merged).unwrap_or_default();
     let agent = ReviewerAgent::integration(
         task,
+        material,
         &findings_json,
         changed,
         2,
-        ctx.settings().confidence_threshold,
-        ctx.settings().review_task_severity,
+        (
+            ctx.settings().review_task_severity,
+            ctx.settings().confidence_threshold,
+        ),
     );
     let (mut outcome, record) = one_review(ctx, task, &agent, reviewer).await?;
     // The integration pass is told not to repeat the per-file findings, so the

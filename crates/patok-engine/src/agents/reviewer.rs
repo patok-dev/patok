@@ -49,28 +49,19 @@ Severity calibration: HIGH (security holes, unhandled failures on external or us
 Report bugs, panics, security issues, logic errors, missing boundary error handling, claims that contradict the code, races and leaks. Skip style, minor naming, missing docs the task does not require, conventions matching the project and theoretical improvements.";
 
 /// The user prompt of the review stage's reviewer session: a fresh-context read-only reviewer. The
-/// user prompt carries the task, the build claims (with the plan and the
-/// changed-file list as the labelled fallback when the claims are missing),
-/// the git diff when it is non-empty and at most 50 KB (otherwise the
-/// changed-file list), the pass number and the spec and task file names.
+/// user prompt carries the task, the review material (the build claims, or the plan and the
+/// changed-file list as the labelled fallback when the claims are missing; for a group review,
+/// every covered task with its claims and every plan they were built from), the git diff when it
+/// is non-empty and at most 50 KB (otherwise the changed-file list), the pass number and the spec
+/// and task file names.
 fn reviewer(
     task: &Task,
-    claims: Option<&str>,
-    plan: Option<&str>,
+    material: &ReviewMaterial,
     changed_files: &[String],
     diff: Option<&str>,
     pass: u32,
 ) -> String {
-    let claims_block = match claims {
-        Some(claims) => format!(
-            "The build claims the builder wrote (untrusted; verify every claim):\n\n{claims}"
-        ),
-        None => format!(
-            "No build claims were found; the plan the builder worked from and the changed files are the fallback:\n\n{plan}\n\nChanged files:\n{files}",
-            plan = plan.unwrap_or("no plan was recorded"),
-            files = file_list(changed_files),
-        ),
-    };
+    let material_block = material_block(task, material, changed_files);
     let changes_block = match diff {
         Some(diff) => format!("The git diff of the work under review:\n\n```diff\n{diff}\n```"),
         None => format!(
@@ -82,7 +73,7 @@ fn reviewer(
         "Review and validate the work done for the task below.\n\n\
          Task {id}: {description}\n\n\
          The full task list is in {TASK_FILE} for context; treat it as read-only. The spec is {SPEC_FILE} when it exists in the project root.\n\n\
-         {claims_block}\n\n\
+         {material_block}\n\n\
          {changes_block}\n\n\
          Pass {pass}.\n\n\
          {REVIEW_RULES}\n\n\
@@ -90,6 +81,77 @@ fn reviewer(
         id = task.id,
         description = task.description,
     )
+}
+
+/// The claims and plan block of a review prompt, shared by the combined and
+/// the integration reviewer (SPEC section 10). Without a group scope it is
+/// the per-task block: the build claims, or the plan and the changed-file
+/// list as the labelled fallback; a group plan is included even when claims
+/// exist (the fallback already shows it, so it is not repeated there), with
+/// the note that entries of tasks not yet built are not missing. With a group
+/// scope it lists every covered task with its claims or that they are
+/// missing, every plan the tasks were built from, and the instruction to
+/// check each task and plan entry so nothing is lost between build sessions.
+fn material_block(task: &Task, material: &ReviewMaterial, changed_files: &[String]) -> String {
+    if let Some(group) = &material.group {
+        let mut block = String::from(
+            "This review covers the whole group, not only the current task. \
+             Every task the review covers, in build order, with its build claims:\n\n",
+        );
+        for covered in &group.tasks {
+            block.push_str(&format!("Task {}: {}\n", covered.id, covered.description));
+            match &covered.claims {
+                Some(claims) => block.push_str(&format!(
+                    "Build claims for {} (untrusted; verify every claim):\n\n{claims}\n\n",
+                    covered.id
+                )),
+                None => block.push_str(&format!("Build claims for {}: missing\n\n", covered.id)),
+            }
+        }
+        block.push_str("Every plan these tasks were built from (untrusted):\n\n");
+        if group.plans.is_empty() {
+            block.push_str("no plan was recorded\n\n");
+        } else {
+            for plan in &group.plans {
+                block.push_str(&format!("Plan {}:\n\n{}\n\n", plan.label, plan.text));
+            }
+        }
+        block.push_str(
+            "Check each listed task and each plan entry naming one of them, so nothing is \
+             lost between the build sessions. Missing or partly done work is a HIGH finding, \
+             and the finding's issue names the task ID. Where a later plan redoes an earlier \
+             one, the later wins for the tasks it covers. Entries for IDs not listed are not \
+             missing.",
+        );
+        block
+    } else {
+        let mut block = match &material.claims {
+            Some(claims) => format!(
+                "The build claims the builder wrote (untrusted; verify every claim):\n\n{claims}"
+            ),
+            None => format!(
+                "No build claims were found; the plan the builder worked from and the changed files are the fallback:\n\n{plan}\n\nChanged files:\n{files}",
+                plan = material.plan.as_deref().unwrap_or("no plan was recorded"),
+                files = file_list(changed_files),
+            ),
+        };
+        // A group plan reaches the reviewer even when claims exist; the
+        // fallback above already shows it, so it is not repeated there.
+        if material.group_plan
+            && let Some(plan) = &material.plan
+        {
+            if material.claims.is_some() {
+                block.push_str(&format!(
+                    "\n\nThe plan the builder worked from (it covers the whole group):\n\n{plan}"
+                ));
+            }
+            block.push_str(&format!(
+                "\n\nCheck every entry for {} completely; entries of tasks not yet built are not missing.",
+                task.id
+            ));
+        }
+        block
+    }
 }
 
 /// The per-file reviewer session of a multipass review: one file at a time, single-file concerns only, and report-only -- the
@@ -110,17 +172,21 @@ fn reviewer_file(task: &Task, file: &str, pass: u32) -> String {
 }
 
 /// The integration reviewer session of a multipass review: it receives the merged, de-duplicated per-file findings and
+/// the same review material as a single reviewer (SPEC section 10), and
 /// focuses on what per-file passes cannot see -- cross-file issues -- before
 /// producing the final report.
 fn reviewer_integration(
     task: &Task,
+    material: &ReviewMaterial,
     findings_json: &str,
     changed_files: &[String],
     pass: u32,
 ) -> String {
+    let material_block = material_block(task, material, changed_files);
     format!(
         "Review the integration of the work done for the task below; you are the final pass.\n\n\
          Task {id}: {description}\n\n\
+         {material_block}\n\n\
          The per-file reviews already reported these findings (merged and de-duplicated):\n\n\
          ```json\n{findings_json}\n```\n\n\
          Do not re-report those findings; they are already recorded. Focus on what the per-file passes cannot see: cross-file issues, wiring, contracts between files, and anything in the gaps of the work.\n\n\
@@ -716,19 +782,59 @@ pub(crate) struct ReviewOutcome {
     pub verdict: Verdict,
 }
 
+/// Everything a review prompt carries about the work under review (SPEC
+/// section 10): the current task's build claims and plan, whether the plan
+/// covers the whole group, and the group scope when the review covers the
+/// deferred tasks of the group.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ReviewMaterial {
+    /// The current task's gated build claims.
+    pub claims: Option<String>,
+    /// The plan the current task was built from.
+    pub plan: Option<String>,
+    /// The plan covers the whole group, not only the current task.
+    pub group_plan: bool,
+    /// The group scope: set when the review covers other tasks of the group.
+    pub group: Option<GroupScope>,
+}
+
+/// The group a review covers (SPEC section 10): every covered task with its
+/// build claims and every plan the tasks were built from.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct GroupScope {
+    /// Every covered task in build order, the current task last.
+    pub tasks: Vec<CoveredTask>,
+    /// Every plan the covered tasks were built from, oldest first.
+    pub plans: Vec<CoveredPlan>,
+}
+
+/// One task a group review covers, with its build claims when they exist.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CoveredTask {
+    pub id: String,
+    pub description: String,
+    pub claims: Option<String>,
+}
+
+/// One plan a group review covers, with the label that names it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CoveredPlan {
+    pub label: String,
+    pub text: String,
+}
+
 /// The kind of reviewer session one [`ReviewerAgent`] drives.
 enum ReviewKind {
-    /// The single-pass combined review session, and the multipass
-    /// review's integration session.
+    /// The single-pass combined review session.
     Combined {
-        claims: Option<String>,
-        plan: Option<String>,
+        material: ReviewMaterial,
         changed: Vec<String>,
         diff: Option<String>,
     },
     /// The multipass review's integration session over the merged per-file
     /// findings.
     Integration {
+        material: ReviewMaterial,
         findings_json: String,
         changed: Vec<String>,
     },
@@ -750,8 +856,7 @@ impl ReviewerAgent {
     /// The single-pass combined reviewer (pass 1).
     pub(crate) fn combined(
         task: &Task,
-        claims: Option<&str>,
-        plan: Option<&str>,
+        material: &ReviewMaterial,
         changed: &[String],
         diff: Option<&str>,
         pass: u32,
@@ -760,8 +865,7 @@ impl ReviewerAgent {
         Self {
             task: task.clone(),
             kind: ReviewKind::Combined {
-                claims: claims.map(String::from),
-                plan: plan.map(String::from),
+                material: material.clone(),
                 changed: changed.to_vec(),
                 diff: diff.map(String::from),
             },
@@ -776,15 +880,16 @@ impl ReviewerAgent {
     /// de-duplicated per-file findings.
     pub(crate) fn integration(
         task: &Task,
+        material: &ReviewMaterial,
         findings_json: &str,
         changed: &[String],
         pass: u32,
-        threshold: f64,
-        min_severity: Severity,
+        (min_severity, threshold): (Severity, f64),
     ) -> Self {
         Self {
             task: task.clone(),
             kind: ReviewKind::Integration {
+                material: material.clone(),
                 findings_json: findings_json.into(),
                 changed: changed.to_vec(),
             },
@@ -804,7 +909,7 @@ impl ReviewerAgent {
             let mut block = String::new();
             block.push_str("\n\n");
             block.push_str("---\n");
-            block.push_str("Multiple reviewers have reviewed this task independently. ");
+            block.push_str("Multiple reviewers have reviewed this work independently. ");
             block.push_str(
                 "You are the orchestrator. Below are their individual review reports.\n\n",
             );
@@ -841,22 +946,15 @@ impl Agent for ReviewerAgent {
     fn user_prompt(&self) -> String {
         let mut prompt = match &self.kind {
             ReviewKind::Combined {
-                claims,
-                plan,
+                material,
                 changed,
                 diff,
-            } => reviewer(
-                &self.task,
-                claims.as_deref(),
-                plan.as_deref(),
-                changed,
-                diff.as_deref(),
-                self.pass,
-            ),
+            } => reviewer(&self.task, material, changed, diff.as_deref(), self.pass),
             ReviewKind::Integration {
+                material,
                 findings_json,
                 changed,
-            } => reviewer_integration(&self.task, findings_json, changed, self.pass),
+            } => reviewer_integration(&self.task, material, findings_json, changed, self.pass),
         };
         if let Some(ref proposals) = self.proposals {
             prompt.push_str(proposals);
@@ -966,10 +1064,13 @@ mod tests {
     #[test]
     fn the_reviewer_prompt_carries_the_claims_the_diff_and_the_rules() {
         let claims = "## Files Changed\nCREATE a.txt\n\n## Claims\n- [ ] it works";
+        let material = ReviewMaterial {
+            claims: Some(claims.into()),
+            ..ReviewMaterial::default()
+        };
         let p = reviewer(
             &test_task(),
-            Some(claims),
-            None,
+            &material,
             &["src/a.rs".into(), "src/b.rs".into()],
             Some("+++ b/src/a.rs\n+hello"),
             1,
@@ -1000,14 +1101,11 @@ mod tests {
 
     #[test]
     fn the_reviewer_prompt_falls_back_to_the_plan_and_the_file_list() {
-        let p = reviewer(
-            &test_task(),
-            None,
-            Some("## File Operations\nCREATE a.txt"),
-            &["src/a.rs".into()],
-            None,
-            2,
-        );
+        let material = ReviewMaterial {
+            plan: Some("## File Operations\nCREATE a.txt".into()),
+            ..ReviewMaterial::default()
+        };
+        let p = reviewer(&test_task(), &material, &["src/a.rs".into()], None, 2);
         assert!(p.contains("No build claims were found"));
         assert!(p.contains("## File Operations\nCREATE a.txt"));
         assert!(p.contains("- src/a.rs"));
@@ -1032,13 +1130,20 @@ mod tests {
 
     #[test]
     fn the_integration_prompt_carries_the_merged_findings() {
+        let material = ReviewMaterial {
+            claims: Some("## Build Claims\nCREATE a.txt".into()),
+            ..ReviewMaterial::default()
+        };
         let p = reviewer_integration(
             &test_task(),
+            &material,
             "{\"high\": [\"a leak\"], \"medium\": [], \"low\": []}",
             &["src/a.rs".into()],
             2,
         );
         assert!(p.contains("Task T8.1: Add the per-task plan stage"));
+        // The same material block a single reviewer gets (SPEC section 10).
+        assert!(p.contains("## Build Claims\nCREATE a.txt"));
         assert!(p.contains("{\"high\": [\"a leak\"], \"medium\": [], \"low\": []}"));
         assert!(p.contains("Do not re-report those findings"));
         assert!(p.contains("cross-file issues"));
@@ -1059,14 +1164,11 @@ mod tests {
         let docs_qualified = "missing docs the task does not require";
 
         // The combined (single-pass) reviewer prompt.
-        let p = reviewer(
-            &test_task(),
-            Some("## Claims\n- [ ] it works"),
-            None,
-            &["src/a.rs".into()],
-            None,
-            1,
-        );
+        let material = ReviewMaterial {
+            claims: Some("## Claims\n- [ ] it works".into()),
+            ..ReviewMaterial::default()
+        };
+        let p = reviewer(&test_task(), &material, &["src/a.rs".into()], None, 1);
         for expected in [
             completeness,
             high_wording,
@@ -1080,6 +1182,7 @@ mod tests {
         // The multipass integration reviewer prompt.
         let p = reviewer_integration(
             &test_task(),
+            &material,
             "{\"high\": [], \"medium\": [], \"low\": []}",
             &["src/a.rs".into()],
             2,
@@ -1100,8 +1203,7 @@ mod tests {
         // The orchestrator prompt: a combined reviewer with member proposals.
         let agent = ReviewerAgent::combined(
             &test_task(),
-            Some("## Claims\n- [ ] it works"),
-            None,
+            &material,
             &["src/a.rs".into()],
             None,
             1,
@@ -1109,7 +1211,7 @@ mod tests {
         )
         .with_proposals(&[(1, "report one".to_string()), (2, "report two".to_string())]);
         let p = agent.user_prompt();
-        assert!(p.contains("Multiple reviewers have reviewed this task independently"));
+        assert!(p.contains("Multiple reviewers have reviewed this work independently"));
         for expected in [
             completeness,
             high_wording,
@@ -1130,6 +1232,142 @@ mod tests {
         assert!(!p.contains(completeness));
         assert!(!p.contains(high_wording));
         assert!(!p.contains(high_list));
+    }
+
+    /// The group review material the group prompt tests share: two covered
+    /// tasks (one with claims, one without) plus the current task, and two
+    /// plans -- a redone group plan keeping both entries.
+    fn group_material() -> ReviewMaterial {
+        ReviewMaterial {
+            claims: Some("## Build Claims\nCREATE third.txt".into()),
+            plan: Some("## File Operations\n- T8.1: create third.txt".into()),
+            group_plan: true,
+            group: Some(GroupScope {
+                tasks: vec![
+                    CoveredTask {
+                        id: "T1.1".into(),
+                        description: "add the first file".into(),
+                        claims: Some("## Build Claims\nCREATE first.txt".into()),
+                    },
+                    CoveredTask {
+                        id: "T1.2".into(),
+                        description: "add the second file".into(),
+                        claims: None,
+                    },
+                    CoveredTask {
+                        id: "T8.1".into(),
+                        description: "Add the per-task plan stage".into(),
+                        claims: Some("## Build Claims\nCREATE third.txt".into()),
+                    },
+                ],
+                plans: vec![
+                    CoveredPlan {
+                        label: "group-1-plan-100".into(),
+                        text: "## File Operations\n- T1.1: create first.txt".into(),
+                    },
+                    CoveredPlan {
+                        label: "group-1-plan-200".into(),
+                        text: "## File Operations\n- T1.1: create first.txt\n- T1.2: create second.txt".into(),
+                    },
+                ],
+            }),
+        }
+    }
+
+    /// SPEC section 10: a group review's combined, integration and
+    /// orchestrator prompts list every covered ID and description, each
+    /// task's claims or that they are missing, and every plan.
+    #[test]
+    fn the_group_review_prompts_list_every_task_claims_and_plan() {
+        let material = group_material();
+        let expected = [
+            "covers the whole group, not only the current task",
+            "Task T1.1: add the first file",
+            "Task T1.2: add the second file",
+            "Task T8.1: Add the per-task plan stage",
+            "Build claims for T1.1 (untrusted; verify every claim):\n\n## Build Claims\nCREATE first.txt",
+            "Build claims for T1.2: missing",
+            "Plan group-1-plan-100:",
+            "Plan group-1-plan-200:",
+            "- T1.1: create first.txt\n- T1.2: create second.txt",
+            "Check each listed task and each plan entry naming one of them",
+            "Missing or partly done work is a HIGH finding, and the finding's issue names the task ID",
+            "the later wins for the tasks it covers",
+            "Entries for IDs not listed are not missing",
+        ];
+        // The combined prompt.
+        let p = reviewer(&test_task(), &material, &["src/a.rs".into()], None, 1);
+        for text in expected {
+            assert!(p.contains(text), "combined prompt misses: {text}");
+        }
+        // The integration prompt.
+        let p = reviewer_integration(
+            &test_task(),
+            &material,
+            "{\"high\": [], \"medium\": [], \"low\": []}",
+            &["src/a.rs".into()],
+            2,
+        );
+        for text in expected {
+            assert!(p.contains(text), "integration prompt misses: {text}");
+        }
+        // The orchestrator prompt: a combined reviewer with member proposals.
+        let agent = ReviewerAgent::combined(
+            &test_task(),
+            &material,
+            &["src/a.rs".into()],
+            None,
+            1,
+            (Severity::Medium, 0.5),
+        )
+        .with_proposals(&[(1, "report one".to_string())]);
+        let p = agent.user_prompt();
+        for text in expected {
+            assert!(p.contains(text), "orchestrator prompt misses: {text}");
+        }
+        assert!(p.contains("Multiple reviewers have reviewed this work independently"));
+    }
+
+    /// SPEC section 10: a single task with a group plan checks that task's
+    /// entries completely; entries of tasks not yet built are not missing.
+    #[test]
+    fn a_single_task_with_a_group_plan_shows_the_plan_and_the_not_yet_built_note() {
+        let plan = "## File Operations\n- T8.1: create a.txt\n- T8.2: create b.txt";
+        // With claims, the plan is included even so, plus the note.
+        let material = ReviewMaterial {
+            claims: Some("## Build Claims\nCREATE a.txt".into()),
+            plan: Some(plan.into()),
+            group_plan: true,
+            group: None,
+        };
+        let p = reviewer(&test_task(), &material, &["src/a.rs".into()], None, 1);
+        assert!(p.contains("## Build Claims\nCREATE a.txt"));
+        assert!(p.contains("The plan the builder worked from (it covers the whole group)"));
+        assert!(p.contains("- T8.2: create b.txt"));
+        assert!(p.contains(
+            "Check every entry for T8.1 completely; entries of tasks not yet built are not missing."
+        ));
+        // Without claims the fallback already shows the plan, so it is not
+        // repeated; the note still appears.
+        let material = ReviewMaterial {
+            claims: None,
+            ..material
+        };
+        let p = reviewer(&test_task(), &material, &["src/a.rs".into()], None, 1);
+        assert!(p.contains("No build claims were found"));
+        assert_eq!(p.matches("- T8.2: create b.txt").count(), 1);
+        assert!(p.contains(
+            "Check every entry for T8.1 completely; entries of tasks not yet built are not missing."
+        ));
+        // A per-task plan with claims shows neither the plan nor the note.
+        let material = ReviewMaterial {
+            group_plan: false,
+            claims: Some("## Build Claims\nCREATE a.txt".into()),
+            ..material
+        };
+        let p = reviewer(&test_task(), &material, &["src/a.rs".into()], None, 1);
+        assert!(!p.contains("- T8.2: create b.txt"));
+        assert!(!p.contains("not yet built"));
     }
 
     #[test]

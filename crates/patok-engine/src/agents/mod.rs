@@ -31,9 +31,9 @@ pub(crate) use self::discovery::DiscoveryAgent;
 pub(crate) use self::planner::{AppendPlannerAgent, PlanAgent};
 pub(crate) use self::research::{ResearchAgent, ResearchQueueAgent};
 pub(crate) use self::reviewer::{
-    FileReviewerAgent, Findings, ReviewConfidence, ReviewOutcome, ReviewerAgent, SkipInputs,
-    Verdict, compute_verdict, fix_description, is_generated, merge_findings, parse_report,
-    skip_review, verdict_over,
+    CoveredPlan, CoveredTask, FileReviewerAgent, Findings, GroupScope, ReviewConfidence,
+    ReviewMaterial, ReviewOutcome, ReviewerAgent, SkipInputs, Verdict, compute_verdict,
+    fix_description, is_generated, merge_findings, parse_report, skip_review, verdict_over,
 };
 
 /// Builds the proposals block for the orchestrator prompt.
