@@ -1,5 +1,6 @@
 use patok_config::daemon_readout;
 use patok_core::event::{AgentRole, AgentSlot, EngineEvent, Snapshot};
+use patok_core::rejection::{BUILD_ALREADY_RUNNING, NO_PENDING_TASKS};
 use patok_providers::ProviderKind;
 use tokio_util::sync::CancellationToken;
 
@@ -26,7 +27,7 @@ impl StartCommand {
     /// The rejection when a build session is active.
     pub(crate) fn running_rejection(self) -> &'static str {
         match self {
-            Self::Build => "a build is already running",
+            Self::Build => BUILD_ALREADY_RUNNING,
             _ => "a build is running; wait for it to finish",
         }
     }
@@ -129,10 +130,21 @@ impl Engine {
     }
 
     /// [`Engine::start_build`] with this one session in sprint mode; the saved and
-    /// central run mode stay as they are.
-    pub fn start_sprint_build(&self) -> Result<(), String> {
+    /// central run mode stay as they are. With `profile`, the session runs on that
+    /// profile instead of the configured one (see
+    /// [`Engine::profile_session_context`]); nothing is persisted.
+    pub fn start_sprint_build(&self, profile: Option<&str>) -> Result<(), String> {
         let cancel = CancellationToken::new();
-        let ctx = self.session_context(cancel.clone())?.with_sprint_mode();
+        let ctx = match profile {
+            Some(profile) => {
+                // A busy engine wins over every other refusal, including an
+                // unknown profile name: the running build is left alone.
+                Self::check_start(&self.state(), StartCommand::Build)?;
+                self.profile_session_context(profile, cancel.clone())?
+                    .with_sprint_mode()
+            }
+            None => self.session_context(cancel.clone())?.with_sprint_mode(),
+        };
         self.start_build_session(ctx, cancel)
     }
 
@@ -150,7 +162,7 @@ impl Engine {
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         let mut state = self.state();
         Self::check_start(&state, StartCommand::Build)?;
-        let task = pending.ok_or_else(|| format!("no pending tasks in {TASK_FILE}"))?;
+        let task = pending.ok_or_else(|| format!("{NO_PENDING_TASKS} in {TASK_FILE}"))?;
 
         // Create both directories before any state changes, so a filesystem
         // failure rejects the start without leaving a half-started session.
@@ -175,8 +187,10 @@ impl Engine {
         // Hold the session's profile for the discovery-schedule rule: while
         // the build runs, a central profile change waits for the session's
         // task or group boundary instead of reconfiguring the schedule now
-        // (T15.2).
-        state.build_profile = Some(ctx.settings().profile.clone());
+        // (T15.2). A pinned-profile session (a headless --profile run) holds
+        // nothing: the shared schedule keeps following the central profile,
+        // and build_ended must not apply the session's profile afterwards.
+        state.build_profile = (!ctx.profile_pinned()).then(|| ctx.settings().profile.clone());
 
         // Emit session open marker and run retention pruning before first event
         let retention_tasks = ctx.settings().history_retention_tasks;

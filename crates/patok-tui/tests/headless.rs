@@ -58,11 +58,18 @@ fn project_config(setup: &Setup, daemon_toml: &str) {
 async fn run_headless(
     client: patok_proto::engine_client::EngineClient<tonic::transport::Channel>,
     color: bool,
+    profile: Option<&str>,
 ) -> (patok_tui::HeadlessOutcome, String) {
     let mut buffer = Vec::new();
     let outcome = tokio::time::timeout(
         Duration::from_secs(20),
-        patok_tui::run_until(client, &mut buffer, CancellationToken::new(), color),
+        patok_tui::run_until(
+            client,
+            &mut buffer,
+            CancellationToken::new(),
+            color,
+            profile.map(str::to_string),
+        ),
     )
     .await
     .expect("the headless run finishes")
@@ -101,7 +108,7 @@ async fn runs_to_completion_and_streams_the_frame_content() {
     let server = tokio::spawn(patok_engine::serve(engine.clone()));
 
     let client = connect_retrying(&socket).await;
-    let (outcome, buffer) = run_headless(client, false).await;
+    let (outcome, buffer) = run_headless(client, false, None).await;
 
     assert_eq!(outcome, patok_tui::HeadlessOutcome::Completed);
     // The frame's exact lines, in order: the task heading, the lifecycle status
@@ -145,7 +152,7 @@ async fn colored_output_uses_escapes_and_keeps_the_lines() {
     let server = tokio::spawn(patok_engine::serve(engine.clone()));
 
     let client = connect_retrying(&socket).await;
-    let (outcome, buffer) = run_headless(client, true).await;
+    let (outcome, buffer) = run_headless(client, true, None).await;
 
     assert_eq!(outcome, patok_tui::HeadlessOutcome::Completed);
     assert!(
@@ -186,7 +193,7 @@ async fn failed_task_exits_failed() {
     let server = tokio::spawn(patok_engine::serve(engine.clone()));
 
     let client = connect_retrying(&socket).await;
-    let (outcome, buffer) = run_headless(client, false).await;
+    let (outcome, buffer) = run_headless(client, false, None).await;
 
     let patok_tui::HeadlessOutcome::Failed(error) = outcome else {
         panic!("a failed task must end the run as Failed")
@@ -223,7 +230,7 @@ async fn runs_in_sprint_without_saving_the_mode() {
     let server = tokio::spawn(patok_engine::serve(engine.clone()));
 
     let client = connect_retrying(&socket).await;
-    let (outcome, buffer) = run_headless(client, false).await;
+    let (outcome, buffer) = run_headless(client, false, None).await;
 
     assert_eq!(outcome, patok_tui::HeadlessOutcome::Completed);
     // The session's sprint mode skips the scheduled discovery round the continuous
@@ -262,7 +269,7 @@ async fn nothing_pending_completes_without_a_build() {
     let server = tokio::spawn(patok_engine::serve(engine.clone()));
 
     let client = connect_retrying(&socket).await;
-    let (outcome, _buffer) = run_headless(client, false).await;
+    let (outcome, _buffer) = run_headless(client, false, None).await;
 
     assert_eq!(outcome, patok_tui::HeadlessOutcome::Completed);
     assert!(
@@ -297,7 +304,7 @@ async fn interrupt_cancels_to_interrupted() {
     let mut buffer = Vec::new();
     let outcome = tokio::time::timeout(
         Duration::from_secs(10),
-        patok_tui::run_until(client, &mut buffer, token, false),
+        patok_tui::run_until(client, &mut buffer, token, false, None),
     )
     .await
     .expect("the interrupted run returns promptly")
@@ -339,7 +346,7 @@ async fn unavailable_provider_is_an_engine_error() {
     let server = tokio::spawn(patok_engine::serve(engine.clone()));
 
     let client = connect_retrying(&socket).await;
-    let (outcome, _buffer) = run_headless(client, false).await;
+    let (outcome, _buffer) = run_headless(client, false, None).await;
 
     let patok_tui::HeadlessOutcome::Failed(error) = outcome else {
         panic!("a refused build must end the run as Failed")
@@ -374,7 +381,7 @@ async fn headless_shows_the_prompt_after_the_started_line() {
     let server = tokio::spawn(patok_engine::serve(engine.clone()));
 
     let client = connect_retrying(&socket).await;
-    let (outcome, buffer) = run_headless(client, false).await;
+    let (outcome, buffer) = run_headless(client, false, None).await;
 
     assert_eq!(outcome, patok_tui::HeadlessOutcome::Completed);
 
@@ -394,6 +401,239 @@ async fn headless_shows_the_prompt_after_the_started_line() {
         between.trim().is_empty(),
         "only whitespace between started line and prompt: {between:?}"
     );
+
+    finish(server, &engine).await;
+}
+
+/// The project config of the profile tests: a top-level builder model and a
+/// `cheap` profile with its own, so a revert to the central settings at a
+/// task boundary would show up as a different recorded model.
+const PROFILE_PROJECT_CONFIG: &str = "plan_enabled = false\nreview_in_loop = false\nrun_mode = \"sprint\"\npause_between_tasks_secs = 0\npause_between_agents_secs = 0\npause_between_cycles_secs = 0\nbuilder_model = \"top-model\"\n\n[daemon.profiles.cheap]\nbuilder_model = \"cheap-model\"\n";
+
+/// A configured engine on the setup's project config, resolving every
+/// provider kind to the given mock; returns the engine and the mock's
+/// session record.
+fn configured_engine(setup: &Setup, provider: MockProvider) -> (Engine, MockProvider) {
+    let recorded = provider.clone();
+    let engine = Engine::configured_with_env(
+        setup.config.clone(),
+        &patok_config::DaemonEnv::default(),
+        move |_kind| Ok(Arc::new(provider.clone())),
+    );
+    (engine, recorded)
+}
+
+/// T16.1: a valid profile runs every task of the headless session on it --
+/// both builders record the profile's model, so the between-task profile
+/// switch never reverted the session to the central settings -- and nothing
+/// is persisted: the config file is byte-identical and no local save target
+/// appears.
+#[tokio::test]
+async fn a_valid_profile_runs_every_task_on_it_and_persists_nothing() {
+    let setup = setup();
+    std::fs::write(
+        setup.config.project_dir.join("TASKS.md"),
+        "- [ ] T1.1: add hello\n- [ ] T1.2: add world\n",
+    )
+    .unwrap();
+    project_config(&setup, PROFILE_PROJECT_CONFIG);
+    let project_file = setup.config.data_dir.join("patok.config.toml");
+    let before = std::fs::read_to_string(&project_file).unwrap();
+    let socket = setup.config.socket_path();
+    let provider = MockProvider::per_session(vec![
+        vec![Step::Event(AgentEvent::Result { text: "ok".into() })],
+        vec![Step::Event(AgentEvent::Result { text: "ok".into() })],
+    ])
+    .with_model_selection(true);
+    let (engine, recorded) = configured_engine(&setup, provider);
+    let server = tokio::spawn(patok_engine::serve(engine.clone()));
+
+    let client = connect_retrying(&socket).await;
+    let (outcome, buffer) = run_headless(client, false, Some("cheap")).await;
+
+    assert_eq!(outcome, patok_tui::HeadlessOutcome::Completed);
+    let sessions = recorded.sessions();
+    let labels: Vec<_> = sessions.iter().map(|s| s.label.as_str()).collect();
+    assert_eq!(labels, ["T1.1", "T1.2"], "{labels:?}");
+    let models: Vec<_> = sessions.iter().map(|s| s.model.clone()).collect();
+    assert_eq!(
+        models,
+        vec![Some("cheap-model".to_string()); 2],
+        "every task ran on the profile's model: {models:?}"
+    );
+    assert!(buffer.contains("✔ T1.1 done"), "{buffer}");
+    assert!(buffer.contains("✔ T1.2 done"), "{buffer}");
+    // Nothing was persisted and the central settings did not move.
+    assert_eq!(std::fs::read_to_string(&project_file).unwrap(), before);
+    assert!(
+        !setup
+            .config
+            .data_dir
+            .join("user/patok/config.local.toml")
+            .exists()
+    );
+    assert_eq!(engine.settings().profile, None);
+
+    finish(server, &engine).await;
+}
+
+/// T16.1: an unknown profile name is refused before any task starts, the
+/// error names the profile and lists the available ones, and no session
+/// runs -- with a pending task in the store.
+#[tokio::test]
+async fn an_unknown_profile_is_refused_before_any_task_starts() {
+    let setup = setup();
+    std::fs::write(
+        setup.config.project_dir.join("TASKS.md"),
+        "- [ ] T1.1: add hello\n",
+    )
+    .unwrap();
+    project_config(&setup, PROFILE_PROJECT_CONFIG);
+    let socket = setup.config.socket_path();
+    let provider = MockProvider::new(vec![Step::Event(AgentEvent::Result { text: "ok".into() })]);
+    let (engine, recorded) = configured_engine(&setup, provider);
+    let server = tokio::spawn(patok_engine::serve(engine.clone()));
+
+    let client = connect_retrying(&socket).await;
+    let (outcome, _buffer) = run_headless(client, false, Some("nope")).await;
+
+    let patok_tui::HeadlessOutcome::Refused(error) = outcome else {
+        panic!("an unknown profile must end the run as Refused, got {outcome:?}")
+    };
+    assert!(
+        error.contains("profile \"nope\" does not exist"),
+        "the error names the profile: {error}"
+    );
+    assert!(
+        error.contains("available profiles: default, cheap"),
+        "the error lists the available profiles: {error}"
+    );
+    assert!(
+        recorded.sessions().is_empty(),
+        "no session may run: {:?}",
+        recorded.sessions()
+    );
+
+    finish(server, &engine).await;
+}
+
+/// T16.1: an unknown profile name is refused even when the store is already
+/// all done -- the engine validates the name before it looks for a pending
+/// task, so the run must not read as Completed.
+#[tokio::test]
+async fn an_unknown_profile_is_refused_even_with_nothing_pending() {
+    let setup = setup();
+    project_config(&setup, PROFILE_PROJECT_CONFIG);
+    let socket = setup.config.socket_path();
+    let provider = MockProvider::new(vec![Step::Event(AgentEvent::Result { text: "ok".into() })]);
+    let (engine, recorded) = configured_engine(&setup, provider);
+    let server = tokio::spawn(patok_engine::serve(engine.clone()));
+
+    let client = connect_retrying(&socket).await;
+    let (outcome, _buffer) = run_headless(client, false, Some("nope")).await;
+
+    let patok_tui::HeadlessOutcome::Refused(error) = outcome else {
+        panic!("an unknown profile must end the run as Refused, got {outcome:?}")
+    };
+    assert!(
+        error.contains("profile \"nope\" does not exist"),
+        "the error names the profile: {error}"
+    );
+    assert!(
+        recorded.sessions().is_empty(),
+        "no session may run: {:?}",
+        recorded.sessions()
+    );
+
+    finish(server, &engine).await;
+}
+
+/// T16.1: a valid profile name -- and `default` -- with nothing pending
+/// complete without a build: the engine validated the name and then found
+/// no pending task.
+#[tokio::test]
+async fn a_valid_or_default_profile_with_nothing_pending_completes() {
+    let setup = setup();
+    // An existing store with no pending task: the engine reads it, validates
+    // the profile name and then rejects the start with "no pending tasks",
+    // which the driver reads as Completed.
+    std::fs::write(setup.config.project_dir.join("TASKS.md"), "").unwrap();
+    project_config(&setup, PROFILE_PROJECT_CONFIG);
+    let socket = setup.config.socket_path();
+    let provider = MockProvider::new(vec![Step::Event(AgentEvent::Result { text: "ok".into() })]);
+    let (engine, recorded) = configured_engine(&setup, provider);
+    let server = tokio::spawn(patok_engine::serve(engine.clone()));
+
+    for name in ["cheap", "default"] {
+        let client = connect_retrying(&socket).await;
+        let (outcome, _buffer) = run_headless(client, false, Some(name)).await;
+        assert_eq!(
+            outcome,
+            patok_tui::HeadlessOutcome::Completed,
+            "profile {name:?} on an empty store"
+        );
+    }
+    assert!(
+        recorded.sessions().is_empty(),
+        "no session may run without pending tasks"
+    );
+
+    finish(server, &engine).await;
+}
+
+/// T16.1: a build already running on the engine when headless attaches with
+/// a profile ends the run as Busy -- the profile cannot be applied to it --
+/// and the build and the engine are left running.
+#[tokio::test]
+async fn an_already_running_build_ends_busy_and_is_left_running() {
+    let setup = setup();
+    std::fs::write(
+        setup.config.project_dir.join("TASKS.md"),
+        "- [ ] T1.1: add hello\n",
+    )
+    .unwrap();
+    project_config(&setup, PROFILE_PROJECT_CONFIG);
+    let socket = setup.config.socket_path();
+    // A session that sleeps far past the run, so the build is still running
+    // when the profile run attaches.
+    let provider = MockProvider::new(vec![Step::Sleep(Duration::from_secs(60))]);
+    let (engine, _recorded) = configured_engine(&setup, provider);
+    let server = tokio::spawn(patok_engine::serve(engine.clone()));
+
+    // Another client's build is already running.
+    engine.start_build().unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    {
+        let attachment = engine.attach().unwrap();
+        assert_eq!(
+            attachment.snapshot.phase,
+            patok_core::event::Phase::Running,
+            "the other build must be running before the profile run attaches"
+        );
+    }
+
+    let client = connect_retrying(&socket).await;
+    let (outcome, _buffer) = run_headless(client, false, Some("cheap")).await;
+
+    let patok_tui::HeadlessOutcome::Busy(message) = outcome else {
+        panic!("an already running build must end the run as Busy, got {outcome:?}")
+    };
+    assert!(
+        message.contains("cannot apply profile \"cheap\""),
+        "the message names the profile: {message}"
+    );
+    assert!(
+        message.contains("a build is already running"),
+        "the message says why: {message}"
+    );
+    // The build and the engine are left running, not followed or stopped.
+    let attachment = engine.attach().unwrap();
+    assert_eq!(
+        attachment.snapshot.phase,
+        patok_core::event::Phase::Running,
+        "the running build is left running"
+    );
+    assert_eq!(attachment.snapshot.current_task.as_deref(), Some("T1.1"));
 
     finish(server, &engine).await;
 }

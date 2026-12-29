@@ -1752,6 +1752,23 @@ pub fn load_daemon(
     data_dir: &Path,
     env: &DaemonEnv,
 ) -> DaemonConfig {
+    load_daemon_with_profile(files, project_dir, data_dir, env, None)
+}
+
+/// [`load_daemon`] with one profile forced into the merged top-level
+/// `profile` before the active profile is determined: the named profile is
+/// selected in place of the configured one, winning even over a profile a
+/// config file sets (`default` normalizes to no profile, like a configured
+/// `default`). Nothing is written; the central settings of a running engine
+/// are untouched -- the caller uses the result for one session only (a
+/// headless `--profile` run).
+pub fn load_daemon_with_profile(
+    files: &ConfigFiles,
+    project_dir: &Path,
+    data_dir: &Path,
+    env: &DaemonEnv,
+    profile: Option<&str>,
+) -> DaemonConfig {
     let mut warnings = Vec::new();
     let mut errors = Vec::new();
     migrate_project_file(project_dir, data_dir, &mut warnings);
@@ -1874,6 +1891,14 @@ pub fn load_daemon(
             profile_merged = merge(profile_merged, part.layer.clone());
         }
         merged_profiles.insert(profile_name.clone(), profile_merged);
+    }
+
+    // A forced profile (a headless --profile run) is selected in place of
+    // the configured one: set into the merged top level before the active
+    // profile is determined, so it beats a profile any config file set. The
+    // normalisation below turns `default` into no profile.
+    if let Some(profile) = profile {
+        merged.profile = Some(profile.to_string());
     }
 
     // Determine the active profile
@@ -2265,10 +2290,16 @@ mod tests {
     /// The daemon schema loaded from a project-local config file holding `text`,
     /// written into the project's slot of the projects dir.
     fn load_project(text: &str) -> DaemonConfig {
+        load_project_with_profile(text, None)
+    }
+
+    /// [`load_project`] with a profile forced into the merge (a headless
+    /// `--profile` run's load).
+    fn load_project_with_profile(text: &str, profile: Option<&str>) -> DaemonConfig {
         let project = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
         std::fs::write(data.path().join("patok.config.toml"), text).unwrap();
-        load_daemon(
+        load_daemon_with_profile(
             &ConfigFiles {
                 user_global: None,
                 user_local: None,
@@ -2276,7 +2307,54 @@ mod tests {
             project.path(),
             data.path(),
             &DaemonEnv::default(),
+            profile,
         )
+    }
+
+    /// T16.1: a forced profile beats the profile a config file sets: the
+    /// project file selects `a`, the forced `b` wins and its layer applies.
+    #[test]
+    fn a_forced_profile_beats_the_config_files_profile() {
+        let text = "[daemon]\nprofile = \"a\"\nbuilder_model = \"top\"\n\
+                    [daemon.profiles.a]\nbuilder_model = \"a-model\"\n\
+                    [daemon.profiles.b]\nbuilder_model = \"b-model\"\n";
+        let loaded = load_project_with_profile(text, Some("b"));
+        assert_eq!(loaded.settings.profile.as_deref(), Some("b"));
+        assert_eq!(loaded.settings.builder_model.as_deref(), Some("b-model"));
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        // Without the forced profile the configured one applies, as today.
+        let configured = load_project(text);
+        assert_eq!(configured.settings.profile.as_deref(), Some("a"));
+        assert_eq!(
+            configured.settings.builder_model.as_deref(),
+            Some("a-model")
+        );
+    }
+
+    /// T16.1: a forced `default` normalizes to no profile: the top-level
+    /// values apply, exactly like a configured `default`.
+    #[test]
+    fn a_forced_default_means_no_profile() {
+        let text = "[daemon]\nprofile = \"a\"\nbuilder_model = \"top\"\n\
+                    [daemon.profiles.a]\nbuilder_model = \"a-model\"\n";
+        let loaded = load_project_with_profile(text, Some("default"));
+        assert_eq!(loaded.settings.profile, None);
+        assert_eq!(loaded.settings.builder_model.as_deref(), Some("top"));
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    }
+
+    /// T16.1: `None` matches `load_daemon` exactly -- the plain load is the
+    /// delegated case.
+    #[test]
+    fn no_forced_profile_matches_the_plain_load() {
+        let text = "[daemon]\nprofile = \"a\"\nbuilder_model = \"top\"\n\
+                    [daemon.profiles.a]\nbuilder_model = \"a-model\"\n";
+        let forced = load_project_with_profile(text, None);
+        let plain = load_project(text);
+        assert_eq!(forced.settings.profile, plain.settings.profile);
+        assert_eq!(forced.settings.builder_model, plain.settings.builder_model);
+        assert_eq!(forced.warnings, plain.warnings);
+        assert_eq!(forced.errors, plain.errors);
     }
 
     #[test]

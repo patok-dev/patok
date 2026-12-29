@@ -61,6 +61,7 @@ async fn status_follows_run_state_and_task_progress() {
         .submit_command(CommandRequest {
             action: Some(command_request::Action::StartBuild(StartBuild {
                 sprint: false,
+                profile: None,
             })),
         })
         .await

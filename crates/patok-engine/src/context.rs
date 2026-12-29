@@ -67,6 +67,11 @@ pub(crate) struct SessionContext {
     cancel: CancellationToken,
     /// The session directory path for history logging.
     session_path: Option<std::path::PathBuf>,
+    /// Whether the session's profile is pinned by an explicit per-session
+    /// selection (a headless `--profile` run): the between-task
+    /// `apply_profile_switch` never reverts it to the central profile, and
+    /// the session holds no `build_profile` for the discovery schedule.
+    profile_pinned: bool,
     /// Whether the last agent session was rate limited.
     last_rate_limited: AtomicBool,
     /// Whether an agent has run since the session started or since the last task or cycle pause.
@@ -86,6 +91,7 @@ impl SessionContext {
             settings,
             cancel,
             session_path: None,
+            profile_pinned: false,
             last_rate_limited: AtomicBool::new(false),
             agent_since_pause: AtomicBool::new(false),
         }
@@ -142,6 +148,20 @@ impl SessionContext {
     pub(crate) fn with_sprint_mode(mut self) -> Self {
         self.settings.run_mode = RunMode::Sprint;
         self
+    }
+
+    /// Pins this session's profile: an explicit per-session selection (a
+    /// headless `--profile` run) that the between-task `apply_profile_switch`
+    /// must not revert to the central profile.
+    pub(crate) fn with_pinned_profile(mut self) -> Self {
+        self.profile_pinned = true;
+        self
+    }
+
+    /// Whether this session's profile is pinned (see
+    /// [`SessionContext::with_pinned_profile`]).
+    pub(crate) fn profile_pinned(&self) -> bool {
+        self.profile_pinned
     }
 
     /// Returns the session directory path if available.
@@ -678,7 +698,10 @@ impl SessionContext {
     /// Applies a profile switch to this session context at a task or group
     /// boundary (T15.2, SPEC section 12). `next` is the task about to start,
     /// or `None` before a scheduled discovery round (the queue is empty, so
-    /// the group is over).
+    /// the group is over). A pinned-profile session (a headless `--profile`
+    /// run) returns immediately: its explicitly selected profile stays in
+    /// force for every task and role, and a central profile switch during the
+    /// session changes nothing about it.
     ///
     /// The central settings are cloned and the lock released first. When the
     /// central profile equals the snapshot's, there is no switch -- value
@@ -697,6 +720,11 @@ impl SessionContext {
     /// the held `build_profile` is updated and the discovery schedule takes
     /// the new profile's cooldown limits through `apply_profile`.
     pub(crate) fn apply_profile_switch(&mut self, next: Option<&Task>) {
+        // A pinned session keeps its explicitly selected profile for every
+        // task and role; the central profile never reverts it.
+        if self.profile_pinned {
+            return;
+        }
         // Clone the central settings and release the lock before any state
         // access: the state lock is never taken while holding the central
         // one (the lock order is state first, central second).

@@ -74,8 +74,14 @@ pub async fn run_shell(project: &Path) -> anyhow::Result<()> {
 /// detached when needed, starts the build in sprint mode for that session only, without
 /// saving the mode, and streams the agent output to stdout line by line; exits 0 once
 /// every task is done, 1 when the build fails or an engine error stops it. `color` turns
-/// the streamed lines' theme colors on; without it the output stays plain.
-pub async fn run_headless(project: &Path, color: bool) -> anyhow::Result<()> {
+/// the streamed lines' theme colors on; without it the output stays plain. `profile`
+/// runs this one session on the named profile instead of the configured one, persisting
+/// nothing; a build already running on the engine is left running and the run fails.
+pub async fn run_headless(
+    project: &Path,
+    color: bool,
+    profile: Option<String>,
+) -> anyhow::Result<()> {
     // Installed up front, before the engine work: an interrupt arriving during
     // startup must still stop the session, not kill this process with the engine
     // already detached.
@@ -88,7 +94,7 @@ pub async fn run_headless(project: &Path, color: bool) -> anyhow::Result<()> {
     }
     println!("Headless -- starting the build; press Ctrl-C to interrupt.");
     let mut stdout = std::io::stdout().lock();
-    let outcome = patok_tui::run_until(client, &mut stdout, interrupt, color).await?;
+    let outcome = patok_tui::run_until(client, &mut stdout, interrupt, color, profile).await?;
     match outcome {
         HeadlessOutcome::Completed => {
             println!("All tasks completed.");
@@ -101,6 +107,18 @@ pub async fn run_headless(project: &Path, color: bool) -> anyhow::Result<()> {
         HeadlessOutcome::Failed(error) => {
             // Best effort: the engine may already be gone. `stop` itself reports that.
             let _ = stop(project, false).await;
+            bail!("{error}")
+        }
+        // A build is already running: the profile cannot be applied to it, so
+        // the build and the engine are left running -- never stopped here.
+        HeadlessOutcome::Busy(error) => bail!("{error}"),
+        // Any other refusal (an unknown profile name, an engine too old for the
+        // field): stop the engine only when this run spawned it -- stopping
+        // someone else's idle engine would affect other shells.
+        HeadlessOutcome::Refused(error) => {
+            if spawned {
+                let _ = stop(project, false).await;
+            }
             bail!("{error}")
         }
     }

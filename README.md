@@ -356,6 +356,30 @@ drops out when its connection ends.
 daemon alive. It still shuts down on its idle timeout as if nothing were
 attached.
 
+## Headless mode
+
+`patok headless` runs the build without the terminal UI: it attaches to the
+project's engine (spawning it when none runs), starts the build in sprint
+mode for that session only, streams the agent output to stdout line by line,
+and exits 0 once every task is done, 1 when the build fails. `--color`
+colors the streamed lines with the shell's theme colors.
+
+```sh
+patok headless --profile cheap
+```
+
+`--profile NAME` runs that one build session with the named profile selected
+in place of the configured one. It applies to this session only, for every
+task and role of it, and writes nothing: no config file changes, the central
+settings stay as they are, and attached shells keep showing the central
+profile. The named profile wins even over a `profile` set by a config file;
+`default` means no profile (the top-level values apply). A name that is not
+a defined profile exits 1 with an error naming the profile and listing the
+available ones, before any task starts. If a build is already running on the
+engine when headless attaches, the run exits 1 saying the profile cannot be
+applied, and that build and the engine are left running. Without the option
+the behaviour is unchanged.
+
 ## Groupwise research and planning
 
 With `groupwise_research` enabled, patok runs one research session for each group

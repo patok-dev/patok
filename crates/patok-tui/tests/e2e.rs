@@ -77,6 +77,7 @@ async fn attach_build_reattach_and_soft_stop_keeps_the_engine_running() {
         .submit_command(CommandRequest {
             action: Some(command_request::Action::StartBuild(StartBuild {
                 sprint: false,
+                profile: None,
             })),
         })
         .await
@@ -196,6 +197,7 @@ async fn attach_build_reattach_and_soft_stop_keeps_the_engine_running() {
         .submit_command(CommandRequest {
             action: Some(command_request::Action::StartBuild(StartBuild {
                 sprint: false,
+                profile: None,
             })),
         })
         .await
@@ -267,6 +269,7 @@ async fn soft_stop_during_a_build_keeps_the_shell_running_and_a_new_build_starts
         .submit_command(CommandRequest {
             action: Some(command_request::Action::StartBuild(StartBuild {
                 sprint: false,
+                profile: None,
             })),
         })
         .await
@@ -343,6 +346,7 @@ async fn soft_stop_during_a_build_keeps_the_shell_running_and_a_new_build_starts
         .submit_command(CommandRequest {
             action: Some(command_request::Action::StartBuild(StartBuild {
                 sprint: false,
+                profile: None,
             })),
         })
         .await
@@ -441,6 +445,7 @@ async fn choosing_interrupt_from_the_stop_modal_keeps_the_shell_running_and_a_ne
         .submit_command(CommandRequest {
             action: Some(command_request::Action::StartBuild(StartBuild {
                 sprint: false,
+                profile: None,
             })),
         })
         .await
@@ -569,6 +574,7 @@ async fn choosing_interrupt_from_the_stop_modal_keeps_the_shell_running_and_a_ne
         .submit_command(CommandRequest {
             action: Some(command_request::Action::StartBuild(StartBuild {
                 sprint: false,
+                profile: None,
             })),
         })
         .await
@@ -667,6 +673,7 @@ async fn a_cancelled_soft_stop_continues_the_loop_over_grpc() {
         .submit_command(CommandRequest {
             action: Some(command_request::Action::StartBuild(StartBuild {
                 sprint: false,
+                profile: None,
             })),
         })
         .await
@@ -1120,6 +1127,7 @@ async fn the_plan_stage_shows_the_planner_then_the_builder_for_one_task() {
         .submit_command(CommandRequest {
             action: Some(command_request::Action::StartBuild(StartBuild {
                 sprint: false,
+                profile: None,
             })),
         })
         .await
@@ -1242,6 +1250,7 @@ async fn a_session_end_reaches_an_attached_client_with_the_agent_and_duration() 
         .submit_command(CommandRequest {
             action: Some(command_request::Action::StartBuild(StartBuild {
                 sprint: false,
+                profile: None,
             })),
         })
         .await
@@ -1381,6 +1390,7 @@ async fn a_discovery_round_shows_the_chip_and_adds_its_task_to_the_list() {
         .submit_command(CommandRequest {
             action: Some(command_request::Action::StartBuild(StartBuild {
                 sprint: false,
+                profile: None,
             })),
         })
         .await
@@ -1654,6 +1664,7 @@ async fn the_frame_focus_follows_the_engine_state() {
         .submit_command(CommandRequest {
             action: Some(command_request::Action::StartBuild(StartBuild {
                 sprint: false,
+                profile: None,
             })),
         })
         .await
@@ -2254,6 +2265,7 @@ async fn inject_task_over_the_wire_mid_build_appends_and_runs_next() {
         .submit_command(CommandRequest {
             action: Some(command_request::Action::StartBuild(StartBuild {
                 sprint: false,
+                profile: None,
             })),
         })
         .await

@@ -871,7 +871,10 @@ async fn next_pty(pty: &mut Option<tokio::sync::mpsc::Receiver<PtyEvent>>) -> Op
 async fn start_build(client: &mut EngineClient<Channel>, app: &mut App) {
     app.status = crate::driver::submit(
         |command| client.submit_command(command),
-        command_request::Action::StartBuild(StartBuild { sprint: false }),
+        command_request::Action::StartBuild(StartBuild {
+            sprint: false,
+            profile: None,
+        }),
         "start failed",
     )
     .await

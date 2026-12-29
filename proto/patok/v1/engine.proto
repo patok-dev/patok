@@ -339,6 +339,12 @@ enum AddTasksKind {
 message StartBuild {
   // Run this build session in sprint mode; nothing is saved.
   bool sprint = 1;
+  // Run this one build session with the named profile selected in place of
+  // the configured one (`default` means no profile); nothing is saved, the
+  // central settings and the config files stay untouched, and the profile
+  // stays in force for every task and role of the session. Absent means the
+  // configured profile applies, as today.
+  optional string profile = 2;
 }
 
 message RunDiscovery {}

@@ -29,7 +29,7 @@ mod tui;
 pub use daemon::{
     AcceptPolicy, DAEMON_FIELDS, DaemonConfig, DaemonEnv, DaemonSettings, ExtraAgent, FieldKind,
     PROFILE_KEYS, ProfileInfo, RunMode, StageConfig, daemon_field, daemon_field_value, daemon_help,
-    daemon_label, is_profile_key, load_daemon,
+    daemon_label, is_profile_key, load_daemon, load_daemon_with_profile,
 };
 use patok_providers::ProviderName;
 pub use persist::{

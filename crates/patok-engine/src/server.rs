@@ -88,11 +88,18 @@ impl EngineApi for Service {
         request: Request<CommandRequest>,
     ) -> Result<Response<CommandResponse>, Status> {
         let response = match request.into_inner().action {
-            Some(command_request::Action::StartBuild(start)) => outcome(if start.sprint {
-                self.engine.start_sprint_build()
-            } else {
-                self.engine.start_build()
-            }),
+            Some(command_request::Action::StartBuild(start)) => {
+                // A profile selection only makes sense on a sprint build (the
+                // headless `--profile` run); a plain start rejects it rather
+                // than silently ignoring the field.
+                outcome(if start.sprint {
+                    self.engine.start_sprint_build(start.profile.as_deref())
+                } else if start.profile.is_some() {
+                    Err("a profile needs a sprint build".to_string())
+                } else {
+                    self.engine.start_build()
+                })
+            }
             Some(command_request::Action::AddTasks(add)) => {
                 // Which agent runs the append (T69.1): the planner expands a
                 // user request; the two research kinds run the research

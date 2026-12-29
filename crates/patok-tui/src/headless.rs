@@ -7,6 +7,7 @@ use std::io::Write;
 use crossterm::style::Stylize;
 use patok_core::event::{EngineEvent, Phase, TaskOutcome};
 use patok_core::output::{LineKind, OutLine};
+use patok_core::rejection::{BUILD_ALREADY_RUNNING, NO_PENDING_TASKS};
 use patok_proto::engine_client::EngineClient;
 use patok_proto::{StartBuild, command_request};
 use tokio_util::sync::CancellationToken;
@@ -25,6 +26,13 @@ pub enum HeadlessOutcome {
     Failed(String),
     /// Interrupted (SIGINT/SIGTERM); the engine still needs stopping by the caller.
     Interrupted,
+    /// A build is already running on the engine, so the requested profile
+    /// cannot be applied; the running build and the engine are left alone
+    /// (the caller must not stop them). The message is for the operator.
+    Busy(String),
+    /// The engine refused the run (an unknown profile name, an engine too
+    /// old to know the profile field, ...); the message is for the operator.
+    Refused(String),
 }
 
 /// Attaches, starts the build in sprint mode and streams the
@@ -35,11 +43,20 @@ pub enum HeadlessOutcome {
 /// saved; a build already running at attach keeps its own mode. With `color`,
 /// the streamed lines wear the user's theme colours — the same kind-to-colour
 /// mapping the frame renders with; without it the output stays plain.
+///
+/// With `profile`, that one session runs on the named profile instead of the
+/// configured one (`default` means no profile): the engine builds the
+/// session's settings from a fresh config merge with the profile selected,
+/// writes nothing, and the profile stays in force for every task and role.
+/// An unknown name is refused before any task starts; a build already running
+/// when this run attaches ends the run as [`HeadlessOutcome::Busy`] instead of
+/// being followed, and the engine is left running.
 pub async fn run_until<W: Write>(
     mut client: EngineClient<Channel>,
     out: &mut W,
     interrupt: CancellationToken,
     color: bool,
+    profile: Option<String>,
 ) -> anyhow::Result<HeadlessOutcome> {
     // The same attach path the shell takes, so the snapshot decode and the recent-event
     // replay are identical: a headless run attaching mid-build shows the prior output
@@ -50,6 +67,24 @@ pub async fn run_until<W: Write>(
         ..Printer::default()
     };
     printer.drain(out, &app)?;
+
+    // An engine older than the profile field would silently ignore it, so
+    // the run must not start on one. A build already running wins over this
+    // guard: it is left alone either way (the advance below reports Busy).
+    if let Some(name) = profile.as_deref()
+        && app.version_mismatch
+        && app.run.phase != Phase::Running
+    {
+        let engine_version = app.engine_version.clone();
+        return Ok(exit(
+            out,
+            &mut app,
+            &mut printer,
+            HeadlessOutcome::Refused(format!(
+                "cannot apply profile \"{name}\": the running engine ({engine_version}) does not support --profile; stop it with `patok daemon stop` and run headless again"
+            )),
+        ));
+    }
 
     // Locally recorded completions: the store's TasksChanged can lag the final
     // PhaseChanged, so the last task's Done is recorded here too.
@@ -71,6 +106,7 @@ pub async fn run_until<W: Write>(
         &mut failed,
         &mut build_requested,
         build_started,
+        &profile,
     )
     .await
     {
@@ -111,6 +147,7 @@ pub async fn run_until<W: Write>(
                         &mut failed,
                         &mut build_requested,
                         build_started,
+                        &profile,
                     )
                     .await
                     {
@@ -155,9 +192,16 @@ pub async fn run_until<W: Write>(
 /// The idle-state decision: complete when every task is done, fail when the build
 /// failed or already stopped with work pending, and start the build on a pending
 /// store -- once. A build already running at attach never passes through here until
-/// it ends, so headless follows it instead of starting a second one. `build_started`
-/// marks that the requested build's PhaseChanged has arrived; before it does, an
-/// idle-looking snapshot is the race above, not a stopped build.
+/// it ends, so headless follows it instead of starting a second one; with a
+/// `profile` it must not be followed at all -- the profile cannot be applied to it,
+/// so the run ends as [`HeadlessOutcome::Busy`] and the build is left running.
+/// `build_started` marks that the requested build's PhaseChanged has arrived; before
+/// it does, an idle-looking snapshot is the race above, not a stopped build.
+///
+/// With a `profile`, the StartBuild goes out even when the store is already all
+/// done: the engine validates the profile name before it looks for a pending
+/// task, so an unknown name is still refused, and the "no pending tasks"
+/// rejection of a valid name reads as [`HeadlessOutcome::Completed`].
 async fn advance(
     client: &mut EngineClient<Channel>,
     app: &App,
@@ -165,11 +209,25 @@ async fn advance(
     failed: &mut Option<String>,
     build_requested: &mut bool,
     build_started: bool,
+    profile: &Option<String>,
 ) -> Option<HeadlessOutcome> {
+    // A profile cannot be applied to a build that is already running: not
+    // the one attached to, and not one another client starts while this run
+    // waits. The build and the engine are left alone.
+    if let Some(name) = profile.as_deref()
+        && !*build_requested
+        && app.run.phase == Phase::Running
+    {
+        return Some(HeadlessOutcome::Busy(format!(
+            "cannot apply profile \"{name}\": a build is already running on the engine; it is left running"
+        )));
+    }
     if !app.is_idle() {
         return None;
     }
-    if all_done(app, done) {
+    // With a profile and no build requested yet, an all-done store still
+    // submits StartBuild below, so the engine validates the profile name.
+    if all_done(app, done) && (profile.is_none() || *build_requested) {
         return Some(HeadlessOutcome::Completed);
     }
     if let Some(error) = failed.take() {
@@ -186,7 +244,10 @@ async fn advance(
     }
     match crate::driver::submit(
         |command| client.submit_command(command),
-        command_request::Action::StartBuild(StartBuild { sprint: true }),
+        command_request::Action::StartBuild(StartBuild {
+            sprint: true,
+            profile: profile.clone(),
+        }),
         "command failed",
     )
     .await
@@ -195,7 +256,23 @@ async fn advance(
             *build_requested = true;
             None
         }
-        Err(error) => Some(HeadlessOutcome::Failed(error)),
+        Err(error) => {
+            if profile.is_none() {
+                // Without the option the behaviour is unchanged.
+                Some(HeadlessOutcome::Failed(error))
+            } else if error.starts_with(NO_PENDING_TASKS) && all_done(app, done) {
+                // A valid profile on an all-done store: the engine validated
+                // the name, then found nothing to run.
+                Some(HeadlessOutcome::Completed)
+            } else if error == BUILD_ALREADY_RUNNING {
+                let name = profile.as_deref().unwrap_or_default();
+                Some(HeadlessOutcome::Busy(format!(
+                    "cannot apply profile \"{name}\": a build is already running on the engine; it is left running"
+                )))
+            } else {
+                Some(HeadlessOutcome::Refused(error))
+            }
+        }
     }
 }
 

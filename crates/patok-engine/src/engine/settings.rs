@@ -5,7 +5,7 @@ use std::time::Duration;
 use patok_config::{
     ApplyTiming, DaemonSettings, SettingValue, create_daemon_profile, daemon_apply_timing,
     daemon_changed_fields, daemon_field_value, delete_daemon_profile, load_daemon,
-    rename_daemon_profile, select_daemon_profile, set_daemon_field,
+    load_daemon_with_profile, rename_daemon_profile, select_daemon_profile, set_daemon_field,
 };
 use patok_core::event::EngineEvent;
 use patok_core::settings::validate_profile_name;
@@ -109,6 +109,53 @@ impl Engine {
             central.settings.clone(),
             cancel,
         ))
+    }
+
+    /// The session context of one build session running on an explicitly
+    /// selected profile (a headless `--profile` run): a fresh config merge
+    /// with `profile` forced in place of the configured one, resolved through
+    /// the resolver, pinned so the between-task profile switch never reverts
+    /// it. Nothing is written and the central settings stay untouched. An
+    /// unknown or empty name is rejected before any task starts, listing the
+    /// available profiles. Errors are user-facing rejection reasons.
+    pub(crate) fn profile_session_context(
+        &self,
+        profile: &str,
+        cancel: CancellationToken,
+    ) -> Result<SessionContext, String> {
+        let Some(resolver) = self.inner.resolver.as_ref() else {
+            return Err("profiles are unavailable on an engine with a fixed provider".to_string());
+        };
+        let loaded = load_daemon_with_profile(
+            &self.inner.config.config_files,
+            &self.inner.config.project_dir,
+            &self.inner.config.data_dir,
+            &self.inner.env,
+            Some(profile),
+        );
+        let name = profile.trim();
+        if !name.eq_ignore_ascii_case("default") && !loaded.profiles.contains_key(name) {
+            let mut available = vec!["default".to_string()];
+            available.extend(loaded.profiles.keys().cloned());
+            return Err(format!(
+                "profile \"{name}\" does not exist; available profiles: {}",
+                available.join(", ")
+            ));
+        }
+        if let Some(error) = loaded.errors.first() {
+            return Err(error.clone());
+        }
+        for warning in &loaded.warnings {
+            tracing::warn!("{warning}");
+        }
+        // The profile's own builder provider resolves; the centrally
+        // configured provider is never consulted, so a broken central
+        // provider must not block a working profile.
+        let provider = resolve_or_reject(resolver, &loaded.settings.builder_provider)?;
+        Ok(
+            SessionContext::new(self.inner.clone(), provider, loaded.settings, cancel)
+                .with_pinned_profile(),
+        )
     }
 
     /// Applies one settings-overlay change to a daemon-schema field: validated exactly as

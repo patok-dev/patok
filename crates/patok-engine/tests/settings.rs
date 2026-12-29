@@ -1186,3 +1186,256 @@ async fn a_switched_profiles_role_settings_apply_and_run_mode_does_not_leak() {
         ]
     );
 }
+
+/// T16.1: the config of a headless `--profile` scenario: the central profile
+/// is `old`, all groupwise options are off, and the `new` profile carries
+/// both the builder and the research model, so every session of a pinned
+/// run records `new-model`.
+fn pinned_profile_config() -> &'static str {
+    "[daemon]\nprofile = \"old\"\nplan_enabled = false\nreview_in_loop = false\nrun_mode = \"sprint\"\npause_between_tasks_secs = 0\npause_between_agents_secs = 0\npause_between_cycles_secs = 0\ngroupwise_review = false\ngroupwise_research = false\ngroupwise_plan = false\n\
+     [daemon.profiles.old]\nbuilder_model = \"old-model\"\n\
+     [daemon.profiles.new]\nbuilder_model = \"new-model\"\nresearch_model = \"new-model\"\n"
+}
+
+/// The mock of a pinned-profile scenario: research and builder sessions for
+/// the three tasks, then research and builder for one injected task (the
+/// following unpinned build). Model selection is on, so every session
+/// records the model the engine routed it to.
+fn pinned_profile_provider() -> MockProvider {
+    MockProvider::per_session(vec![
+        vec![Step::Event(AgentEvent::Result {
+            text: "research".into(),
+        })],
+        plain_builder("one.txt"),
+        vec![Step::Event(AgentEvent::Result {
+            text: "research".into(),
+        })],
+        plain_builder("two.txt"),
+        vec![Step::Event(AgentEvent::Result {
+            text: "research".into(),
+        })],
+        plain_builder("three.txt"),
+        vec![Step::Event(AgentEvent::Result {
+            text: "research".into(),
+        })],
+        plain_builder("four.txt"),
+    ])
+    .with_model_selection(true)
+}
+
+/// T16.1: a `--profile` session runs every task and role on the named
+/// profile -- three tasks, research and builder sessions all record the new
+/// profile's model, so the between-task `apply_profile_switch` never
+/// reverted the session to the central profile. The central settings and
+/// the config files stay untouched, and a following build without the
+/// option runs on the central profile again.
+#[tokio::test]
+async fn a_pinned_profile_session_keeps_its_profile_across_tasks_and_persists_nothing() {
+    let tasks = "- [ ] T1.1: first\n- [ ] T1.2: second\n- [ ] T2.1: third\n";
+    let fixture = Fixture::new(tasks);
+    std::fs::create_dir_all(fixture.user_config().parent().unwrap()).unwrap();
+    std::fs::write(fixture.user_config(), pinned_profile_config()).unwrap();
+    // The project file selects the central profile too; the forced profile
+    // must beat this config-file override.
+    std::fs::write(fixture.project_config(), "[daemon]\nprofile = \"old\"\n").unwrap();
+    let user_before = std::fs::read_to_string(fixture.user_config()).unwrap();
+    let project_before = std::fs::read_to_string(fixture.project_config()).unwrap();
+
+    let provider = pinned_profile_provider();
+    let recorded = provider.clone();
+    let provider = Arc::new(provider);
+    let config = fixture.config_review();
+    let engine = Engine::configured_with_env(config, &DaemonEnv::default(), move |_kind| {
+        Ok(provider.clone())
+    });
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_sprint_build(Some("new")).unwrap();
+    collect_until(&mut attachment.events, is_phase_startup).await;
+
+    // Every research and builder session of the three tasks ran on the new
+    // profile's model.
+    let models: Vec<_> = recorded
+        .sessions()
+        .iter()
+        .map(|s| s.model.clone())
+        .collect();
+    assert_eq!(models, vec![Some("new-model".to_string()); 6], "{models:?}");
+
+    // The central settings, both config files and the local save target are
+    // untouched: the profile applied to this session only.
+    assert_eq!(engine.settings().profile.as_deref(), Some("old"));
+    assert_eq!(
+        std::fs::read_to_string(fixture.user_config()).unwrap(),
+        user_before
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.project_config()).unwrap(),
+        project_before
+    );
+    assert!(!fixture.local_config().exists());
+
+    // A following build without the option runs on the central profile.
+    engine.inject_task("fourth").await.unwrap();
+    engine.start_sprint_build(None).unwrap();
+    collect_until(&mut attachment.events, is_phase_startup).await;
+    let models: Vec<_> = recorded
+        .sessions()
+        .iter()
+        .skip(6)
+        .map(|s| s.model.clone())
+        .collect();
+    // The central `old` profile sets no research model; its builder model
+    // applies again.
+    assert_eq!(
+        models,
+        vec![None, Some("old-model".to_string())],
+        "{models:?}"
+    );
+}
+
+/// T16.1: `default` as the forced profile means no profile: the session runs
+/// on the top-level values, not on the centrally selected profile.
+#[tokio::test]
+async fn a_pinned_default_profile_runs_on_the_top_level_values() {
+    let tasks = "- [ ] T1.1: first\n";
+    let fixture = Fixture::new(tasks);
+    std::fs::create_dir_all(fixture.user_config().parent().unwrap()).unwrap();
+    std::fs::write(
+        fixture.user_config(),
+        "[daemon]\nprofile = \"old\"\nbuilder_model = \"top-model\"\nplan_enabled = false\nreview_in_loop = false\nrun_mode = \"sprint\"\npause_between_tasks_secs = 0\npause_between_agents_secs = 0\npause_between_cycles_secs = 0\n\
+         [daemon.profiles.old]\nbuilder_model = \"old-model\"\n",
+    )
+    .unwrap();
+
+    let provider =
+        MockProvider::per_session(vec![plain_builder("one.txt")]).with_model_selection(true);
+    let recorded = provider.clone();
+    let provider = Arc::new(provider);
+    let config = fixture.config_review();
+    let engine = Engine::configured_with_env(config, &DaemonEnv::default(), move |_kind| {
+        Ok(provider.clone())
+    });
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_sprint_build(Some("default")).unwrap();
+    collect_until(&mut attachment.events, is_phase_startup).await;
+
+    let models: Vec<_> = recorded
+        .sessions()
+        .iter()
+        .map(|s| s.model.clone())
+        .collect();
+    // The research session (no top-level research model) then the builder on
+    // the top-level model, not the central profile's.
+    assert_eq!(
+        models,
+        vec![None, Some("top-model".to_string())],
+        "{models:?}"
+    );
+    assert_eq!(engine.settings().profile.as_deref(), Some("old"));
+}
+
+/// T16.1: a central profile switch during a pinned session changes nothing
+/// about the session: the between-task switch is skipped, so every task
+/// still runs on the pinned profile's model even though the central profile
+/// moved to a third one mid-build.
+#[tokio::test]
+async fn a_central_profile_switch_does_not_change_a_pinned_session() {
+    let tasks = "- [ ] T1.1: first\n- [ ] T1.2: second\n";
+    let fixture = Fixture::new(tasks);
+    std::fs::create_dir_all(fixture.user_config().parent().unwrap()).unwrap();
+    std::fs::write(
+        fixture.user_config(),
+        format!(
+            "{}\n[daemon.profiles.other]\nbuilder_model = \"other-model\"\nresearch_model = \"other-model\"\n",
+            pinned_profile_config()
+        ),
+    )
+    .unwrap();
+
+    let provider = MockProvider::per_session(vec![
+        vec![Step::Event(AgentEvent::Result {
+            text: "research".into(),
+        })],
+        sleeping_builder("one.txt", 1500),
+        vec![Step::Event(AgentEvent::Result {
+            text: "research".into(),
+        })],
+        plain_builder("two.txt"),
+    ])
+    .with_model_selection(true);
+    let recorded = provider.clone();
+    let provider = Arc::new(provider);
+    let config = fixture.config_review();
+    let engine = Engine::configured_with_env(config, &DaemonEnv::default(), move |_kind| {
+        Ok(provider.clone())
+    });
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_sprint_build(Some("new")).unwrap();
+    collect_until(
+        &mut attachment.events,
+        |event| matches!(event, EngineEvent::TaskStarted { id, .. } if id == "T1.1"),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    // Switch the central profile to a third one mid-build; the pinned
+    // session ignores it at the task boundary.
+    engine
+        .apply_profile_action(patok_core::settings::ProfileAction::Select(Some(
+            "other".into(),
+        )))
+        .unwrap();
+
+    collect_until(&mut attachment.events, is_phase_startup).await;
+
+    let models: Vec<_> = recorded
+        .sessions()
+        .iter()
+        .map(|s| s.model.clone())
+        .collect();
+    assert_eq!(models, vec![Some("new-model".to_string()); 4], "{models:?}");
+}
+
+/// T16.1: an unknown or empty profile name is rejected before any task
+/// starts, the error lists the available profiles, no session is recorded
+/// and the engine stays at its startup phase.
+#[tokio::test]
+async fn an_unknown_or_empty_profile_name_is_rejected_before_any_task() {
+    let tasks = "- [ ] T1.1: first\n";
+    let fixture = Fixture::new(tasks);
+    std::fs::create_dir_all(fixture.user_config().parent().unwrap()).unwrap();
+    std::fs::write(fixture.user_config(), pinned_profile_config()).unwrap();
+
+    let provider = pinned_profile_provider();
+    let recorded = provider.clone();
+    let provider = Arc::new(provider);
+    let config = fixture.config_review();
+    let engine = Engine::configured_with_env(config, &DaemonEnv::default(), move |_kind| {
+        Ok(provider.clone())
+    });
+
+    for name in ["nope", ""] {
+        let error = engine
+            .start_sprint_build(Some(name))
+            .expect_err("an unknown profile name must be rejected");
+        assert!(
+            error.contains(&format!("profile \"{name}\" does not exist")),
+            "the error names the profile: {error}"
+        );
+        assert!(
+            error.contains("available profiles: default, new, old"),
+            "the error lists the available profiles: {error}"
+        );
+    }
+    assert!(
+        recorded.sessions().is_empty(),
+        "no session may run: {:?}",
+        recorded.sessions()
+    );
+    // The engine never left its startup phase.
+    let attachment = engine.attach().unwrap();
+    assert_eq!(attachment.snapshot.phase, patok_core::event::Phase::Startup);
+}
