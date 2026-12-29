@@ -1097,7 +1097,7 @@ mod tests {
             Snapshot {
                 project_dir: "/home/user/demo".into(),
                 phase: Phase::Startup,
-                tasks: task::parse("## Phase 1\n- [ ] T1.1: scaffold the workspace\n"),
+                tasks: task::parse("## Group 1\n- [ ] T1.1: scaffold the workspace\n"),
                 current_task: None,
                 planning: false,
                 discovering: false,

@@ -18,8 +18,8 @@ use patok_tui::{Action, App, SOFT_STOP_PENDING, button_text};
 
 use support::{draw, draw_buffer_of, mouse, press};
 
-const TASKS: &str = "## Phase 1\n- [ ] T1.1: scaffold the workspace\n";
-const COMPLETE_TASKS: &str = "## Phase 1\n- [x] T1.1: scaffold the workspace\n";
+const TASKS: &str = "## Group 1\n- [ ] T1.1: scaffold the workspace\n";
+const COMPLETE_TASKS: &str = "## Group 1\n- [x] T1.1: scaffold the workspace\n";
 
 fn app_with(tasks: &str) -> App {
     support::app(tasks, "claude", BTreeMap::new(), Some(true))

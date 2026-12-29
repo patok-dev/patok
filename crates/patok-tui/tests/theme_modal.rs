@@ -15,7 +15,7 @@ use patok_tui::{Action, App, FrameFocus, ShellSettings, Theme, theme_modal_group
 
 use support::{draw, draw_buffer, mouse, press};
 
-const TASKS: &str = "## Phase 1\n- [ ] T1.1: scaffold the workspace\n";
+const TASKS: &str = "## Group 1\n- [ ] T1.1: scaffold the workspace\n";
 
 fn app() -> App {
     // Deterministic colours: no COLORTERM auto-detection in tests.

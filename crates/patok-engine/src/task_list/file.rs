@@ -2097,9 +2097,9 @@ mod tests {
     /// group of the file's last line.
     #[test]
     fn last_group_is_the_highest_number_across_headings() {
-        let file = "## Phase 1\n\
+        let file = "## Group 1\n\
                     - [x] T4.1: a\n\
-                    ## Phase 2\n\
+                    ## Group 2\n\
                     - [ ] T2.1: b\n\
                     - [ ] T4.3: c\n";
         let group = last_group(file).unwrap();
@@ -2347,10 +2347,10 @@ mod tests {
 
     #[test]
     fn remove_text_prunes_a_heading_left_without_tasks() {
-        let text = "# T\n\n## Phase 1\n- [x] T1.1: a\n\n## Phase 2\n- [ ] T2.1: b\n\n## Phase 3\n- [ ] T3.1: c\n";
+        let text = "# T\n\n## Group 1\n- [x] T1.1: a\n\n## Group 2\n- [ ] T2.1: b\n\n## Group 3\n- [ ] T3.1: c\n";
         assert_eq!(
             remove_text(text, "T2.1", None).unwrap(),
-            "# T\n\n## Phase 1\n- [x] T1.1: a\n\n## Phase 3\n- [ ] T2.1: c\n"
+            "# T\n\n## Group 1\n- [x] T1.1: a\n\n## Group 3\n- [ ] T2.1: c\n"
         );
     }
 
@@ -2492,8 +2492,8 @@ mod tests {
 
     #[test]
     fn renumber_pending_keeps_progress_tokens_headings_prose_and_malformed_lines() {
-        let text = "# T\r\n- [x] T1.1: a\r\n## Phase 2\n- [ ] T3.2: [RP.BR!] b\r\nprose\n- [ ] no id\n- [X] T9.9: up\n\n## Phase 4\n  - [ ] H5.4: [RP.BR!] human\n- [ ] 5.9: last";
-        let want = "# T\r\n- [x] T1.1: a\r\n## Phase 2\n- [ ] T2.1: [RP.BR!] b\r\nprose\n- [ ] no id\n- [X] T9.9: up\n\n## Phase 4\n  - [ ] H3.1: [RP.BR!] human\n- [ ] 3.2: last";
+        let text = "# T\r\n- [x] T1.1: a\r\n## Group 2\n- [ ] T3.2: [RP.BR!] b\r\nprose\n- [ ] no id\n- [X] T9.9: up\n\n## Group 4\n  - [ ] H5.4: [RP.BR!] human\n- [ ] 5.9: last";
+        let want = "# T\r\n- [x] T1.1: a\r\n## Group 2\n- [ ] T2.1: [RP.BR!] b\r\nprose\n- [ ] no id\n- [X] T9.9: up\n\n## Group 4\n  - [ ] H3.1: [RP.BR!] human\n- [ ] 3.2: last";
         assert_eq!(renumber_pending(text, None), want);
     }
 

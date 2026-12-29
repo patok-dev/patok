@@ -138,7 +138,7 @@ enum TileStatus {
   TILE_STATUS_DONE = 3;
 }
 
-// One provider's model discovery state (SPEC Phase 4). The zero value is
+// One provider's model discovery state. The zero value is
 // NOT_DISCOVERED, so an unset field means discovery never ran.
 enum ModelCatalogStatus {
   MODEL_CATALOG_STATUS_NOT_DISCOVERED = 0;

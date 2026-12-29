@@ -14,7 +14,7 @@ use patok_providers::ProviderKind;
 use patok_providers::mock::{MockProvider, Step};
 use support::{Fixture, collect_until, is_phase_startup};
 
-const TASKS: &str = "# Tasks\n\n## Phase 1\n- [ ] T1.1: add the greeting file\n";
+const TASKS: &str = "# Tasks\n\n## Group 1\n- [ ] T1.1: add the greeting file\n";
 
 /// The (value, timing) the engine broadcast for `field`, if it did.
 fn config_change(events: &[EngineEvent], field: &str) -> Option<(SettingValue, ApplyTiming)> {

@@ -244,7 +244,7 @@ pub fn split_id(rest: &str) -> Option<(&str, Option<char>, &str)> {
 mod tests {
     use super::*;
 
-    const FILE: &str = "# Tasks\n\nSome prose.\n\n## Phase 1\n- [x] T1.1: first thing done\n- [ ] T1.2: second thing pending\n  - [ ] 1.3: bare id, indented\n- [ ] no id here\n- [X] T9.9: uppercase is ignored\n";
+    const FILE: &str = "# Tasks\n\nSome prose.\n\n## Group 1\n- [x] T1.1: first thing done\n- [ ] T1.2: second thing pending\n  - [ ] 1.3: bare id, indented\n- [ ] no id here\n- [X] T9.9: uppercase is ignored\n";
 
     #[test]
     fn parses_task_lines_only() {

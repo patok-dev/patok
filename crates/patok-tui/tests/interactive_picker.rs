@@ -17,7 +17,7 @@ use tempfile::TempDir;
 
 use support::{draw, mouse, press};
 
-const TASKS: &str = "## Phase 1\n- [ ] T1.1: scaffold the workspace\n";
+const TASKS: &str = "## Group 1\n- [ ] T1.1: scaffold the workspace\n";
 const WARNING: &str = "⚠ A build is running; the session shares its files.";
 
 fn app() -> App {

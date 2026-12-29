@@ -19,7 +19,7 @@ use ratatui::backend::TestBackend;
 
 use support::{ctrl, draw, draw_buffer, draw_buffer_of, mouse, press, snapshot};
 
-const TASKS: &str = "## Phase 1\n- [x] T1.1: scaffold the workspace\n- [ ] T1.2: add the parser for task files\n- [ ] T1.3: wire the engine to the shell\n";
+const TASKS: &str = "## Group 1\n- [x] T1.1: scaffold the workspace\n- [ ] T1.2: add the parser for task files\n- [ ] T1.3: wire the engine to the shell\n";
 
 fn app() -> App {
     support::app(TASKS, "", BTreeMap::new(), None)
@@ -569,7 +569,7 @@ fn the_rail_follows_the_terminal_width() {
 #[test]
 fn a_snapshot_profile_starts_the_first_row_with_profile() {
     let app = App::new(
-        support::snapshot("## Phase 1\n- [ ] T1.1: x\n")
+        support::snapshot("## Group 1\n- [ ] T1.1: x\n")
             .profile(Some("cheap"))
             .build(),
         "0.1.0".into(),
@@ -583,7 +583,7 @@ fn a_snapshot_profile_starts_the_first_row_with_profile() {
 #[test]
 fn a_twelve_char_profile_shows_as_truncated() {
     let app = App::new(
-        support::snapshot("## Phase 1\n- [ ] T1.1: x\n")
+        support::snapshot("## Group 1\n- [ ] T1.1: x\n")
             .profile(Some("twelve-chars"))
             .build(),
         "0.1.0".into(),
@@ -616,7 +616,7 @@ fn profiles_changed_with_active_updates_the_rail() {
 #[test]
 fn profiles_changed_with_none_removes_the_profile_segment() {
     let mut app = App::new(
-        support::snapshot("## Phase 1\n- [ ] T1.1: x\n")
+        support::snapshot("## Group 1\n- [ ] T1.1: x\n")
             .profile(Some("cheap"))
             .build(),
         "0.1.0".into(),
@@ -643,7 +643,7 @@ fn a_snapshot_profile_wins_over_replayed_event() {
         Snapshot {
             project_dir: "/home/user/demo".into(),
             phase: Phase::Startup,
-            tasks: task::parse("## Phase 1\n- [ ] T1.1: x\n"),
+            tasks: task::parse("## Group 1\n- [ ] T1.1: x\n"),
             current_task: None,
             planning: false,
             discovering: false,
@@ -2693,7 +2693,7 @@ mod dialog {
         });
         app.apply(EngineEvent::TasksChanged {
             tasks: task::parse(&format!(
-                "{TASKS}## Phase 2\n- [ ] T2.1: login page\n- [ ] T2.2: logout button\n"
+                "{TASKS}## Group 2\n- [ ] T2.1: login page\n- [ ] T2.2: logout button\n"
             )),
         });
         app.apply(EngineEvent::PlanningChanged { planning: false });

@@ -17,7 +17,7 @@ use patok_providers::mock::{MockProvider, Step};
 use support::{Fixture, collect_until, is_phase_startup};
 
 const TASKS: &str =
-    "# Tasks\n\n## Phase 1\n- [ ] T1.1: add the greeting file\n- [ ] T1.2: fix the second task\n";
+    "# Tasks\n\n## Group 1\n- [ ] T1.1: add the greeting file\n- [ ] T1.2: fix the second task\n";
 
 /// A plan that passes the plan gate (T9.1).
 const VALID_PLAN: &str = "## File Operations\nCreate greeting.txt with hello.\n\n## Verification\nThe file contains hello.";
@@ -1049,7 +1049,7 @@ async fn a_builder_session_end_carries_the_agent_type_and_duration_to_an_attache
 async fn planner_and_discovery_runs_push_their_own_finished_events() {
     // The append-tasks planner: one finished event before the planning end.
     let fixture = Fixture::new(TASKS);
-    let after = format!("{TASKS}\n## Phase 2\n- [ ] T2.1: first added\n");
+    let after = format!("{TASKS}\n## Group 2\n- [ ] T2.1: first added\n");
     let provider = planner_writing(&after);
     let engine = fixture.engine(provider);
     let mut attachment = engine.attach().unwrap();
@@ -1218,7 +1218,7 @@ async fn agent_runs_push_their_starting_event_before_any_output() {
     // The append-tasks planner run: its starting line lands before the
     // planning flag flips and before any planner output.
     let fixture = Fixture::new(TASKS);
-    let after = format!("{TASKS}\n## Phase 2\n- [ ] T2.1: first added\n");
+    let after = format!("{TASKS}\n## Group 2\n- [ ] T2.1: first added\n");
     let provider = planner_writing(&after);
     let engine = fixture.engine(provider);
     let mut attachment = engine.attach().unwrap();
@@ -1549,7 +1549,7 @@ async fn remove_task_refuses_the_running_task_and_removes_a_pending_one_mid_buil
     );
 }
 
-const THREE_TASKS: &str = "# Tasks\n\n## Phase 1\n- [ ] T1.1: add the greeting file\n- [ ] T1.2: fix the second task\n- [ ] T1.3: polish the third task\n";
+const THREE_TASKS: &str = "# Tasks\n\n## Group 1\n- [ ] T1.1: add the greeting file\n- [ ] T1.2: fix the second task\n- [ ] T1.3: polish the third task\n";
 
 /// The description of task `id` in the last `TasksChanged` of `events`.
 fn changed_description(events: &[EngineEvent], id: &str) -> String {
@@ -1732,7 +1732,7 @@ async fn move_task_refuses_completed_and_missing_tasks() {
     assert_eq!(fixture.tasks_file(), original);
 }
 
-const GROUPS: &str = "# Tasks\n\n## Phase 1\n- [ ] T1.1: add the greeting file\n\n## Phase 2\n- [ ] T2.1: fix the second task\n- [ ] T2.2: polish the third task\n\n## Phase 3\n- [ ] T3.1: write the fourth task\n";
+const GROUPS: &str = "# Tasks\n\n## Group 1\n- [ ] T1.1: add the greeting file\n\n## Group 2\n- [ ] T2.1: fix the second task\n- [ ] T2.2: polish the third task\n\n## Group 3\n- [ ] T3.1: write the fourth task\n";
 
 /// The (id, description) pairs, in order, of the last `TasksChanged` of `events`.
 fn changed_tasks(events: &[EngineEvent]) -> Vec<(String, String)> {
@@ -1805,7 +1805,7 @@ async fn indent_and_outdent_renumber_pending_tasks_and_refuse_the_running_group_
     assert!(
         after.contains("- [ ] T3.1: polish the third task\n- [ ] T3.2: write the fourth task\n")
     );
-    assert!(!after.contains("## Phase 3"));
+    assert!(!after.contains("## Group 3"));
     let events = collect_until(&mut attachment.events, |e| {
         matches!(e, EngineEvent::TasksChanged { .. })
     })
@@ -1827,7 +1827,7 @@ async fn indent_and_outdent_renumber_pending_tasks_and_refuse_the_running_group_
 #[tokio::test]
 async fn indent_and_outdent_refuse_completed_first_group_missing_and_empty_ids() {
     let original =
-        "# Tasks\n\n## Phase 1\n- [x] T1.1: a\n- [ ] T1.2: b\n\n## Phase 2\n- [ ] T2.1: c\n";
+        "# Tasks\n\n## Group 1\n- [x] T1.1: a\n- [ ] T1.2: b\n\n## Group 2\n- [ ] T2.1: c\n";
     let fixture = Fixture::new(original);
     let engine = fixture.engine(MockProvider::new(vec![]));
 
@@ -1864,7 +1864,7 @@ async fn indent_and_outdent_refuse_completed_first_group_missing_and_empty_ids()
 #[tokio::test]
 async fn indent_task_refuses_joining_a_completed_group() {
     let original =
-        "# Tasks\n\n## Phase 1\n- [x] T1.1: a\n\n## Phase 2\n- [ ] T2.1: b\n- [ ] T2.2: c\n";
+        "# Tasks\n\n## Group 1\n- [x] T1.1: a\n\n## Group 2\n- [ ] T2.1: b\n- [ ] T2.2: c\n";
     let fixture = Fixture::new(original);
     let engine = fixture.engine(MockProvider::new(vec![]));
 
@@ -2277,10 +2277,10 @@ async fn an_edited_task_file_is_picked_up_and_broadcast() {
 async fn startup_cleanup_prunes_old_completed_tasks_and_broadcasts_the_list() {
     // Groups 1 to 4 are finished (seven checked lines), group 5 is pending
     // and last: the two oldest checked lines go, the newest five stay.
-    let seed = "# Tasks\n\n## Phase 1\n- [x] T1.1: old one\n- [x] T1.2: old two\n\
-                ## Phase 2\n- [x] T2.1: old three\n- [x] T2.2: old four\n- [x] T3.1: old five\n\
-                ## Phase 3\n- [x] T4.1: old six\n- [x] T4.2: old seven\n\
-                ## Phase 4\n- [ ] T5.1: still to do\n";
+    let seed = "# Tasks\n\n## Group 1\n- [x] T1.1: old one\n- [x] T1.2: old two\n\
+                ## Group 2\n- [x] T2.1: old three\n- [x] T2.2: old four\n- [x] T3.1: old five\n\
+                ## Group 3\n- [x] T4.1: old six\n- [x] T4.2: old seven\n\
+                ## Group 4\n- [ ] T5.1: still to do\n";
     let fixture = Fixture::new(seed);
     let engine = fixture.engine(MockProvider::new(vec![]));
     let mut attachment = engine.attach().unwrap();
@@ -2299,14 +2299,14 @@ async fn startup_cleanup_prunes_old_completed_tasks_and_broadcasts_the_list() {
     assert_eq!(ids, ["T2.1", "T2.2", "T3.1", "T4.1", "T4.2", "T5.1"]);
     // The file on disk: only the newest five completed lines plus the group
     // headers and the pending tail group, every kept line byte-identical.
-    // Phase 1 lost all its task lines, so its heading goes too (T79.1): no
+    // Group 1 lost all its task lines, so its heading goes too (T79.1): no
     // dangling heading over an empty section.
     let file = fixture.tasks_file();
     assert_eq!(
         file,
-        "# Tasks\n\n## Phase 2\n- [x] T2.1: old three\n- [x] T2.2: old four\n- [x] T3.1: old five\n\
-          ## Phase 3\n- [x] T4.1: old six\n- [x] T4.2: old seven\n\
-          ## Phase 4\n- [ ] T5.1: still to do\n"
+        "# Tasks\n\n## Group 2\n- [x] T2.1: old three\n- [x] T2.2: old four\n- [x] T3.1: old five\n\
+          ## Group 3\n- [x] T4.1: old six\n- [x] T4.2: old seven\n\
+          ## Group 4\n- [ ] T5.1: still to do\n"
     );
     // A second run on the cleaned file rewrites nothing and emits no event.
     engine.cleanup_completed_tasks().await;
@@ -2454,7 +2454,7 @@ async fn a_planner_session_appends_valid_tasks_and_the_queue_reconciles() {
         Step::WriteFile {
             path: PathBuf::from("TASKS.md"),
             contents: format!(
-                "{TASKS}\n## Phase 2\n- [ ] T2.1: first added\n- [ ] T2.2: second added\n"
+                "{TASKS}\n## Group 2\n- [ ] T2.1: first added\n- [ ] T2.2: second added\n"
             ),
         },
     ]);
@@ -2520,7 +2520,7 @@ async fn a_planner_session_appends_valid_tasks_and_the_queue_reconciles() {
 async fn a_planner_may_append_t_tasks_to_a_file_with_h_and_d_lines() {
     let tasks = "# Tasks\n- [x] H1.1: human task\n- [ ] D1.1: discovery\n- [ ] T1.1: build\n";
     let fixture = Fixture::new(tasks);
-    let after = format!("{tasks}\n## Phase 2\n- [ ] T2.1: added\n");
+    let after = format!("{tasks}\n## Group 2\n- [ ] T2.1: added\n");
     let engine = fixture.engine(planner_writing(&after));
     let mut attachment = engine.attach().unwrap();
 
@@ -2549,7 +2549,7 @@ async fn a_planner_may_append_t_tasks_to_a_file_with_h_and_d_lines() {
 /// task the planner appends there is accepted without opening a new group.
 #[tokio::test]
 async fn a_planner_joins_a_partly_done_last_group() {
-    let tasks = "# Tasks\n\n## Phase 1\n- [x] T1.1: setup\n\n## Phase 2\n- [x] T2.1: done part\n- [ ] T2.2: pending part\n";
+    let tasks = "# Tasks\n\n## Group 1\n- [x] T1.1: setup\n\n## Group 2\n- [x] T2.1: done part\n- [ ] T2.2: pending part\n";
     let fixture = Fixture::new(tasks);
     let after = format!("{tasks}- [ ] T2.3: joins the group\n");
     let provider = planner_writing(&after);
@@ -2588,9 +2588,9 @@ async fn a_planner_joins_a_partly_done_last_group() {
 /// and the task the planner appends under that new group is accepted.
 #[tokio::test]
 async fn a_planner_opens_a_new_group_after_a_fully_done_last_group() {
-    let tasks = "# Tasks\n\n## Phase 1\n- [x] T1.1: setup\n\n## Phase 2\n- [x] T2.1: done\n- [x] T2.2: also done\n";
+    let tasks = "# Tasks\n\n## Group 1\n- [x] T1.1: setup\n\n## Group 2\n- [x] T2.1: done\n- [x] T2.2: also done\n";
     let fixture = Fixture::new(tasks);
-    let after = format!("{tasks}\n## Phase 3\n- [ ] T3.1: opens a new group\n");
+    let after = format!("{tasks}\n## Group 3\n- [ ] T3.1: opens a new group\n");
     let provider = planner_writing(&after);
     let engine = fixture.engine(provider.clone());
     let mut attachment = engine.attach().unwrap();
@@ -2770,7 +2770,7 @@ fn research_report_file(fixture: &Fixture, stem: &str) -> String {
 async fn a_bootstrap_queue_creation_run_is_a_research_session_whose_tasks_validate() {
     let fixture = Fixture::new(TASKS);
     let provider = queue_research_writing(
-        &format!("{TASKS}\n## Phase 2\n- [ ] T2.1: first added\n- [ ] T2.2: second added\n"),
+        &format!("{TASKS}\n## Group 2\n- [ ] T2.1: first added\n- [ ] T2.2: second added\n"),
         "1. What does the project build?\nIt builds the greeting file.",
     );
     let engine = fixture.engine(provider.clone());

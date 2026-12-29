@@ -20,7 +20,7 @@ use patok_tui::{Action, App, Modal};
 
 use support::{draw, mouse, press};
 
-const TASKS: &str = "## Phase 1\n- [ ] T1.1: scaffold the workspace\n";
+const TASKS: &str = "## Group 1\n- [ ] T1.1: scaffold the workspace\n";
 
 fn app() -> App {
     support::app(TASKS, "claude", BTreeMap::new(), Some(true))

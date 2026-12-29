@@ -12,7 +12,7 @@ use patok_engine::Engine;
 use patok_providers::mock::MockProvider;
 use support::Fixture;
 
-const TASKS: &str = "# Tasks\n\n## Phase 1\n- [ ] T1.1: add the greeting file\n";
+const TASKS: &str = "# Tasks\n\n## Group 1\n- [ ] T1.1: add the greeting file\n";
 
 #[tokio::test]
 async fn meta_json_exists_while_serving_and_is_gone_after_shutdown() {

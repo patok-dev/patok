@@ -19,7 +19,7 @@ use tokio::sync::mpsc::Receiver;
 
 use support::{draw, mouse, press};
 
-const TASKS: &str = "## Phase 1\n- [ ] T1.1: scaffold the workspace\n";
+const TASKS: &str = "## Group 1\n- [ ] T1.1: scaffold the workspace\n";
 
 struct Fixture {
     app: App,

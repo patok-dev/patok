@@ -21,7 +21,7 @@ use ratatui::backend::TestBackend;
 
 use support::{ctrl, draw, mouse, press};
 
-const TASKS: &str = "## Phase 1\n- [ ] T1.1: scaffold the workspace\n";
+const TASKS: &str = "## Group 1\n- [ ] T1.1: scaffold the workspace\n";
 
 /// The engine-reported readout the overlay renders from.
 fn readout() -> BTreeMap<String, SettingValue> {

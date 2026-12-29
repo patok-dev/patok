@@ -944,7 +944,7 @@ async fn adding_tasks_through_the_dialog_shows_planner_output_and_the_new_tasks(
         }),
         Step::WriteFile {
             path: "TASKS.md".into(),
-            contents: "- [ ] T1.1: add hello\n\n## Phase 2\n- [ ] T2.1: write the greeting tests\n"
+            contents: "- [ ] T1.1: add hello\n\n## Group 2\n- [ ] T2.1: write the greeting tests\n"
                 .into(),
         },
         Step::Event(AgentEvent::Result {
