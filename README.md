@@ -99,8 +99,12 @@ trimmed, with empty/absent meaning the provider default.
 **Layering:** A higher layer replaces the entire list; an empty array `[]` clears it.
 
 Note: Review, discovery and queue-creation extra agents run today (through `discovery_extra_agents` and `research_extra_agents`). With 2+ agents configured for the research (per-task, groupwise and queue creation), plan or discovery steps, all run in parallel as read-only proposers returning proposals as their final message, then agent 1 runs again as orchestrator with every proposal and is the only one that appends. For discovery and queue creation, it alone appends. Failed agents are skipped. If all fail or the orchestrator fails, research continues without a report and planning fails the task. Research and plan member files get `-N`, and only unsuffixed reports are reused. The add-tasks planner still runs a single agent.
-The settings overlay's Agents section shows one summary row per role (`provider/model` for
-each agent, joined with ` · `). Enter, Space or a click opens the role's dialog, which lists
+The settings overlay's sections are, in order: **General** (run mode and the Agent profile
+row), **Research**, **Planner**, **Builder**, **Reviewer**, **Discovery**, **Timeouts and
+pauses**, **Git**, **History** and **Display and theme**. Each role section starts with an
+`agents` row -- one summary row per role (`provider/model` for each agent, joined with
+` · `); the section header and the dialog's title carry the role's name. Enter, Space or a
+click on the `agents` row opens the role's dialog, which lists
 the role's agents: Left/Right (or h/l) cycle the focused agent's provider, resetting its
 model to the provider default, and Enter opens the model picker for that agent. "+ Add agent"
 (Enter or a click on the entry) appends an agent with the first installed provider whose
@@ -113,7 +117,7 @@ another agent uses, and a duplicate picker or custom model choice is refused wit
 leaving the value unchanged. Saving goes to `config.local.toml`; a row whose value is
 overridden by the project file is read-only and names its source.
 
-The Agents section's first row is **Profile**, showing the selected profile as `‹ name ›`
+The General section's **Agent profile** row shows the selected profile as `‹ name ›`
 (`‹ default ›` when unset). Left/Right (or h/l) cycle `default` followed by every defined
 profile, wrapping, and switch at once through the engine's profile command -- not as a
 draft, so with unsaved changes the switch is refused with "Save or discard the drafted
@@ -358,7 +362,7 @@ fails the current task and saves nothing.
 
 Enable either option in the settings overlay: add `groupwise_research = true` or
 `groupwise_plan = true` under `[daemon]` in your config, or toggle them in the
-overlay's Pipeline section.
+overlay's Research and Planner sections.
 
 ## Agent tabs
 

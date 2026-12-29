@@ -7,26 +7,26 @@ expression: screen
 │no output yet                                                                                     │
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
-│    │  ▾ Agents                                                                             █│    │
-│    │      Profile    ‹ default ›                                                           █│    │
-└────│      Research   claude/sonnet                                                         █│────┘
-┌ Tas│      Planner    claude/opus                                                           █│────┐
-│○ T1│      Builder    claude/opus                                                           █│    │
-│    │      Reviewer   claude/sonnet                                                         █│    │
-│    │      Discovery  claude/opus                                                           █│    │
-│    │  ▾ Pipeline                                                                           █│    │
+│    │  ▾ General                                                                            █│    │
 │    │      run mode  ‹ sprint ›                                                             █│    │
+└────│      Agent profile  ‹ default ›                                                       █│────┘
+┌ Tas│  ▾ Research                                                                           █│────┐
+│○ T1│      agents  claude/sonnet                                                            █│    │
+│    │      [ ] skip research for simple                                                     █│    │
+│    │      [ ] groupwise research                                                           █│    │
+│    │  ▾ Planner                                                                            █│    │
+│    │      agents  claude/opus                                                              ││    │
 │    │▶     [x] plan enabled                                                                 ││    │
-│    │      [ ] skip research for simple                                                     ││    │
+│    │      [ ] groupwise plan                                                               ││    │
+│    │  ▾ Builder                                                                            ││    │
+│    │      agents  claude/opus                                                              ││    │
+│    │  ▾ Reviewer                                                                           ││    │
+│    │      agents  claude/sonnet                                                            ││    │
+│    │      [ ] review in loop                                                               ││    │
 │    │      [ ] skip review for simple                                                       ││    │
 │    │      review confidence threshold  5                                                   ││    │
-│    │      review multipass threshold  8                                                    ││    │
-│    │      [ ] groupwise research                                                           ││    │
-│    │      [ ] groupwise plan                                                               ││    │
 │    │      [ ] groupwise review                                                             ││    │
-│    │      [ ] review in loop                                                               ││    │
-│    │      review task severity  ‹ high ›                                                   ││    │
-│    │      review fix rounds  (not set)                                                     ││    │
+│    │      review multipass threshold  8                                                    ││    │
 │    │┌──────────────────────────────────── plan enabled ────────────────────────────────────┐│    │
 │    ││Whether a plan session runs before each builder session.                              ││    │
 │    ││                                                                                      ││    │

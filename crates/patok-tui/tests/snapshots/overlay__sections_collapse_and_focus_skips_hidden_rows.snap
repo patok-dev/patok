@@ -7,22 +7,22 @@ expression: screen
 │no output yet                                                                                     │
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
-│    │      Discovery  claude/opus                                                           ││    │
-│    │  ▾ Pipeline                                                                           ││    │
-└────│      run mode  ‹ sprint ›                                                             ││────┘
-┌ Tas│      [ ] plan enabled                                                                 █│────┐
-│○ T1│      [ ] skip research for simple                                                     █│    │
-│    │      [ ] skip review for simple                                                       █│    │
-│    │      review confidence threshold  5                                                   █│    │
-│    │      review multipass threshold  8                                                    █│    │
-│    │      [ ] groupwise research                                                           █│    │
-│    │      [ ] groupwise plan                                                               █│    │
+│    │      agents  claude/opus                                                              ││    │
+│    │  ▾ Reviewer                                                                           ││    │
+└────│      agents  claude/sonnet                                                            ││────┘
+┌ Tas│      [ ] review in loop                                                               ││────┐
+│○ T1│      [ ] skip review for simple                                                       ││    │
+│    │      review confidence threshold  5                                                   ││    │
 │    │      [ ] groupwise review                                                             █│    │
-│    │      [ ] review in loop                                                               █│    │
+│    │      review multipass threshold  8                                                    █│    │
+│    │      confidence threshold  0.5                                                        █│    │
 │    │      review task severity  ‹ high ›                                                   █│    │
 │    │      review fix rounds  (not set)                                                     █│    │
-│    │      confidence threshold  0.5                                                        ││    │
-│    │▶ ▸ Timeouts and pauses                                                                ││    │
+│    │  ▾ Discovery                                                                          █│    │
+│    │      agents  claude/opus                                                              █│    │
+│    │      discovery cooldown  300                                                          █│    │
+│    │      discovery cooldown cap  1800                                                     █│    │
+│    │▶ ▸ Timeouts and pauses                                                                █│    │
 │    │  ▾ Git                                                                                ││    │
 │    │      [ ] auto-push enabled                                                            ││    │
 │    │      auto-push remote  (not set)                                                      ││    │

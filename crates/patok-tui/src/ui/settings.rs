@@ -123,7 +123,7 @@ pub(crate) fn render_settings_overlay(frame: &mut Frame, app: &App) {
             )),
             status_line,
         ),
-        // The engine and shell versions left the Agents section: while no
+        // The engine and shell versions left the role sections: while no
         // status message shows, they render as a muted line here, at the
         // bottom of the window (SPEC section 8).
         None => frame.render_widget(
@@ -354,13 +354,12 @@ pub(super) fn settings_row_line(
             match row.kind {
                 FieldKind::Role(role) => role_row_line(app, row, role, &row_marker, width),
                 FieldKind::Profile => {
-                    // The Profile row (T8.3): the selected profile in cycle
-                    // markers, `default` when unset, in the section's aligned
-                    // label column. Overridden, it drops the markers and names
-                    // its source, like the other read-only rows.
+                    // The Agent profile row (T8.3): the selected profile in
+                    // cycle markers, `default` when unset. Overridden, it
+                    // drops the markers and names its source, like the other
+                    // read-only rows.
                     let name = app.profile.as_deref().unwrap_or("default");
-                    let label_width = agents_label_width();
-                    let prefix = format!("{row_marker}{:<label_width$}  ", row.label);
+                    let prefix = format!("{row_marker}{}  ", row.label);
                     let label = if is_overridden {
                         format!("{prefix}{name}{suffix}")
                     } else {
@@ -481,24 +480,12 @@ fn fitted_summary(parts: &[String], avail: usize) -> String {
     format!("+{}", parts.len()).chars().take(avail).collect()
 }
 
-/// The Agents section's aligned label column width: the widest of the role
-/// titles and the Profile row's label, so every row of the section lines up
-/// as in the SPEC mock.
-fn agents_label_width() -> usize {
-    ROLES
-        .iter()
-        .map(|role| role.title.chars().count())
-        .chain(std::iter::once("Profile".chars().count()))
-        .max()
-        .unwrap_or(0)
-}
-
-/// One role summary row of the Agents section (SPEC section 8): the role
-/// title in the section's aligned label column, then every agent's
-/// `provider/model` summary joined with ` · ` (drafted values first), truncated
-/// to end in `+N` when too long. When any of the role's three keys is
-/// overridden, a `[set by <source>]` suffix names each distinct source once,
-/// and its width is reserved before the summary is truncated.
+/// One role summary row of a role section (SPEC section 11): the `agents`
+/// label, then every agent's `provider/model` summary joined with ` · `
+/// (drafted values first), truncated to end in `+N` when too long. When any
+/// of the role's three keys is overridden, a `[set by <source>]` suffix names
+/// each distinct source once, and its width is reserved before the summary is
+/// truncated.
 fn role_row_line(
     app: &App,
     row: &Row,
@@ -507,9 +494,7 @@ fn role_row_line(
     width: usize,
 ) -> Line<'static> {
     let spec = &ROLES[role];
-    // The labels align in one column, as in the SPEC mock.
-    let label_width = agents_label_width();
-    let prefix = format!("{row_marker}{:<label_width$}  ", row.label);
+    let prefix = format!("{row_marker}{}  ", row.label);
     // The override sources of the role's three keys, each distinct source once.
     let mut sources: Vec<&str> = Vec::new();
     for key in [Some(spec.provider), Some(spec.model), spec.extras]

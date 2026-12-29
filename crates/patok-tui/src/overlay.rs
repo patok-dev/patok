@@ -10,13 +10,14 @@
 //! directly by the shell). The help box (T85.1) carries no text of its own: it
 //! routes the focused entry through the owning schema's registry in `patok-config`.
 //!
-//! The Agents section (SPEC section 8) is the one part of the row model that is
-//! not one row per registry key: it carries the Profile row
-//! ([`FieldKind::Profile`], a selector that switches at once through the
-//! engine's profile command rather than drafting) and one summary row per role
-//! ([`FieldKind::Role`]), and the role's dialog ([`crate::agents`]) edits the
-//! role's whole agent list as drafts on the `<role>_provider`, `<role>_model`
-//! and `<role>_extra_agents` keys. [`SettingsOverlay::pending`] expands a role
+//! The role sections (SPEC section 11) are the one part of the row model that
+//! is not one row per registry key: the General section carries the Agent
+//! profile row ([`FieldKind::Profile`], a selector that switches at once
+//! through the engine's profile command rather than drafting) and each role
+//! section carries one summary row per role ([`FieldKind::Role`]), and the
+//! role's dialog ([`crate::agents`]) edits the role's whole agent list as
+//! drafts on the `<role>_provider`, `<role>_model` and
+//! `<role>_extra_agents` keys. [`SettingsOverlay::pending`] expands a role
 //! row back into those keys, so a draft with no row of its own is still saved.
 
 use std::cell::Cell;
@@ -66,11 +67,11 @@ pub enum FieldKind {
     Number(Number),
     /// Free text edited inline; the empty string clears an optional field.
     Text,
-    /// A role summary row of the Agents section (SPEC section 8): Enter, Space
+    /// A role summary row of a role section (SPEC section 11): Enter, Space
     /// or a click opens the role's dialog, which edits the role's agents. The
     /// index addresses [`ROLES`]; the row's key is the role's provider key.
     Role(usize),
-    /// The Profile row of the Agents section (T8.3): it shows the selected
+    /// The Agent profile row of the General section (T8.3): it shows the selected
     /// profile and Left/Right (h/l) switch it at once through the engine's
     /// profile command -- a selector, never a draft, so it is absent from
     /// [`SettingsOverlay::pending`]. Its key is `profile`, which is a
@@ -112,13 +113,14 @@ pub struct Section {
 // build if a row, a mapper arm or an editor kind disagrees with the registry.
 // Deliberate exclusions: the composite key (`stages` -- no single-value
 // editor) and `agent_pane_split` (the TUI has a fixed split and no dragging).
-// The Agents section is the exception to one-row-per-key: its Profile row is
-// the `profile` selector (not a `DAEMON_FIELDS` key, so the drift test ignores
-// it) and its five role rows stand for the fifteen `<role>_provider` /
-// `<role>_model` / `<role>_extra_agents` keys (the builder has no extras),
-// which the drift test and [`SettingsOverlay::pending`] expand back out of
-// each role row. The engine and shell versions left the section: they render
-// as a muted line in the overlay's status line while no status message shows.
+// The role sections are the exception to one-row-per-key: the General
+// section's Agent profile row is the `profile` selector (not a
+// `DAEMON_FIELDS` key, so the drift test ignores it) and the five role rows
+// stand for the fifteen `<role>_provider` / `<role>_model` /
+// `<role>_extra_agents` keys (the builder has no extras), which the drift
+// test and [`SettingsOverlay::pending`] expand back out of each role row.
+// The engine and shell versions left the sections: they render as a muted
+// line in the overlay's status line while no status message shows.
 
 /// The overlay editor kind the core registry kind calls for: the one mapping from
 /// the field table's kind to the row model's editor, shared by [`daemon_row`] below
@@ -136,8 +138,8 @@ pub(crate) fn overlay_kind(kind: &CoreFieldKind) -> FieldKind {
         CoreFieldKind::Composite | CoreFieldKind::Selector => {
             unreachable!("composite keys are not registry fields")
         }
-        // The agent-list keys have no row of their own since the Agents
-        // section became one summary row per role; the role rows expand into
+        // The agent-list keys have no row of their own since the role
+        // sections became one summary row per role; the role rows expand into
         // them (see [`SettingsOverlay::pending`]), so no `daemon_row` is ever
         // built from an Agents key.
         CoreFieldKind::Agents => {
@@ -161,42 +163,72 @@ fn daemon_row(key: &'static str) -> Row {
     }
 }
 
-/// The Agents section (SPEC section 8): the Profile row first, then one
-/// summary row per role in [`ROLES`] order. A role row's key is the role's
-/// provider key (its help text and its draft lookups route through it); the
-/// row stands for all three of the role's keys. The Profile row's key is
-/// `profile`, the selector field whose help the row routes through.
-static AGENTS_SECTION: LazyLock<Vec<Row>> = LazyLock::new(|| {
-    let mut rows = vec![Row {
-        key: "profile",
-        label: "Profile",
-        schema: Schema::Daemon,
-        kind: FieldKind::Profile,
-    }];
-    rows.extend(ROLES.iter().enumerate().map(|(index, spec)| Row {
-        key: spec.provider,
-        label: spec.title,
+/// One role summary row of a role section (SPEC section 11): the row that
+/// opens the role's dialog. Its key is the role's provider key (its help text
+/// and its draft lookups route through it) and it stands for all three of the
+/// role's keys; its label is `agents` -- the section header and the dialog's
+/// title carry the role's name.
+fn role_row(index: usize) -> Row {
+    Row {
+        key: ROLES[index].provider,
+        label: "agents",
         schema: Schema::Daemon,
         kind: FieldKind::Role(index),
-    }));
-    rows
-});
+    }
+}
 
-static PIPELINE_SECTION: LazyLock<Vec<Row>> = LazyLock::new(|| {
+/// The General section (SPEC section 11): how a run proceeds, then the Agent
+/// profile row -- the `profile` selector field whose help the row routes
+/// through.
+static GENERAL_SECTION: LazyLock<Vec<Row>> = LazyLock::new(|| {
     vec![
         daemon_row("run_mode"),
-        daemon_row("plan_enabled"),
+        Row {
+            key: "profile",
+            label: "Agent profile",
+            schema: Schema::Daemon,
+            kind: FieldKind::Profile,
+        },
+    ]
+});
+
+static RESEARCH_SECTION: LazyLock<Vec<Row>> = LazyLock::new(|| {
+    vec![
+        role_row(0),
         daemon_row("skip_research_for_simple"),
+        daemon_row("groupwise_research"),
+    ]
+});
+
+static PLANNER_SECTION: LazyLock<Vec<Row>> = LazyLock::new(|| {
+    vec![
+        role_row(1),
+        daemon_row("plan_enabled"),
+        daemon_row("groupwise_plan"),
+    ]
+});
+
+static BUILDER_SECTION: LazyLock<Vec<Row>> = LazyLock::new(|| vec![role_row(2)]);
+
+static REVIEWER_SECTION: LazyLock<Vec<Row>> = LazyLock::new(|| {
+    vec![
+        role_row(3),
+        daemon_row("review_in_loop"),
         daemon_row("skip_review_for_simple"),
         daemon_row("review_confidence_threshold"),
-        daemon_row("review_multipass_threshold"),
-        daemon_row("groupwise_research"),
-        daemon_row("groupwise_plan"),
         daemon_row("groupwise_review"),
-        daemon_row("review_in_loop"),
+        daemon_row("review_multipass_threshold"),
+        daemon_row("confidence_threshold"),
         daemon_row("review_task_severity"),
         daemon_row("review_fix_rounds"),
-        daemon_row("confidence_threshold"),
+    ]
+});
+
+static DISCOVERY_SECTION: LazyLock<Vec<Row>> = LazyLock::new(|| {
+    vec![
+        role_row(4),
+        daemon_row("discovery_cooldown_secs"),
+        daemon_row("discovery_cooldown_cap_secs"),
     ]
 });
 
@@ -208,8 +240,6 @@ static TIMEOUTS_SECTION: LazyLock<Vec<Row>> = LazyLock::new(|| {
         daemon_row("pause_between_cycles_secs"),
         daemon_row("engine_idle_timeout_secs"),
         daemon_row("adaptive_pauses"),
-        daemon_row("discovery_cooldown_secs"),
-        daemon_row("discovery_cooldown_cap_secs"),
     ]
 });
 
@@ -257,19 +287,43 @@ static DISPLAY_SECTION: LazyLock<Vec<Row>> = LazyLock::new(|| {
     ]
 });
 
-/// The overlay's sections in display order.
+/// The overlay's sections in display order (SPEC section 11).
 pub(crate) static SECTIONS: &[Section] = &[
     Section {
-        title: "Agents",
+        title: "General",
         expanded: true,
-        group: "agents",
-        rows: &AGENTS_SECTION,
+        group: "general",
+        rows: &GENERAL_SECTION,
     },
     Section {
-        title: "Pipeline",
+        title: "Research",
         expanded: true,
-        group: "pipeline",
-        rows: &PIPELINE_SECTION,
+        group: "research",
+        rows: &RESEARCH_SECTION,
+    },
+    Section {
+        title: "Planner",
+        expanded: true,
+        group: "planner",
+        rows: &PLANNER_SECTION,
+    },
+    Section {
+        title: "Builder",
+        expanded: true,
+        group: "builder",
+        rows: &BUILDER_SECTION,
+    },
+    Section {
+        title: "Reviewer",
+        expanded: true,
+        group: "reviewer",
+        rows: &REVIEWER_SECTION,
+    },
+    Section {
+        title: "Discovery",
+        expanded: true,
+        group: "discovery",
+        rows: &DISCOVERY_SECTION,
     },
     Section {
         title: "Timeouts and pauses",
@@ -351,17 +405,6 @@ pub fn header_fold(code: KeyCode, expanded: bool) -> Option<bool> {
 pub fn clamp_focus(focus: usize, len: usize) -> usize {
     focus.min(len.saturating_sub(1))
 }
-
-/// The sections' row groups in display order, read by
-/// [`SettingsOverlay::visible`]; parallel to [`SECTIONS`].
-static SECTION_ROWS: [&LazyLock<Vec<Row>>; 6] = [
-    &AGENTS_SECTION,
-    &PIPELINE_SECTION,
-    &TIMEOUTS_SECTION,
-    &GIT_SECTION,
-    &HISTORY_SECTION,
-    &DISPLAY_SECTION,
-];
 
 /// The unsaved-changes dialog's choices (Esc or q on a dirty overlay): what the
 /// three rows do, in the order they render.
@@ -682,10 +725,10 @@ impl SettingsOverlay {
     /// when the section is expanded.
     pub fn visible(&self) -> Vec<Entry<Row>> {
         let mut entries = Vec::new();
-        for (index, rows) in SECTION_ROWS.iter().enumerate() {
+        for (index, section) in SECTIONS.iter().enumerate() {
             entries.push(Entry::Header(index));
             if self.expanded.get(index).copied().unwrap_or(false) {
-                entries.extend(rows.iter().map(|row| Entry::Row(*row)));
+                entries.extend(section.rows.iter().map(|row| Entry::Row(*row)));
             }
         }
         entries
@@ -1250,8 +1293,12 @@ mod tests {
         assert_eq!(
             entries.len(),
             SECTIONS.len()
-                + AGENTS_SECTION.len()
-                + PIPELINE_SECTION.len()
+                + GENERAL_SECTION.len()
+                + RESEARCH_SECTION.len()
+                + PLANNER_SECTION.len()
+                + BUILDER_SECTION.len()
+                + REVIEWER_SECTION.len()
+                + DISCOVERY_SECTION.len()
                 + TIMEOUTS_SECTION.len()
                 + GIT_SECTION.len()
                 + HISTORY_SECTION.len()
@@ -1260,12 +1307,12 @@ mod tests {
         assert_eq!(entries[0], Entry::Header(0));
         // The list ends on the last real entry row, with no button after it.
         assert_eq!(*entries.last().unwrap(), Entry::Row(DISPLAY_SECTION[3]));
-        assert!(entries.contains(&Entry::Row(AGENTS_SECTION[0])));
+        assert!(entries.contains(&Entry::Row(GENERAL_SECTION[0])));
         assert!(entries.contains(&Entry::Row(GIT_SECTION[0])));
         assert!(entries.contains(&Entry::Row(DISPLAY_SECTION[0])));
         // A folded section contributes only its header.
         let mut overlay = overlay();
-        overlay.toggle_section(5);
+        overlay.toggle_section(9);
         assert!(
             overlay
                 .visible()
@@ -1275,30 +1322,101 @@ mod tests {
     }
 
     #[test]
-    fn the_agents_section_has_the_profile_row_then_one_role_row_per_role() {
-        let rows: Vec<&Row> = AGENTS_SECTION.iter().collect();
-        assert_eq!(rows.len(), 6);
-        let keys: Vec<&str> = rows.iter().map(|row| row.key).collect();
+    fn the_sections_match_the_spec_layout() {
+        let titles: Vec<&str> = SECTIONS.iter().map(|section| section.title).collect();
         assert_eq!(
-            keys,
+            titles,
             [
-                "profile",
-                "research_provider",
-                "planner_provider",
-                "builder_provider",
-                "reviewer_provider",
-                "discovery_provider",
+                "General",
+                "Research",
+                "Planner",
+                "Builder",
+                "Reviewer",
+                "Discovery",
+                "Timeouts and pauses",
+                "Git",
+                "History",
+                "Display and theme",
             ]
         );
-        assert!(matches!(rows[0].kind, FieldKind::Profile));
-        assert_eq!(rows[0].label, "Profile");
-        assert!(
-            rows[1..]
-                .iter()
-                .all(|row| matches!(row.kind, FieldKind::Role(_)))
+        let groups: Vec<&str> = SECTIONS.iter().map(|section| section.group).collect();
+        assert_eq!(
+            groups,
+            [
+                "general",
+                "research",
+                "planner",
+                "builder",
+                "reviewer",
+                "discovery",
+                "timeouts_and_pauses",
+                "git",
+                "learnings_history",
+                "display_and_theme",
+            ]
         );
-        let titles: Vec<&str> = SECTIONS.iter().map(|section| section.title).collect();
-        assert_eq!(titles[0], "Agents");
+        let keys = |index: usize| -> Vec<&str> {
+            SECTIONS[index].rows.iter().map(|row| row.key).collect()
+        };
+        assert_eq!(keys(0), ["run_mode", "profile"]);
+        assert_eq!(
+            keys(1),
+            [
+                "research_provider",
+                "skip_research_for_simple",
+                "groupwise_research"
+            ]
+        );
+        assert_eq!(
+            keys(2),
+            ["planner_provider", "plan_enabled", "groupwise_plan"]
+        );
+        assert_eq!(keys(3), ["builder_provider"]);
+        assert_eq!(
+            keys(4),
+            [
+                "reviewer_provider",
+                "review_in_loop",
+                "skip_review_for_simple",
+                "review_confidence_threshold",
+                "groupwise_review",
+                "review_multipass_threshold",
+                "confidence_threshold",
+                "review_task_severity",
+                "review_fix_rounds",
+            ]
+        );
+        assert_eq!(
+            keys(5),
+            [
+                "discovery_provider",
+                "discovery_cooldown_secs",
+                "discovery_cooldown_cap_secs"
+            ]
+        );
+        assert_eq!(
+            keys(6),
+            [
+                "agent_timeout_secs",
+                "pause_between_tasks_secs",
+                "pause_between_agents_secs",
+                "pause_between_cycles_secs",
+                "engine_idle_timeout_secs",
+                "adaptive_pauses",
+            ]
+        );
+        // The General section's second row is the profile selector, labelled
+        // "Agent profile"; each role section opens with its summary row,
+        // labelled "agents" (the header and the dialog title carry the role).
+        assert!(matches!(SECTIONS[0].rows[1].kind, FieldKind::Profile));
+        assert_eq!(SECTIONS[0].rows[1].label, "Agent profile");
+        for (index, section) in SECTIONS[1..=5].iter().enumerate() {
+            let row = section.rows[0];
+            assert!(matches!(row.kind, FieldKind::Role(role) if role == index));
+            assert_eq!(row.label, "agents");
+            assert_eq!(row.key, ROLES[index].provider);
+            assert_eq!(row.schema, Schema::Daemon);
+        }
         // No version rows anywhere in the model.
         assert!(
             SECTIONS
@@ -1326,21 +1444,21 @@ mod tests {
         // The overlay routes the focused entry through the same registries: a
         // fresh overlay focuses the first section's header, and a focused row
         // carries its own label and description. A role row uses its provider
-        // key's help.
+        // key's help and is labelled `agents`.
         let mut subject = overlay();
         assert_eq!(
             subject.focused_help().map(|(label, _)| label),
-            Some("Agents")
+            Some("General")
         );
         assert!(
             subject
                 .focused_help()
-                .is_some_and(|(_, text)| text.contains("provider"))
+                .is_some_and(|(_, text)| text.contains("agent profile"))
         );
         focus_field(&mut subject, "research_provider");
         assert_eq!(
             subject.focused_help().map(|(label, _)| label),
-            Some("Research")
+            Some("agents")
         );
         assert!(
             subject
@@ -1365,12 +1483,12 @@ mod tests {
         assert_eq!(overlay.focused(), Entry::Header(0));
         toggle_section(&mut overlay, &mut modals, 1);
         let entries = overlay.visible();
-        assert_eq!(entries.len(), full - PIPELINE_SECTION.len());
+        assert_eq!(entries.len(), full - RESEARCH_SECTION.len());
         // Focus clamps into range and never lands on a hidden row.
         overlay.focus = usize::MAX / 2;
         assert!(overlay.focus >= entries.len());
         assert_eq!(overlay.focused(), Entry::Row(DISPLAY_SECTION[3]));
-        assert!(!entries.contains(&Entry::Row(PIPELINE_SECTION[0])));
+        assert!(!entries.contains(&Entry::Row(RESEARCH_SECTION[0])));
         // Expanding brings the rows back.
         toggle_section(&mut overlay, &mut modals, 1);
         assert_eq!(overlay.visible().len(), full);
@@ -1387,7 +1505,7 @@ mod tests {
             Action::None
         );
         assert!(!overlay.expanded(1));
-        assert_eq!(overlay.visible().len(), full - PIPELINE_SECTION.len());
+        assert_eq!(overlay.visible().len(), full - RESEARCH_SECTION.len());
         // Folding the focused header keeps focus on it (the header never hides).
         assert_eq!(overlay.focused(), Entry::Header(1));
         assert_eq!(
@@ -1451,7 +1569,7 @@ mod tests {
             Action::None
         );
         assert!(!subject.expanded(1));
-        assert_eq!(subject.visible().len(), full - PIPELINE_SECTION.len());
+        assert_eq!(subject.visible().len(), full - RESEARCH_SECTION.len());
         // h on a folded header is a no-op, like Left.
         let folded = subject.visible();
         assert_eq!(

@@ -7,27 +7,27 @@ expression: screen
 │no output yet                                                                                     │
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
-│    │  ▾ Agents                                                                             █│    │
-│    │      Profile    ‹ default ›                                                           █│    │
-└────│▶     Research   claude/sonnet                                                         █│────┘
-┌ Tas│      Planner    claude/opus                                                           █│────┐
-│○ T1│      Builder    claude/opus                                                           █│    │
-│    │      Reviewer   claude/sonnet                                                         █│    │
-│    │      Discovery  claude/opus                                                           █│    │
-│    │  ▾ Pipeline                                                                           █│    │
+│    │  ▾ General                                                                            █│    │
 │    │      run mode  ‹ sprint ›                                                             █│    │
+└────│      Agent profile  ‹ default ›                                                       █│────┘
+┌ Tas│  ▾ Research                                                                           █│────┐
+│○ T1│▶     agents  claude/sonnet                                                            █│    │
+│    │      [ ] skip research for simple                                                     █│    │
+│    │      [ ] groupwise research                                                           █│    │
+│    │  ▾ Planner                                                                            █│    │
+│    │      agents  claude/opus                                                              ││    │
 │    │      [ ] plan enabled                                                                 ││    │
-│    │      [ ] skip┌──────────────────── Research agents ────────────── [ x ] ┐             ││    │
-│    │      [ ] skip┌───────────────────── Model · claude ────────────── [ x ] ┐             ││    │
-│    │      review c│  Provider default                                        │             ││    │
-│    │      review m│  opus              Opus                                  │             ││    │
-│    │      [ ] grou│▶ sonnet            Sonnet  (current)                     │             ││    │
-│    │      [ ] grou│  haiku                                                   │             ││    │
-│    │      [ ] grou│  Custom...                                               │             ││    │
-│    │      [ ] revi│ ↑↓/jk move              [ Enter ] Select  [ Esc ] Cancel │             ││    │
-│    │      review t└──────────────────────────────────────────────────────────┘             ││    │
-│    │      review f└──────────────────────────────────────────────────────────┘             ││    │
-│    │┌────────────────────────────────────── Research ──────────────────────────────────────┐│    │
+│    │      [ ] grou┌──────────────────── Research agents ────────────── [ x ] ┐             ││    │
+│    │  ▾ Builder   ┌───────────────────── Model · claude ────────────── [ x ] ┐             ││    │
+│    │      agents  │  Provider default                                        │             ││    │
+│    │  ▾ Reviewer  │  opus              Opus                                  │             ││    │
+│    │      agents  │▶ sonnet            Sonnet  (current)                     │             ││    │
+│    │      [ ] revi│  haiku                                                   │             ││    │
+│    │      [ ] skip│  Custom...                                               │             ││    │
+│    │      review c│ ↑↓/jk move              [ Enter ] Select  [ Esc ] Cancel │             ││    │
+│    │      [ ] grou└──────────────────────────────────────────────────────────┘             ││    │
+│    │      review m└──────────────────────────────────────────────────────────┘             ││    │
+│    │┌─────────────────────────────────────── agents ───────────────────────────────────────┐│    │
 │    ││The provider the research role runs on. Applies at the next research session start.   ││    │
 │    ││                                                                                      ││    │
 │    ││                                                                                      ││    │

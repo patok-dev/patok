@@ -329,7 +329,9 @@ mod tests {
         assert_eq!(editor.buffer, "");
 
         // A role row's click opens the role's dialog, exactly Enter does.
-        let role = visible_index(&app, "builder_provider");
+        // The click indexes the viewport, so the scrolled-off rows are
+        // subtracted from the visible index first.
+        let role = visible_index(&app, "builder_provider") - app.overlay.scroll.get();
         assert_eq!(click_row(&mut app, list, role), Action::None);
         assert_eq!(app.overlay.focus, role);
         assert!(app.modals.contains(crate::modal::Modal::RoleDialog));
@@ -373,7 +375,13 @@ mod tests {
         assert_eq!(app.overlay.visible().len(), crate::overlay::SECTIONS.len());
 
         let before = (app.overlay.focus, app.overlay.scroll.get());
-        assert_eq!(click_row(&mut app, list, 7), Action::None, "a blank row");
+        // The ten headers fill viewport rows 0-9; the first blank row is
+        // SECTIONS.len().
+        assert_eq!(
+            click_row(&mut app, list, crate::overlay::SECTIONS.len()),
+            Action::None,
+            "a blank row"
+        );
         // (0, 1) is outside the list rect and below the footer line the zero
         // rects still derive their phantom buttons on.
         assert_eq!(
@@ -522,9 +530,14 @@ mod tests {
         assert_eq!(app.overlay.focus, 1);
         let before = (app.overlay.focus, app.overlay.scroll.get());
 
-        // A blank viewport row below the last header, the border row above
-        // the recorded list rect, and a point outside the overlay entirely.
-        for (column, row) in [(list.x + 2, list.y + 7), (list.x + 2, list.y - 1), (0, 1)] {
+        // A blank viewport row below the last header (the ten headers fill
+        // rows 0-9), the border row above the recorded list rect, and a point
+        // outside the overlay entirely.
+        for (column, row) in [
+            (list.x + 2, list.y + crate::overlay::SECTIONS.len() as u16),
+            (list.x + 2, list.y - 1),
+            (0, 1),
+        ] {
             assert_eq!(
                 app.on_mouse(mouse(MouseEventKind::Moved, column, row)),
                 Action::None

@@ -13,27 +13,33 @@ expression: screen
 ┌ Tasks | 0/1 - 1 left ────────────────────────────────────────────────────────────────────────────┐
 │○ T1.1  scaffold the workspace                                                                    │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
-│    │▶ ▾ Agents                                                                              │    │
-│    │      Profile    ‹ default ›                                                            │    │
-│    │      Research   claude/sonnet                                                          │    │
-│    │      Planner    claude/opus                                                            │    │
-│    │      Builder    claude/opus                                                            │    │
-│    │      Reviewer   claude/sonnet                                                          │    │
-│    │      Discovery  claude/opus                                                            │    │
-│    │  ▾ Pipeline                                                                            │    │
+│    │▶ ▾ General                                                                             │    │
 │    │      run mode  ‹ sprint ›                                                              │    │
-│    │      [ ] plan enabled                                                                  │    │
+│    │      Agent profile  ‹ default ›                                                        │    │
+│    │  ▾ Research                                                                            │    │
+│    │      agents  claude/sonnet                                                             │    │
 │    │      [ ] skip research for simple                                                      │    │
+│    │      [ ] groupwise research                                                            │    │
+│    │  ▾ Planner                                                                             │    │
+│    │      agents  claude/opus                                                               │    │
+│    │      [ ] plan enabled                                                                  │    │
+│    │      [ ] groupwise plan                                                                │    │
+│    │  ▾ Builder                                                                             │    │
+│    │      agents  claude/opus                                                               │    │
+│    │  ▾ Reviewer                                                                            │    │
+│    │      agents  claude/sonnet                                                             │    │
+│    │      [ ] review in loop                                                                │    │
 │    │      [ ] skip review for simple                                                        │    │
 │    │      review confidence threshold  5                                                    │    │
-│    │      review multipass threshold  8                                                     │    │
-│    │      [ ] groupwise research                                                            │    │
-│    │      [ ] groupwise plan                                                                │    │
 │    │      [ ] groupwise review                                                              │    │
-│    │      [ ] review in loop                                                                │    │
+│    │      review multipass threshold  8                                                     │    │
+│    │      confidence threshold  0.5                                                         │    │
 │    │      review task severity  ‹ high ›                                                    │    │
 │    │      review fix rounds  (not set)                                                      │    │
-│    │      confidence threshold  0.5                                                         │    │
+│    │  ▾ Discovery                                                                           │    │
+│    │      agents  claude/opus                                                               │    │
+│    │      discovery cooldown  300                                                           │    │
+│    │      discovery cooldown cap  1800                                                      │    │
 │    │  ▾ Timeouts and pauses                                                                 │    │
 │    │      agent timeout  600                                                                │    │
 │    │      pause between tasks  10                                                           │    │
@@ -41,8 +47,6 @@ expression: screen
 │    │      pause between cycles  30                                                          │    │
 │    │      engine idle timeout  1800                                                         │    │
 │    │      [x] adaptive pauses                                                               │    │
-│    │      discovery cooldown  300                                                           │    │
-│    │      discovery cooldown cap  1800                                                      │    │
 │    │  ▾ Git                                                                                 │    │
 │    │      [ ] auto-push enabled                                                             │    │
 │    │      auto-push remote  (not set)                                                       │    │
@@ -81,14 +85,10 @@ expression: screen
 │    │                                                                                        │    │
 │    │                                                                                        │    │
 │    │                                                                                        │    │
-│    │                                                                                        │    │
-│    │                                                                                        │    │
-│    │                                                                                        │    │
-│    │                                                                                        │    │
-│    │┌─────────────────────────────────────── Agents ───────────────────────────────────────┐│    │
-│    ││Which CLI provider and model each agent role runs on, and the role's extra agents.    ││    │
-│    ││Enter opens the role's dialog; a change applies at the next task or agent start, and  ││    │
-│    ││whatever is already running keeps the value it started with.                          ││    │
+│    │┌────────────────────────────────────── General ───────────────────────────────────────┐│    │
+│    ││General settings: how a run proceeds, and which agent profile is selected.            ││    │
+│    ││                                                                                      ││    │
+│    ││                                                                                      ││    │
 │    ││                                                                                      ││    │
 │    ││                                                                                      ││    │
 │    ││                                                                                      ││    │

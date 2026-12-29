@@ -2133,8 +2133,9 @@ fn dedup_extra_agents(settings: &mut DaemonSettings, warnings: &mut Vec<String>)
 
 /// The help text for one settings-overlay key of the daemon schema (T85.1):
 /// the description of a setting row, or of a whole overlay section when the
-/// key is a section's group id (`agents`, `pipeline`,
-/// `timeouts_and_pauses`, `git`, `learnings_history`). The per-field
+/// key is a section's group id (`general`, `research`, `planner`, `builder`,
+/// `reviewer`, `discovery`, `timeouts_and_pauses`, `git`,
+/// `learnings_history`). The per-field
 /// texts come from the field table's `help` entries (a composite key such as
 /// `stages` carries its help there even though the overlay shows no row for
 /// it), the group ones are hardcoded here, on the side that owns the settings
@@ -2145,11 +2146,19 @@ pub fn daemon_help(key: &str) -> Option<&'static str> {
         return Some(help);
     }
     Some(match key {
-        "agents" => {
-            "Which CLI provider and model each agent role runs on, and the role's extra agents. Enter opens the role's dialog; a change applies at the next task or agent start, and whatever is already running keeps the value it started with."
+        "general" => "General settings: how a run proceeds, and which agent profile is selected.",
+        "research" => {
+            "Research: the agents that investigate a task before it is planned, and when that is skipped or shared by a group."
         }
-        "pipeline" => {
-            "How tasks flow through the pipeline: which stages may be skipped for simple tasks, how the reviewer is scheduled, and how its findings are triaged."
+        "planner" => {
+            "Planner: the agents that plan a task before it is built, whether planning runs, and whether a group shares one plan."
+        }
+        "builder" => "Builder: the agent that implements each task.",
+        "reviewer" => {
+            "Reviewer: the agents that check the built work, when the review runs, and how its findings become fix tasks."
+        }
+        "discovery" => {
+            "Discovery: the agents that look for new work, and how long to wait between discovery rounds."
         }
         "timeouts_and_pauses" => {
             "Timing: how long an agent may idle, the pauses between tasks, agents and cycles, and how long an engine with no shell attached waits before shutting down."
@@ -2606,7 +2615,12 @@ enabled = false
             "agent_timeout_secs",
             "auto_push_enabled",
             "auto_push_remote",
-            "pipeline",
+            "general",
+            "research",
+            "planner",
+            "builder",
+            "reviewer",
+            "discovery",
             "stages",
         ] {
             let help = daemon_help(key).unwrap_or_else(|| panic!("`{key}` has no help text"));

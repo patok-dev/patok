@@ -7,27 +7,27 @@ expression: screen
 │no output yet                                                                                     │
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
-│    │  ▾ Agents                                                                             █│    │
-│    │      Profile    ‹ default ›                                                           █│    │
-└────│      Research   claude/sonnet                                                         █│────┘
-┌ Tas│      Planner    claude/opus                                                           █│────┐
-│○ T1│▶     Builder    codex                                                                 █│    │
-│    │      Reviewer   claude/sonnet                                                         █│    │
-│    │      Discovery  claude/opus                                                           █│    │
-│    │  ▾ Pipeline                                                                           █│    │
+│    │  ▾ General                                                                            █│    │
 │    │      run mode  ‹ sprint ›                                                             █│    │
+└────│      Agent profile  ‹ default ›                                                       █│────┘
+┌ Tas│  ▾ Research                                                                           █│────┐
+│○ T1│      agents  claude/sonnet                                                            █│    │
+│    │      [ ] skip research for simple                                                     █│    │
+│    │      [ ] groupwise research                                                           █│    │
+│    │  ▾ Planner                                                                            █│    │
+│    │      agents  claude/opus                                                              ││    │
 │    │      [ ] plan enabled                                                                 ││    │
-│    │      [ ] skip research for simple                                                     ││    │
+│    │      [ ] groupwise plan                                                               ││    │
+│    │  ▾ Builder                                                                            ││    │
+│    │▶     agents  codex                                                                    ││    │
+│    │  ▾ Reviewer                                                                           ││    │
+│    │      agents  claude/sonnet                                                            ││    │
+│    │      [ ] review in loop                                                               ││    │
 │    │      [ ] skip review for simple                                                       ││    │
 │    │      review confidence threshold  5                                                   ││    │
-│    │      review multipass threshold  8                                                    ││    │
-│    │      [ ] groupwise research                                                           ││    │
-│    │      [ ] groupwise plan                                                               ││    │
 │    │      [ ] groupwise review                                                             ││    │
-│    │      [ ] review in loop                                                               ││    │
-│    │      review task severity  ‹ high ›                                                   ││    │
-│    │      review fix rounds  (not set)                                                     ││    │
-│    │┌────────────────────────────────────── Builder ───────────────────────────────────────┐│    │
+│    │      review multipass threshold  8                                                    ││    │
+│    │┌─────────────────────────────────────── agents ───────────────────────────────────────┐│    │
 │    ││The provider the builder role runs on. Applies at the next builder session start.     ││    │
 │    ││                                                                                      ││    │
 │    ││                                                                                      ││    │

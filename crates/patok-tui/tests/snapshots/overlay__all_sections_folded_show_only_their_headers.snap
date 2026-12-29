@@ -7,16 +7,16 @@ expression: screen
 │no output yet                                                                                     │
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
-│    │  ▸ Agents                                                                              │    │
-│    │  ▸ Pipeline                                                                            │    │
-└────│  ▸ Timeouts and pauses                                                                 │────┘
-┌ Tas│  ▸ Git                                                                                 │────┐
-│○ T1│  ▸ History                                                                             │    │
+│    │  ▸ General                                                                             │    │
+│    │  ▸ Research                                                                            │    │
+└────│  ▸ Planner                                                                             │────┘
+┌ Tas│  ▸ Builder                                                                             │────┐
+│○ T1│  ▸ Reviewer                                                                            │    │
+│    │  ▸ Discovery                                                                           │    │
+│    │  ▸ Timeouts and pauses                                                                 │    │
+│    │  ▸ Git                                                                                 │    │
+│    │  ▸ History                                                                             │    │
 │    │▶ ▸ Display and theme                                                                   │    │
-│    │                                                                                        │    │
-│    │                                                                                        │    │
-│    │                                                                                        │    │
-│    │                                                                                        │    │
 │    │                                                                                        │    │
 │    │                                                                                        │    │
 │    │                                                                                        │    │

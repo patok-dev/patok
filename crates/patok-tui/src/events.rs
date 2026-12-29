@@ -127,7 +127,7 @@ impl App {
             // from the shared mapping.
             EngineEvent::ConfigChanged { field, value, .. } => {
                 self.settings.insert(field.clone(), value.clone());
-                // The role keys feed the Agents section's summary rows and the
+                // The role keys feed the role sections' summary rows and the
                 // open role dialog.
                 if self.modals.contains(Modal::Overlay) {
                     self.overlay.sync_readout(&self.settings);

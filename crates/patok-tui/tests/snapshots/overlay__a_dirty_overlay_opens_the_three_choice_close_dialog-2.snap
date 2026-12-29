@@ -7,26 +7,26 @@ expression: "draw(&app, W, H)"
 │no output yet                                                                                     │
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
-│    │  ▾ Agents                                                                             █│    │
-│    │      Profile    ‹ default ›                                                           █│    │
-└────│      Research   claude/sonnet                                                         █│────┘
-┌ Tas│      Planner    claude/opus                                                           █│────┐
-│○ T1│      Builder    claude/opus                                                           █│    │
-│    │      Reviewer   claude/sonnet                                                         █│    │
-│    │      Discovery  claude/opus                                                           █│    │
-│    │  ▾ Pipeline                                                                           █│    │
+│    │  ▾ General                                                                            █│    │
 │    │      run mode  ‹ sprint ›                                                             █│    │
+└────│      Agent profile  ‹ default ›                                                       █│────┘
+┌ Tas│  ▾ Research                                                                           █│────┐
+│○ T1│      agents  claude/sonnet                                                            █│    │
+│    │      [ ] skip research for simple                                                     █│    │
+│    │      [ ] groupwise research                                                           █│    │
+│    │  ▾ Planner                                                                            █│    │
+│    │      agents  claude/opus                                                              ││    │
 │    │▶     [x] plan enabled                                                                 ││    │
-│    │      [ ] skip┌──────────────────── Unsaved changes ────────────── [ x ] ┐             ││    │
-│    │      [ ] skip│  Save -- apply every drafted change and close            │             ││    │
-│    │      review c│▶ Discard -- throw away the drafted changes and close     │             ││    │
-│    │      review m│  Cancel -- back to the settings                          │             ││    │
-│    │      [ ] grou│                                                          │             ││    │
-│    │      [ ] grou│                                                          │             ││    │
-│    │      [ ] grou│                                                          │             ││    │
-│    │      [ ] revi│ ↑↓ move                [ Enter ] Confirm  [ Esc ] Cancel │             ││    │
-│    │      review t└──────────────────────────────────────────────────────────┘             ││    │
-│    │      review fix rounds  (not set)                                                     ││    │
+│    │      [ ] grou┌──────────────────── Unsaved changes ────────────── [ x ] ┐             ││    │
+│    │  ▾ Builder   │  Save -- apply every drafted change and close            │             ││    │
+│    │      agents  │▶ Discard -- throw away the drafted changes and close     │             ││    │
+│    │  ▾ Reviewer  │  Cancel -- back to the settings                          │             ││    │
+│    │      agents  │                                                          │             ││    │
+│    │      [ ] revi│                                                          │             ││    │
+│    │      [ ] skip│                                                          │             ││    │
+│    │      review c│ ↑↓ move                [ Enter ] Confirm  [ Esc ] Cancel │             ││    │
+│    │      [ ] grou└──────────────────────────────────────────────────────────┘             ││    │
+│    │      review multipass threshold  8                                                    ││    │
 │    │┌──────────────────────────────────── plan enabled ────────────────────────────────────┐│    │
 │    ││Whether a plan session runs before each builder session.                              ││    │
 │    ││                                                                                      ││    │

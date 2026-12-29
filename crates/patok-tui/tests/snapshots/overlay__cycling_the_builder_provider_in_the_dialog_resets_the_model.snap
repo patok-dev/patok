@@ -7,27 +7,27 @@ expression: "draw(&app, W, H)"
 │no output yet                                                                                     │
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
-│    │  ▾ Agents                                                                             █│    │
-│    │      Profile    ‹ default ›                                                           █│    │
-└────│      Research   claude/sonnet                                                         █│────┘
-┌ Tas│      Planner    claude/opus                                                           █│────┐
-│○ T1│▶     Builder    claude                                                                █│    │
-│    │      Reviewer   claude/sonnet                                                         █│    │
-│    │      Discovery  claude/opus                                                           █│    │
-│    │  ▾ Pipeline                                                                           █│    │
+│    │  ▾ General                                                                            █│    │
 │    │      run mode  ‹ sprint ›                                                             █│    │
+└────│      Agent profile  ‹ default ›                                                       █│────┘
+┌ Tas│  ▾ Research                                                                           █│────┐
+│○ T1│      agents  claude/sonnet                                                            █│    │
+│    │      [ ] skip research for simple                                                     █│    │
+│    │      [ ] groupwise research                                                           █│    │
+│    │  ▾ Planner                                                                            █│    │
+│    │      agents  claude/opus                                                              ││    │
 │    │      [ ] plan enabled                                                                 ││    │
-│    │      [ ] skip research for simple                                                     ││    │
-│    │      [ ] skip┌───────────────────── Builder agents ────────────── [ x ] ┐             ││    │
-│    │      review c│    provider  model                                       │             ││    │
-│    │      review m│▶  1  claude    Provider default  lead                    │             ││    │
-│    │      [ ] grou│                                                          │             ││    │
-│    │      [ ] grou│                                                          │             ││    │
-│    │      [ ] grou│ ←→ provider · Enter model                   [ Esc ] Done │             ││    │
-│    │      [ ] revi└──────────────────────────────────────────────────────────┘             ││    │
-│    │      review task severity  ‹ high ›                                                   ││    │
-│    │      review fix rounds  (not set)                                                     ││    │
-│    │┌────────────────────────────────────── Builder ───────────────────────────────────────┐│    │
+│    │      [ ] groupwise plan                                                               ││    │
+│    │  ▾ Builder   ┌───────────────────── Builder agents ────────────── [ x ] ┐             ││    │
+│    │▶     agents  │    provider  model                                       │             ││    │
+│    │  ▾ Reviewer  │▶  1  claude    Provider default  lead                    │             ││    │
+│    │      agents  │                                                          │             ││    │
+│    │      [ ] revi│                                                          │             ││    │
+│    │      [ ] skip│ ←→ provider · Enter model                   [ Esc ] Done │             ││    │
+│    │      review c└──────────────────────────────────────────────────────────┘             ││    │
+│    │      [ ] groupwise review                                                             ││    │
+│    │      review multipass threshold  8                                                    ││    │
+│    │┌─────────────────────────────────────── agents ───────────────────────────────────────┐│    │
 │    ││The provider the builder role runs on. Applies at the next builder session start.     ││    │
 │    ││                                                                                      ││    │
 │    ││                                                                                      ││    │

@@ -1,7 +1,7 @@
 //! The settings overlay: key handling through `App::on_key` and screen snapshots of the
 //! overlay in its states (fresh, editing, validation error, drafted changes, the
-//! unsaved-changes dialog), plus the Agents section's role dialog and the model
-//! picker stacked over it (SPEC section 8).
+//! unsaved-changes dialog), plus the role sections' role dialog and the model
+//! picker stacked over it (SPEC sections 8 and 11).
 
 mod support;
 
@@ -243,17 +243,14 @@ fn the_help_box_sits_under_the_list_on_a_narrow_body() {
     // modal's inner width: the description starts at the modal's inner edge.
     let screen = draw(&app, W, H);
     assert!(screen.contains("Settings -- Patok"), "{screen}");
-    // The fresh overlay focuses the Agents header, so the box carries that
+    // The fresh overlay focuses the General header, so the box carries that
     // group's description.
     assert!(
-        screen.contains("Which CLI provider and model each agent role runs on"),
+        screen.contains("General settings: how a run proceeds"),
         "{screen}"
     );
     assert_eq!(
-        description_column(
-            &screen,
-            "Which CLI provider and model each agent role runs on"
-        ),
+        description_column(&screen, "General settings"),
         7,
         "{screen}"
     );
@@ -269,13 +266,13 @@ fn the_help_box_sits_beside_the_list_on_a_wide_body() {
     let screen = draw(&app, 140, 40);
     // The 40-column box wraps the description; its first line proves both the
     // placement and the content.
-    assert!(screen.contains("Which CLI provider and model"), "{screen}");
+    assert!(screen.contains("General settings"), "{screen}");
     assert!(
-        description_column(&screen, "Which CLI provider and model") > 60,
+        description_column(&screen, "General settings") > 60,
         "{screen}"
     );
     // The list keeps its rows beside the box.
-    assert!(screen.contains("▾ Agents"), "{screen}");
+    assert!(screen.contains("▾ General"), "{screen}");
     assert!(screen.contains("‹ sprint ›"), "{screen}");
     insta::assert_snapshot!(screen);
 }
@@ -295,7 +292,7 @@ fn the_help_box_follows_the_focused_entry() {
     focus_header(&mut app, 1);
     let screen = draw(&app, W, H);
     assert!(
-        screen.contains("How tasks flow through the pipeline"),
+        screen.contains("Research: the agents that investigate a task"),
         "{screen}"
     );
     // A tui-schema row routes through the tui registry.
@@ -314,7 +311,7 @@ fn the_minimum_size_screen_still_shows_the_help_box() {
     let screen = draw(&app, 80, 24);
     assert!(screen.contains("Settings -- Patok"), "{screen}");
     assert!(
-        screen.contains("Which CLI provider and model each agent role runs on"),
+        screen.contains("General settings: how a run proceeds"),
         "{screen}"
     );
     assert!(
@@ -332,20 +329,26 @@ fn question_mark_opens_the_fresh_overlay() {
     assert!(screen.contains("Settings -- Patok"), "{screen}");
     assert!(screen.contains("[ x ]"), "{screen}");
     // Every section opens expanded, so all of them show their fold indicator.
-    assert!(screen.contains("▾ Agents"), "{screen}");
-    assert!(screen.contains("▾ Pipeline"), "{screen}");
+    assert!(screen.contains("▾ General"), "{screen}");
+    assert!(screen.contains("▾ Research"), "{screen}");
+    assert!(screen.contains("▾ Planner"), "{screen}");
+    assert!(screen.contains("▾ Builder"), "{screen}");
+    assert!(screen.contains("▾ Reviewer"), "{screen}");
+    assert!(screen.contains("▾ Discovery"), "{screen}");
     assert!(screen.contains("▾ Timeouts and pauses"), "{screen}");
     assert!(screen.contains("▾ Git"), "{screen}");
     assert!(screen.contains("▾ History"), "{screen}");
     assert!(screen.contains("▾ Display and theme"), "{screen}");
-    // The Agents section carries one summary row per role, in order, with the
-    // provider/model summaries; the versions left the section and render as a
-    // muted line in the status line while no status message shows.
+    // Each role section opens with its `agents` summary row, carrying the
+    // provider/model summaries; the General section carries the Agent profile
+    // row; the versions left the sections and render as a muted line in the
+    // status line while no status message shows.
     for title in ["Research", "Planner", "Builder", "Reviewer", "Discovery"] {
         assert!(screen.contains(title), "{title}: {screen}");
     }
-    assert!(screen.contains("claude/sonnet"), "{screen}");
-    assert!(screen.contains("claude/opus"), "{screen}");
+    assert!(screen.contains("agents  claude/sonnet"), "{screen}");
+    assert!(screen.contains("agents  claude/opus"), "{screen}");
+    assert!(screen.contains("Agent profile"), "{screen}");
     assert!(!screen.contains("engine version"), "{screen}");
     assert!(!screen.contains("shell version"), "{screen}");
     assert!(screen.contains("engine 0.1.0 · shell 0.0.0"), "{screen}");
@@ -359,10 +362,10 @@ fn question_mark_opens_the_fresh_overlay() {
 /// role that once owned it is folded into the research agent, so no settings
 /// surface names it any more).
 #[test]
-fn the_pipeline_section_shows_the_skip_research_row_and_no_folded_role_text() {
+fn the_research_section_shows_the_skip_research_row_and_no_folded_role_text() {
     let app = open();
-    // The pipeline rows sit below the 5-row Agents section, so the taller
-    // screen's list reaches them.
+    // The research rows sit near the top of the list, so the taller screen's
+    // list reaches them.
     let screen = draw(&app, W, 60);
     assert!(screen.contains("[ ] skip research for simple"), "{screen}");
     // The folded role's old name is gone from every rendered settings surface;
@@ -554,7 +557,7 @@ fn a_local_validation_error_keeps_the_editor_open() {
 #[test]
 fn sections_collapse_and_focus_skips_hidden_rows() {
     let mut app = open();
-    toggle_section(&mut app, 2);
+    toggle_section(&mut app, 6);
     let screen = draw(&app, W, H);
     assert!(screen.contains("▸ Timeouts and pauses"), "{screen}");
     assert!(!screen.contains("agent timeout"), "{screen}");
@@ -563,11 +566,11 @@ fn sections_collapse_and_focus_skips_hidden_rows() {
         .overlay
         .visible()
         .iter()
-        .position(|entry| *entry == Entry::Header(2))
+        .position(|entry| *entry == Entry::Header(6))
         .unwrap();
     app.overlay.focus = header;
     press(&mut app, KeyCode::Down);
-    assert_eq!(app.overlay.focused(), Entry::Header(3));
+    assert_eq!(app.overlay.focused(), Entry::Header(7));
     insta::assert_snapshot!(screen);
 }
 
@@ -577,12 +580,11 @@ fn left_on_a_header_hides_its_rows() {
     focus_header(&mut app, 1);
     assert_eq!(press(&mut app, KeyCode::Left), Action::None);
     let screen = draw(&app, W, H);
-    assert!(screen.contains("▸ Pipeline"), "{screen}");
-    assert!(!screen.contains("run mode"), "{screen}");
-    assert!(!screen.contains("plan enabled"), "{screen}");
-    // An untouched section keeps its expanded indicator (the focus walk to the
-    // Pipeline header scrolled the Provider header out of view).
-    assert!(screen.contains("▾ Timeouts and pauses"), "{screen}");
+    assert!(screen.contains("▸ Research"), "{screen}");
+    assert!(!screen.contains("skip research for simple"), "{screen}");
+    assert!(!screen.contains("groupwise research"), "{screen}");
+    // An untouched section keeps its expanded indicator.
+    assert!(screen.contains("▾ Planner"), "{screen}");
     insta::assert_snapshot!(screen);
 }
 
@@ -594,8 +596,8 @@ fn right_on_a_folded_header_bring_its_rows_back() {
     let folded = draw(&app, W, H);
     assert_eq!(press(&mut app, KeyCode::Right), Action::None);
     let screen = draw(&app, W, H);
-    assert!(screen.contains("▾ Pipeline"), "{screen}");
-    assert!(screen.contains("run mode"), "{screen}");
+    assert!(screen.contains("▾ Research"), "{screen}");
+    assert!(screen.contains("skip research for simple"), "{screen}");
     assert_ne!(screen, folded);
     // A second Right changes nothing: the section is already expanded.
     assert_eq!(press(&mut app, KeyCode::Right), Action::None);
@@ -617,7 +619,7 @@ fn navigation_skips_folded_rows() {
     let mut app = open();
     focus_header(&mut app, 1);
     press(&mut app, KeyCode::Left);
-    // Down from the folded Pipeline header lands on the next section header, not a
+    // Down from the folded Research header lands on the next section header, not a
     // hidden row; Up skips back over them the same way.
     assert_eq!(press(&mut app, KeyCode::Down), Action::None);
     assert_eq!(app.overlay.focused(), Entry::Header(2));
@@ -625,11 +627,11 @@ fn navigation_skips_folded_rows() {
     assert_eq!(app.overlay.focused(), Entry::Header(1));
 
     // With every section folded, Up/Down walk only the headers.
-    for index in 0..6 {
+    for index in 0..10 {
         focus_header(&mut app, index);
         press(&mut app, KeyCode::Left);
     }
-    assert_eq!(app.overlay.visible().len(), 6);
+    assert_eq!(app.overlay.visible().len(), 10);
     app.overlay.focus = 0;
     for expected in [
         Entry::Header(1),
@@ -637,11 +639,19 @@ fn navigation_skips_folded_rows() {
         Entry::Header(3),
         Entry::Header(4),
         Entry::Header(5),
+        Entry::Header(6),
+        Entry::Header(7),
+        Entry::Header(8),
+        Entry::Header(9),
     ] {
         press(&mut app, KeyCode::Down);
         assert_eq!(app.overlay.focused(), expected);
     }
     for expected in [
+        Entry::Header(8),
+        Entry::Header(7),
+        Entry::Header(6),
+        Entry::Header(5),
         Entry::Header(4),
         Entry::Header(3),
         Entry::Header(2),
@@ -656,9 +666,9 @@ fn navigation_skips_folded_rows() {
 #[test]
 fn row_key_handling_is_untouched_with_a_section_folded() {
     let mut app = open();
-    focus_header(&mut app, 1);
+    focus_header(&mut app, 5);
     press(&mut app, KeyCode::Left);
-    assert!(!draw(&app, W, H).contains("run mode"));
+    assert!(!draw(&app, W, H).contains("discovery cooldown"));
     // Enter on a bool row still drafts the flip.
     focus_field(&mut app, "adaptive_pauses");
     assert_eq!(press(&mut app, KeyCode::Enter), Action::None);
@@ -687,21 +697,25 @@ fn row_key_handling_is_untouched_with_a_section_folded() {
     assert!(app.overlay.editor.is_some());
     assert_eq!(app.overlay.editor.as_ref().unwrap().buffer, "600");
     let screen = draw(&app, W, H);
-    assert!(screen.contains("▸ Pipeline"), "{screen}");
+    assert!(screen.contains("▸ Discovery"), "{screen}");
     assert!(screen.contains("▾ Timeouts and pauses"), "{screen}");
 }
 
 #[test]
 fn all_sections_folded_show_only_their_headers() {
     let mut app = open();
-    for index in 0..6 {
+    for index in 0..10 {
         focus_header(&mut app, index);
         assert_eq!(press(&mut app, KeyCode::Left), Action::None);
     }
     let screen = draw(&app, W, H);
     for title in [
-        "Agents",
-        "Pipeline",
+        "General",
+        "Research",
+        "Planner",
+        "Builder",
+        "Reviewer",
+        "Discovery",
         "Timeouts and pauses",
         "Git",
         "History",
@@ -874,15 +888,18 @@ fn overlay_keys_do_not_leak_and_ctrl_c_detaches() {
 fn arrows_move_focus_and_pages_jump() {
     let mut app = open();
     assert_eq!(app.overlay.focused(), Entry::Header(0));
-    // Down once lands on the Profile row, twice on the first role row.
+    // Down walks the General header, run mode, the Agent profile row, then the
+    // Research header and its role row.
+    press(&mut app, KeyCode::Down);
+    assert!(matches!(app.overlay.focused(), Entry::Row(row) if row.key == "run_mode"));
     press(&mut app, KeyCode::Down);
     assert!(matches!(app.overlay.focused(), Entry::Row(row) if row.key == "profile"));
     press(&mut app, KeyCode::Down);
-    assert!(matches!(app.overlay.focused(), Entry::Row(row) if row.key == "research_provider"));
+    assert_eq!(app.overlay.focused(), Entry::Header(1));
     press(&mut app, KeyCode::Down);
-    assert!(matches!(app.overlay.focused(), Entry::Row(row) if row.key == "planner_provider"));
-    press(&mut app, KeyCode::Up);
     assert!(matches!(app.overlay.focused(), Entry::Row(row) if row.key == "research_provider"));
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.overlay.focused(), Entry::Header(1));
     press(&mut app, KeyCode::PageDown);
     assert!(app.overlay.focus > 10);
     press(&mut app, KeyCode::PageUp);
@@ -901,9 +918,9 @@ fn arrows_move_focus_and_pages_jump() {
 #[test]
 fn entry_rows_indent_under_their_section_headers() {
     let mut app = open();
-    // Every section opens expanded, so all six sections show entry rows.
+    // Every section opens expanded, so all ten sections show entry rows.
     focus_field(&mut app, "plan_enabled");
-    // All six sections expanded need the 70-row list of a 105-row screen to
+    // All ten sections expanded need the 70-row list of a 105-row screen to
     // keep every row of the model on screen at once.
     let screen = draw(&app, W, 105);
     // At W = 100 the modal's body starts at column 6 of each screen line.
@@ -918,14 +935,11 @@ fn entry_rows_indent_under_their_section_headers() {
     };
     // Every entry row — role, boolean, enum, number and text — starts with the
     // two-column focus marker plus the four-space indent, in every section.
-    // The role rows are matched by their full label-and-summary text so the
-    // pipeline rail's stage names cannot collide.
+    // The role rows all carry the `agents` label, so they are matched by their
+    // label-and-summary text.
     for text in [
-        "Research   claude/sonnet",
-        "Planner    claude/opus",
-        "Builder    claude/opus",
-        "Reviewer   claude/sonnet",
-        "Discovery  claude/opus",
+        "agents  claude/sonnet",
+        "agents  claude/opus",
         "run mode",
         "confidence threshold",
         "agent timeout",
@@ -952,21 +966,24 @@ fn entry_rows_indent_under_their_section_headers() {
         focused.starts_with("▶     "),
         "focused entry row: {focused:?}"
     );
-    // The six section headers keep the bare marker margin.
+    // The ten section headers keep the bare marker margin. The search carries
+    // the fold indicator so a role title cannot collide with the pipeline
+    // rail's stage names ("Research" etc.).
     for title in [
-        "Agents",
-        "Pipeline",
+        "General",
+        "Research",
+        "Planner",
+        "Builder",
+        "Reviewer",
+        "Discovery",
         "Timeouts and pauses",
         "Git",
         "History",
         "Display and theme",
     ] {
-        let header = body(title);
+        let header = body(&format!("▾ {title}"));
         assert!(
-            header.starts_with("  ▾")
-                || header.starts_with("  ▸")
-                || header.starts_with("▶ ▾")
-                || header.starts_with("▶ ▸"),
+            header.starts_with("  ▾") || header.starts_with("▶ ▾"),
             "header `{title}` is indented: {header:?}"
         );
     }
@@ -1003,11 +1020,15 @@ fn focused_text(app: &App) -> &'static str {
     match app.overlay.focused() {
         Entry::Row(row) => row.label,
         Entry::Header(index) => match index {
-            0 => "Agents",
-            1 => "Pipeline",
-            2 => "Timeouts and pauses",
-            3 => "Git",
-            4 => "History",
+            0 => "General",
+            1 => "Research",
+            2 => "Planner",
+            3 => "Builder",
+            4 => "Reviewer",
+            5 => "Discovery",
+            6 => "Timeouts and pauses",
+            7 => "Git",
+            8 => "History",
             _ => "Display and theme",
         },
     }
@@ -1056,7 +1077,7 @@ fn down_scrolls_only_once_the_cursor_is_four_rows_above_the_bottom() {
     // The view never moved: the body still starts at the first section header and
     // the rows past the viewport are still hidden.
     let screen = draw(&app, W, H);
-    assert!(screen.contains("▾ Agents"), "{screen}");
+    assert!(screen.contains("▾ General"), "{screen}");
     assert!(!screen.contains("Close settings"), "{screen}");
     // From the margin on, each Down advances the offset by one, keeping the
     // cursor exactly 4 rows above the bottom edge (viewport row 15).
@@ -1123,7 +1144,7 @@ fn up_scrolls_only_once_the_cursor_is_four_rows_below_the_top() {
         assert_eq!(app.overlay.scroll.get(), 0, "focus {focus}");
         assert_cursor_visible(&app, &screen, height);
     }
-    assert!(draw(&app, W, H).contains("▾ Agents"));
+    assert!(draw(&app, W, H).contains("▾ General"));
 }
 
 /// Hovering the bottom viewport row scrolls the list exactly like the Down
@@ -1185,11 +1206,11 @@ fn hovering_the_bottom_row_scrolls_the_list_like_the_down_key() {
 #[test]
 fn the_margin_holds_with_sections_folded() {
     let mut app = open();
-    // Fold the Pipeline section: the visible rows fit a 12-row list (the
+    // Fold the Reviewer section: the visible rows fit a 12-row list (the
     // 20-row body of a full-screen modal at H = 24 minus the help box under
     // it, T85.1) with room to scroll, so the margin band is viewport rows
     // 4..=7.
-    focus_header(&mut app, 1);
+    focus_header(&mut app, 4);
     press(&mut app, KeyCode::Left);
     app.overlay.focus = 0;
     app.overlay.scroll.set(0);
@@ -1214,9 +1235,9 @@ fn the_margin_holds_with_sections_folded() {
         assert_eq!(app.overlay.scroll.get(), 0, "focus {focus}");
         assert_cursor_visible(&app, &screen, height);
     }
-    // The band ends on the folded Pipeline's header: the Agents section grew
-    // by the Profile row, so it alone fills the band.
-    assert!(matches!(app.overlay.focused(), Entry::Header(1)));
+    // The band ends on the Planner header: the General and Research sections
+    // fill the rows above it.
+    assert!(matches!(app.overlay.focused(), Entry::Header(2)));
     for (focus, scroll) in
         ((height - 4)..=(max_scroll + height - 5)).map(|focus| (focus, focus - (height - 5)))
     {
@@ -1226,10 +1247,10 @@ fn the_margin_holds_with_sections_folded() {
         assert_eq!(app.overlay.scroll.get(), scroll, "focus {focus}");
         assert_eq!(focus - scroll, height - 5);
         assert_cursor_visible(&app, &screen, height);
-        // Navigation still walks only visible rows: the folded Pipeline
+        // Navigation still walks only visible rows: the folded Reviewer
         // contributes its header alone, so the walk crosses straight from
         // section header to section header without landing on a hidden row.
-        for header in 2..=5 {
+        for header in 0..10 {
             if focus == header_at(&app, header) {
                 assert_eq!(app.overlay.focused(), Entry::Header(header));
             }
@@ -1302,15 +1323,19 @@ fn the_cursor_stays_visible_after_jumps_and_folds() {
     press(&mut app, KeyCode::PageDown);
     assert_eq!(app.overlay.focus, len - 1);
     assert_eq!(app.overlay.scroll.get(), max_scroll);
-    // Folding Pipeline while scrolled to the bottom shortens the list by its
+    // Folding Reviewer while scrolled to the bottom shortens the list by its
     // rows: walking the focus to the header and back down with the keys keeps
     // every step visible, and the offset clamps into the shortened range.
-    let header = app
-        .overlay
-        .visible()
+    let visible = app.overlay.visible();
+    let header = visible
         .iter()
-        .position(|entry| *entry == Entry::Header(1))
+        .position(|entry| *entry == Entry::Header(4))
         .unwrap();
+    let next = visible
+        .iter()
+        .position(|entry| *entry == Entry::Header(5))
+        .unwrap();
+    let reviewer_rows = next - header - 1;
     while app.overlay.focus > header {
         press(&mut app, KeyCode::Up);
     }
@@ -1320,7 +1345,11 @@ fn the_cursor_stays_visible_after_jumps_and_folds() {
     }
     let folded_len = app.overlay.visible().len();
     let screen = draw(&app, W, 24);
-    assert_eq!(folded_len, len - 13, "the Pipeline section has 13 rows");
+    assert_eq!(
+        folded_len,
+        len - reviewer_rows,
+        "the Reviewer section's rows"
+    );
     assert_eq!(app.overlay.focus, folded_len - 1);
     assert_eq!(app.overlay.scroll.get(), folded_len - height);
     assert_cursor_visible(&app, &screen, height);
@@ -1330,7 +1359,7 @@ fn the_cursor_stays_visible_after_jumps_and_folds() {
         .overlay
         .visible()
         .iter()
-        .position(|entry| *entry == Entry::Header(1))
+        .position(|entry| *entry == Entry::Header(4))
         .unwrap();
     while app.overlay.focus > header {
         press(&mut app, KeyCode::Up);
@@ -1393,7 +1422,7 @@ fn j_and_k_skip_folded_sections() {
     let mut app = open();
     focus_header(&mut app, 1);
     press(&mut app, KeyCode::Left);
-    // j from the folded Pipeline header lands on the next section header, not a
+    // j from the folded Research header lands on the next section header, not a
     // hidden row; k skips back over them the same way.
     assert_eq!(press(&mut app, KeyCode::Char('j')), Action::None);
     assert_eq!(app.overlay.focused(), Entry::Header(2));
@@ -1401,11 +1430,11 @@ fn j_and_k_skip_folded_sections() {
     assert_eq!(app.overlay.focused(), Entry::Header(1));
 
     // With every section folded, j/k walk only the headers.
-    for index in 0..6 {
+    for index in 0..10 {
         focus_header(&mut app, index);
         press(&mut app, KeyCode::Left);
     }
-    assert_eq!(app.overlay.visible().len(), 6);
+    assert_eq!(app.overlay.visible().len(), 10);
     app.overlay.focus = 0;
     for expected in [
         Entry::Header(1),
@@ -1413,11 +1442,19 @@ fn j_and_k_skip_folded_sections() {
         Entry::Header(3),
         Entry::Header(4),
         Entry::Header(5),
+        Entry::Header(6),
+        Entry::Header(7),
+        Entry::Header(8),
+        Entry::Header(9),
     ] {
         press(&mut app, KeyCode::Char('j'));
         assert_eq!(app.overlay.focused(), expected);
     }
     for expected in [
+        Entry::Header(8),
+        Entry::Header(7),
+        Entry::Header(6),
+        Entry::Header(5),
         Entry::Header(4),
         Entry::Header(3),
         Entry::Header(2),
@@ -1466,16 +1503,16 @@ fn h_and_l_fold_and_unfold_headers_like_left_and_right() {
     focus_header(&mut app, 1);
     assert_eq!(press(&mut app, KeyCode::Char('h')), Action::None);
     let folded = draw(&app, W, H);
-    assert!(folded.contains("▸ Pipeline"), "{folded}");
-    assert!(!folded.contains("run mode"), "{folded}");
+    assert!(folded.contains("▸ Research"), "{folded}");
+    assert!(!folded.contains("skip research for simple"), "{folded}");
     // h on an already-folded header is ignored, like Left.
     assert_eq!(press(&mut app, KeyCode::Char('h')), Action::None);
     assert_eq!(draw(&app, W, H), folded);
     // l unfolds it, like Right.
     assert_eq!(press(&mut app, KeyCode::Char('l')), Action::None);
     let screen = draw(&app, W, H);
-    assert!(screen.contains("▾ Pipeline"), "{screen}");
-    assert!(screen.contains("run mode"), "{screen}");
+    assert!(screen.contains("▾ Research"), "{screen}");
+    assert!(screen.contains("skip research for simple"), "{screen}");
     assert_ne!(screen, folded);
     // A second l changes nothing: the section is already expanded.
     assert_eq!(press(&mut app, KeyCode::Char('l')), Action::None);
@@ -1501,10 +1538,10 @@ fn hjkl_type_as_characters_in_the_open_editors() {
     assert_eq!(app.overlay.editor.as_ref().unwrap().buffer, "hjkl");
     assert_eq!(app.overlay.focus, focus);
     assert_eq!(app.overlay.visible(), before);
-    // A screen tall enough for the whole list, so both headers are in view.
+    // A screen tall enough for the whole list, so the first headers are in view.
     let screen = draw(&app, W, 105);
-    assert!(screen.contains("▾ Agents"), "{screen}");
-    assert!(screen.contains("▾ Pipeline"), "{screen}");
+    assert!(screen.contains("▾ General"), "{screen}");
+    assert!(screen.contains("▾ Research"), "{screen}");
 
     // In the number editor letters are rejected, exactly as today.
     let mut app = open();
@@ -1519,7 +1556,7 @@ fn hjkl_type_as_characters_in_the_open_editors() {
 #[test]
 fn the_list_ends_with_the_last_entry_and_no_enter_button() {
     // Expanded: the last row of the list is the last settings entry, and nothing
-    // renders after it but the modal's status line and footer. The 41-row
+    // renders after it but the modal's status line and footer. The 46-row
     // model needs the taller list of a 105-row screen.
     let app = open();
     let screen = draw(&app, W, 105);
@@ -1551,14 +1588,18 @@ fn the_list_ends_with_the_last_entry_and_no_enter_button() {
 
     // All folded: only the headers show, still with no button under them.
     let mut app = open();
-    for index in 0..6 {
+    for index in 0..10 {
         focus_header(&mut app, index);
         press(&mut app, KeyCode::Left);
     }
     let screen = draw(&app, W, 60);
     for title in [
-        "▸ Agents",
-        "▸ Pipeline",
+        "▸ General",
+        "▸ Research",
+        "▸ Planner",
+        "▸ Builder",
+        "▸ Reviewer",
+        "▸ Discovery",
         "▸ Timeouts and pauses",
         "▸ Git",
         "▸ History",
@@ -1602,14 +1643,14 @@ fn navigation_stops_on_the_last_real_entry_without_a_gap() {
 
     // All folded: the walk stops on the last header instead.
     let mut folded = open();
-    for index in 0..6 {
+    for index in 0..10 {
         focus_header(&mut folded, index);
         press(&mut folded, KeyCode::Left);
     }
     for _ in 0..10 {
         press(&mut folded, KeyCode::Down);
     }
-    assert_eq!(folded.overlay.focused(), Entry::Header(5));
+    assert_eq!(folded.overlay.focused(), Entry::Header(9));
 }
 
 #[test]
@@ -2509,10 +2550,10 @@ fn agents_value(entries: &[(&str, &str)]) -> SettingValue {
     )
 }
 
-// --- The Agents section and the role dialog (SPEC section 8) ---
+// --- The role sections and the role dialog (SPEC sections 8 and 11) ---
 
 #[test]
-fn the_agents_section_has_five_role_rows_in_order_and_no_version_rows() {
+fn the_role_sections_have_five_role_rows_in_order_and_no_version_rows() {
     let app = open();
     let rows: Vec<&str> = app
         .overlay
@@ -2534,7 +2575,8 @@ fn the_agents_section_has_five_role_rows_in_order_and_no_version_rows() {
         ]
     );
     let screen = draw(&app, W, 105);
-    assert!(screen.contains("▾ Agents"), "{screen}");
+    assert!(screen.contains("▾ General"), "{screen}");
+    assert!(screen.contains("▾ Research"), "{screen}");
     assert!(!screen.contains("engine version"), "{screen}");
     assert!(!screen.contains("shell version"), "{screen}");
 }
@@ -2559,17 +2601,18 @@ fn profile_app(profiles: &[&str], selected: Option<&str>) -> App {
 fn the_profile_row_precedes_the_role_rows() {
     let app = open();
     let entries = app.overlay.visible();
-    // The Agents header, then the Profile row, then the five role rows (T8.3).
+    // The General header, run mode, the Agent profile row, then the Research
+    // header and its role row (T8.3, SPEC section 11).
     assert!(
-        matches!(entries[1], Entry::Row(row) if row.key == "profile" && matches!(row.kind, FieldKind::Profile))
+        matches!(entries[2], Entry::Row(row) if row.key == "profile" && matches!(row.kind, FieldKind::Profile))
     );
-    assert!(matches!(entries[2], Entry::Row(row) if row.key == "research_provider"));
+    assert!(matches!(entries[4], Entry::Row(row) if row.key == "research_provider"));
     // The row shows `default` while no profile is selected, in cycle markers.
     let screen = draw(&app, W, H);
     let line = screen
         .split('\n')
-        .find(|line| line.contains("Profile"))
-        .unwrap_or_else(|| panic!("no Profile row\n{screen}"));
+        .find(|line| line.contains("Agent profile"))
+        .unwrap_or_else(|| panic!("no Agent profile row\n{screen}"));
     assert!(line.contains("‹ default ›"), "{line}");
 }
 
@@ -2695,8 +2738,8 @@ fn the_profile_row_is_read_only_when_the_profile_key_is_overridden() {
     let screen = draw(&app, W, H);
     let line = screen
         .split('\n')
-        .find(|line| line.contains("Profile"))
-        .unwrap_or_else(|| panic!("no Profile row\n{screen}"));
+        .find(|line| line.contains("Agent profile"))
+        .unwrap_or_else(|| panic!("no Agent profile row\n{screen}"));
     assert!(line.contains("[set by patok.config.toml]"), "{line}");
     assert!(!line.contains('‹'), "{line}");
 }
@@ -3303,9 +3346,9 @@ fn mouse_focus_done_and_close_work_in_the_dialog() {
     let (row, line) = screen
         .lines()
         .enumerate()
-        .find(|(_, line)| line.contains("Reviewer   claude"))
+        .find(|(_, line)| line.contains("agents  claude/sonnet · codex/gpt-5"))
         .unwrap();
-    let column = u16::try_from(line.find("Reviewer").unwrap()).unwrap();
+    let column = u16::try_from(line.find("agents").unwrap()).unwrap();
     assert_eq!(app.on_mouse(click(column, row as u16)), Action::None);
     assert!(app.open_modals().contains(&Modal::RoleDialog));
     // A hover and a click on an agent row focus it; a click does not open
@@ -3514,7 +3557,9 @@ fn a_config_changed_provider_updates_the_open_dialog() {
     assert!(screen.contains("vibe"), "{screen}");
     assert!(screen.contains("opus"), "{screen}");
     // The summary row behind the dialog shows the provider with its model.
-    assert!(screen.contains("Builder    vibe/opus"), "{screen}");
+    press(&mut app, KeyCode::Esc);
+    let screen = draw(&app, W, H);
+    assert!(screen.contains("agents  vibe/opus"), "{screen}");
 }
 
 // --- Adding and removing agents in the role dialog (SPEC section 8) ---

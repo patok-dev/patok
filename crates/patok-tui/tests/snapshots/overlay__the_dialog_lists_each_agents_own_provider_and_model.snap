@@ -7,26 +7,26 @@ expression: screen
 │no output yet                                                                                     │
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
-│    │  ▾ Agents                                                                             █│    │
-│    │      Profile    ‹ default ›                                                           █│    │
-└────│      Research   claude/sonnet                                                         █│────┘
-┌ Tas│      Planner    claude/opus                                                           █│────┐
-│○ T1│      Builder    claude/opus                                                           █│    │
-│    │▶     Reviewer   claude/sonnet · codex/gpt-5 · vibe                                    █│    │
-│    │      Discovery  claude/opus                                                           █│    │
-│    │  ▾ Pipeline                                                                           █│    │
+│    │  ▾ General                                                                            █│    │
 │    │      run mode  ‹ sprint ›                                                             █│    │
+└────│      Agent profile  ‹ default ›                                                       █│────┘
+┌ Tas│  ▾ Research                                                                           █│────┐
+│○ T1│      agents  claude/sonnet                                                            █│    │
+│    │      [ ] skip research for simple                                                     █│    │
+│    │      [ ] groupwise research                                                           █│    │
+│    │  ▾ Planner                                                                            █│    │
+│    │      agents  claude/opus                                                              ││    │
 │    │      [ ] plan┌──────────────────── Reviewer agents ────────────── [ x ] ┐             ││    │
-│    │      [ ] skip│    provider  model                                       │             ││    │
-│    │      [ ] skip│▶  1  claude    sonnet            lead                    │             ││    │
-│    │      review c│   2  codex     gpt-5                                     │             ││    │
-│    │      review m│   3  vibe      Provider default                          │             ││    │
-│    │      [ ] grou│  + Add agent                                             │             ││    │
+│    │      [ ] grou│    provider  model                                       │             ││    │
+│    │  ▾ Builder   │▶  1  claude    sonnet            lead                    │             ││    │
+│    │      agents  │   2  codex     gpt-5                                     │             ││    │
+│    │  ▾ Reviewer  │   3  vibe      Provider default                          │             ││    │
+│    │▶     agents  │  + Add agent                                             │             ││    │
+│    │      [ ] revi│                                                          │             ││    │
+│    │      [ ] skip│All agents run in parallel, then agent 1 merges the       │             ││    │
+│    │      review c│results.                                                  │             ││    │
 │    │      [ ] grou│                                                          │             ││    │
-│    │      [ ] grou│All agents run in parallel, then agent 1 merges the       │             ││    │
-│    │      [ ] revi│results.                                                  │             ││    │
-│    │      review t│                                                          │             ││    │
-│    │      review f│ ←→ provider · Enter model · x remove        [ Esc ] Done │             ││    │
+│    │      review m│ ←→ provider · Enter model · x remove        [ Esc ] Done │             ││    │
 │    │┌─────────────└──────────────────────────────────────────────────────────┘─────────────┐│    │
 │    ││The provider the reviewer role runs on. Applies at the next reviewer session start.   ││    │
 │    ││                                                                                      ││    │

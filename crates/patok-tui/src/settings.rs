@@ -167,7 +167,7 @@ mod tests {
     /// row whose editor matches the registry kind, maps through `to_proto` onto a
     /// wire case, and the engine's `from_proto` maps that case back onto the same
     /// key and value; and every daemon row of the overlay names a registry key.
-    /// The Agents section's role rows stand for their three keys each, so the
+    /// The role sections' role rows stand for their three keys each, so the
     /// test expands a role row into its provider, model and extras keys before
     /// looking them up. A setting missing from any of the three fails here
     /// instead of drifting silently.

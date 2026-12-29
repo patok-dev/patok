@@ -7,29 +7,29 @@ expression: screen
 │no output yet                                                                                     │
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
-│    │  ▾ Agents                                                                             █│    │
-│    │      Profile    ‹ default ›                                                           █│    │
-└────│      Research   claude/sonnet                                                         █│────┘
-┌ Tas│      Planner    claude/opus                                                           █│────┐
-│○ T1│      Builder    claude/opus                                                           █│    │
-│    │      Reviewer   claude/sonnet                                                         █│    │
-│    │      Discovery  claude/opus                                                           █│    │
-│    │▶ ▸ Pipeline                                                                           █│    │
-│    │  ▾ Timeouts and pauses                                                                █│    │
-│    │      agent timeout  600                                                               █│    │
-│    │      pause between tasks  10                                                          █│    │
-│    │      pause between agents  3                                                          █│    │
-│    │      pause between cycles  30                                                         █│    │
-│    │      engine idle timeout  1800                                                        ││    │
-│    │      [x] adaptive pauses                                                              ││    │
-│    │      discovery cooldown  300                                                          ││    │
-│    │      discovery cooldown cap  1800                                                     ││    │
-│    │  ▾ Git                                                                                ││    │
-│    │      [ ] auto-push enabled                                                            ││    │
-│    │      auto-push remote  (not set)                                                      ││    │
-│    │┌────────────────────────────────────── Pipeline ──────────────────────────────────────┐│    │
-│    ││How tasks flow through the pipeline: which stages may be skipped for simple tasks, how││    │
-│    ││the reviewer is scheduled, and how its findings are triaged.                          ││    │
+│    │  ▾ General                                                                            █│    │
+│    │      run mode  ‹ sprint ›                                                             █│    │
+└────│      Agent profile  ‹ default ›                                                       █│────┘
+┌ Tas│▶ ▸ Research                                                                           █│────┐
+│○ T1│  ▾ Planner                                                                            █│    │
+│    │      agents  claude/opus                                                              █│    │
+│    │      [ ] plan enabled                                                                 █│    │
+│    │      [ ] groupwise plan                                                               █│    │
+│    │  ▾ Builder                                                                            █│    │
+│    │      agents  claude/opus                                                              ││    │
+│    │  ▾ Reviewer                                                                           ││    │
+│    │      agents  claude/sonnet                                                            ││    │
+│    │      [ ] review in loop                                                               ││    │
+│    │      [ ] skip review for simple                                                       ││    │
+│    │      review confidence threshold  5                                                   ││    │
+│    │      [ ] groupwise review                                                             ││    │
+│    │      review multipass threshold  8                                                    ││    │
+│    │      confidence threshold  0.5                                                        ││    │
+│    │      review task severity  ‹ high ›                                                   ││    │
+│    │      review fix rounds  (not set)                                                     ││    │
+│    │┌────────────────────────────────────── Research ──────────────────────────────────────┐│    │
+│    ││Research: the agents that investigate a task before it is planned, and when that is   ││    │
+│    ││skipped or shared by a group.                                                         ││    │
 │    ││                                                                                      ││    │
 │    ││                                                                                      ││    │
 │    ││                                                                                      ││    │

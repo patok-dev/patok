@@ -7,27 +7,27 @@ expression: screen
 │no output yet                                                                                     │
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
-│    │  ▾ Agents                                                                             █│    │
-│    │▶     Profile    ‹ alpha ›                                                             █│    │
-└────│      Research   claude/sonnet                                                         █│────┘
-┌ Tas│      Planner    claude/opus                                                           █│────┐
-│○ T1│      Builder    claude/opus                                                           █│    │
-│    │      Reviewer   claude/sonnet                                                         █│    │
-│    │      Discovery  claude/opus                                                           █│    │
-│    │  ▾ Pipeline                                                                           █│    │
+│    │  ▾ General                                                                            █│    │
 │    │      run mode  ‹ sprint ›                                                             █│    │
+└────│▶     Agent profile  ‹ alpha ›                                                         █│────┘
+┌ Tas│  ▾ Research                                                                           █│────┐
+│○ T1│      agents  claude/sonnet                                                            █│    │
+│    │      [ ] skip research for simple                                                     █│    │
+│    │      [ ] groupwise research                                                           █│    │
+│    │  ▾ Planner                                                                            █│    │
+│    │      agents  claude/opus                                                              ││    │
 │    │      [ ] plan enabled                                                                 ││    │
-│    │      [ ] skip research for simple                                                     ││    │
-│    │      [ ] skip┌────────────────── Rename profile alpha ─────────── [ x ] ┐             ││    │
-│    │      review c│Name                                                      │             ││    │
-│    │      review m│› alpha                                                   │             ││    │
-│    │      [ ] grou│                                                          │             ││    │
-│    │      [ ] grou│                                                          │             ││    │
-│    │      [ ] grou│                        [ Enter ] Confirm  [ Esc ] Cancel │             ││    │
-│    │      [ ] revi└──────────────────────────────────────────────────────────┘             ││    │
-│    │      review task severity  ‹ high ›                                                   ││    │
-│    │      review fix rounds  (not set)                                                     ││    │
-│    │┌────────────────────────────────────── Profile ───────────────────────────────────────┐│    │
+│    │      [ ] groupwise plan                                                               ││    │
+│    │  ▾ Builder   ┌────────────────── Rename profile alpha ─────────── [ x ] ┐             ││    │
+│    │      agents  │Name                                                      │             ││    │
+│    │  ▾ Reviewer  │› alpha                                                   │             ││    │
+│    │      agents  │                                                          │             ││    │
+│    │      [ ] revi│                                                          │             ││    │
+│    │      [ ] skip│                        [ Enter ] Confirm  [ Esc ] Cancel │             ││    │
+│    │      review c└──────────────────────────────────────────────────────────┘             ││    │
+│    │      [ ] groupwise review                                                             ││    │
+│    │      review multipass threshold  8                                                    ││    │
+│    │┌─────────────────────────────────── Agent profile ────────────────────────────────────┐│    │
 │    ││The active profile name. Unset, empty string or 'default' uses the default profile. A ││    │
 │    ││change applies at the next task start.                                                ││    │
 │    ││                                                                                      ││    │

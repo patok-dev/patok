@@ -7,20 +7,20 @@ expression: "draw(&app, W, H)"
 │no output yet                                                                                     │
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
-│    │  ▾ Pipeline                                                                           ││    │
-│    │      run mode  ‹ sprint ›                                                             ││    │
-└────│      [ ] plan enabled                                                                 ││────┘
-┌ Tas│      [ ] skip research for simple                                                     █│────┐
-│○ T1│      [ ] skip review for simple                                                       █│    │
-│    │      review confidence threshold  5                                                   █│    │
-│    │      review multipass threshold  8                                                    █│    │
-│    │      [ ] groupwise research                                                           █│    │
-│    │      [ ] groupwise plan                                                               █│    │
+│    │  ▾ Reviewer                                                                           ││    │
+│    │      agents  claude/sonnet                                                            ││    │
+└────│      [ ] review in loop                                                               ││────┘
+┌ Tas│      [ ] skip review for simple                                                       ││────┐
+│○ T1│      review confidence threshold  5                                                   ││    │
 │    │      [ ] groupwise review                                                             █│    │
-│    │      [ ] review in loop                                                               █│    │
+│    │      review multipass threshold  8                                                    █│    │
+│    │      confidence threshold  0.5                                                        █│    │
 │    │      review task severity  ‹ high ›                                                   █│    │
-│    │      review fix rounds  (not set)                                                     ││    │
-│    │      confidence threshold  0.5                                                        ││    │
+│    │      review fix rounds  (not set)                                                     █│    │
+│    │  ▾ Discovery                                                                          █│    │
+│    │      agents  claude/opus                                                              █│    │
+│    │      discovery cooldown  300                                                          █│    │
+│    │      discovery cooldown cap  1800                                                     ││    │
 │    │  ▾ Timeouts and pauses                                                                ││    │
 │    │▶     agent timeout  600                                                               ││    │
 │    │      pause between tasks  10                                                          ││    │

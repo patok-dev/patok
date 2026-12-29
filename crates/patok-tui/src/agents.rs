@@ -1,7 +1,8 @@
-//! The Agents section's role table and the role dialog: the pure state and
+//! The role sections' role table and the role dialog: the pure state and
 //! key/mouse handling behind the settings overlay's per-role agent editing
-//! (SPEC section 8). The overlay's row model carries one summary row per role
-//! (`FieldKind::Role`); Enter, Space or a click on it opens this dialog, which
+//! (SPEC sections 8 and 11). The overlay's row model carries one summary row
+//! per role (`FieldKind::Role`) in its role sections; Enter, Space or a click
+//! on it opens this dialog, which
 //! edits the role's whole agent list -- agent 1 (the `<role>_provider` /
 //! `<role>_model` pair, marked "lead") followed by the `<role>_extra_agents`
 //! entries -- as drafts, exactly like the overlay's own rows. Nothing is
@@ -20,10 +21,11 @@ use crate::hit::{close_clicked, footer_button_code, settings_row_at};
 use crate::modal::{Modal, ModalLayer};
 use crate::overlay::{SettingsOverlay, scroll_offset};
 
-/// One role of the Agents section: its display title and the config keys its
-/// agents live under. The order is the section's display order.
+/// One role of the overlay's role sections: its display title and the config
+/// keys its agents live under. The order is the sections' display order.
 pub(crate) struct RoleSpec {
-    /// The summary row's label and the dialog's title word.
+    /// The role's name: the section header's title word and the dialog's
+    /// title (the summary row itself is labelled `agents`).
     pub title: &'static str,
     /// Agent 1's provider key.
     pub provider: &'static str,
@@ -33,7 +35,7 @@ pub(crate) struct RoleSpec {
     pub extras: Option<&'static str>,
 }
 
-/// The five roles, in the Agents section's display order.
+/// The five roles, in the role sections' display order.
 pub(crate) const ROLES: [RoleSpec; 5] = [
     RoleSpec {
         title: "Research",
@@ -1211,15 +1213,23 @@ mod tests {
             .map(|(_, k, _)| k)
             .collect();
         assert_eq!(keys, ["builder_provider"]);
-        // The section carries the Profile row then five role rows.
-        let rows: Vec<&crate::overlay::Row> = crate::overlay::SECTIONS[0].rows.iter().collect();
-        assert_eq!(rows.len(), 6);
-        assert!(matches!(rows[0].kind, FieldKind::Profile));
-        assert!(
-            rows[1..]
-                .iter()
-                .all(|row| matches!(row.kind, FieldKind::Role(_)))
-        );
+        // The profile row and the five role rows live across the sections:
+        // the General section carries the profile row and each role section
+        // opens with its role row.
+        let rows: Vec<&crate::overlay::Row> = crate::overlay::SECTIONS
+            .iter()
+            .flat_map(|section| section.rows.iter())
+            .collect();
+        let profile_rows: Vec<&&crate::overlay::Row> = rows
+            .iter()
+            .filter(|row| matches!(row.kind, FieldKind::Profile))
+            .collect();
+        assert_eq!(profile_rows.len(), 1);
+        let role_rows: Vec<&&crate::overlay::Row> = rows
+            .iter()
+            .filter(|row| matches!(row.kind, FieldKind::Role(_)))
+            .collect();
+        assert_eq!(role_rows.len(), 5);
         // The Profile row is never drafted, so it never appears in pending().
         let mut app = open_app(&[]);
         app.overlay.drafts.insert("profile".into(), str("cheap"));
