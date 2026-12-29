@@ -875,12 +875,13 @@ async fn adding_a_profile_copies_the_role_settings() {
 
 /// The config text for the profile-switch tests: two profiles with different
 /// builder models, the given groupwise settings, sprint mode, no plan or
-/// review, and zero pauses. `groupwise_review` is set explicitly (it defaults
-/// to on, which would defer every switch).
-fn profile_switch_config(groupwise: &str) -> String {
+/// review, and zero pauses. `groupwise` goes at the top level and
+/// `old_profile` holds extra keys for the `old` profile. `groupwise_review`
+/// is set explicitly (it defaults to on, which would defer every switch).
+fn profile_switch_config(groupwise: &str, old_profile: &str) -> String {
     format!(
         "[daemon]\nprofile = \"old\"\nplan_enabled = false\nreview_in_loop = false\nrun_mode = \"sprint\"\npause_between_tasks_secs = 0\npause_between_agents_secs = 0\npause_between_cycles_secs = 0\n{groupwise}\n\
-         [daemon.profiles.old]\nbuilder_model = \"old-model\"\n\
+         [daemon.profiles.old]\nbuilder_model = \"old-model\"\n{old_profile}\
          [daemon.profiles.new]\nbuilder_model = \"new-model\"\n"
     )
 }
@@ -918,11 +919,15 @@ fn plain_builder(path: &str) -> Vec<Step> {
 /// to profile "new" mid-sleep, and the recorded builder models. The mock
 /// provider reports model selection, so each session records its model.
 /// Research sessions (the tasks are not classified Simple) are filtered out.
-async fn run_profile_switch_scenario(groupwise: &str) -> Vec<Option<String>> {
+async fn run_profile_switch_scenario(groupwise: &str, old_profile: &str) -> Vec<Option<String>> {
     let tasks = "- [ ] T1.1: first\n- [ ] T1.2: second\n- [ ] T2.1: third\n";
     let fixture = Fixture::new(tasks);
     std::fs::create_dir_all(fixture.user_config().parent().unwrap()).unwrap();
-    std::fs::write(fixture.user_config(), profile_switch_config(groupwise)).unwrap();
+    std::fs::write(
+        fixture.user_config(),
+        profile_switch_config(groupwise, old_profile),
+    )
+    .unwrap();
 
     let provider = MockProvider::per_session(vec![
         // T1.1 research (skipped for simple tasks; these descriptions are not).
@@ -979,13 +984,15 @@ async fn run_profile_switch_scenario(groupwise: &str) -> Vec<Option<String>> {
         .collect()
 }
 
-/// T15.2: with a groupwise option on only in the running settings, a profile
-/// switch mid-group waits for the next group: T1.2 (same group as T1.1) still
-/// runs on the old profile, T2.1 (a new group) on the new one.
+/// T15.2: with a groupwise option on only in the running settings (all three
+/// off at the top level, `groupwise_review` on only in the `old` profile), a
+/// profile switch mid-group waits for the next group: T1.2 (same group as
+/// T1.1) still runs on the old profile, T2.1 (a new group) on the new one.
 #[tokio::test]
 async fn a_profile_switch_waits_for_the_next_group_when_the_running_settings_are_groupwise() {
     let models = run_profile_switch_scenario(
-        "groupwise_review = true\ngroupwise_research = false\ngroupwise_plan = false\n",
+        "groupwise_review = false\ngroupwise_research = false\ngroupwise_plan = false\n",
+        "groupwise_review = true\n",
     )
     .await;
     assert_eq!(
@@ -1077,6 +1084,7 @@ async fn a_profile_switch_waits_for_the_next_group_when_the_new_settings_are_gro
 async fn a_profile_switch_applies_at_the_next_task_when_no_groupwise_option_is_on() {
     let models = run_profile_switch_scenario(
         "groupwise_review = false\ngroupwise_research = false\ngroupwise_plan = false\n",
+        "",
     )
     .await;
     assert_eq!(
