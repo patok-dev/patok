@@ -43,9 +43,10 @@ const REVIEW_RULES: &str = "Your job, in order:\n\n\
 1. Read the build claims (the fallback above when they are missing) and verify every claim against the code. The builder's claims are untrusted assertions: check each one against what the code actually does.\n\
 2. Verify claims by reading the code and tests only. You cannot rerun the builder's verification; your verification results must come from what you can read.\n\
 3. Scrutinize the Gaps and Assumptions: uncertainties and untested edge cases are where bugs hide.\n\
-4. Report every issue you find. Do not fix anything: the engine turns qualifying findings into R tasks.\n\n\
-Severity calibration: HIGH (security holes, unhandled failures on external or user input, logic errors, crash paths) is always reported; MEDIUM (missing error handling at trust boundaries, resource leaks, off-by-one) is reported; LOW (style consistent with the codebase, local naming) is reported. Borderlines: an unhandled error on user-controlled input is HIGH, not MEDIUM; an ignored return value with no production effect is LOW, not MEDIUM.\n\n\
-Report bugs, panics, security issues, logic errors, missing boundary error handling, claims that contradict the code, races and leaks. Skip style, minor naming, missing docs, conventions matching the project and theoretical improvements.";
+4. Check completeness against the task: work out everything the task (and the spec text it names) requires, including required tests and documentation, and confirm each item is in the code. Required work that is missing or only partly done is a HIGH finding. Work that belongs to a still-pending task is not missing.\n\
+5. Report every issue you find. Do not fix anything: the engine turns qualifying findings into R tasks.\n\n\
+Severity calibration: HIGH (security holes, unhandled failures on external or user input, logic errors, crash paths, missing or partly done required work) is always reported; MEDIUM (missing error handling at trust boundaries, resource leaks, off-by-one) is reported; LOW (style consistent with the codebase, local naming) is reported. Borderlines: an unhandled error on user-controlled input is HIGH, not MEDIUM; an ignored return value with no production effect is LOW, not MEDIUM.\n\n\
+Report bugs, panics, security issues, logic errors, missing boundary error handling, claims that contradict the code, races and leaks. Skip style, minor naming, missing docs the task does not require, conventions matching the project and theoretical improvements.";
 
 /// The user prompt of the review stage's reviewer session: a fresh-context read-only reviewer. The
 /// user prompt carries the task, the build claims (with the plan and the
@@ -1045,6 +1046,90 @@ mod tests {
         // Read-only: report only, no fixing.
         assert!(p.contains("You are read-only. Report only; do not fix."));
         assert!(p.contains("Verdict: PASS"));
+    }
+
+    /// SPEC section 10: every review prompt but the per-file one requires the
+    /// completeness check, and missing or partly done required work is HIGH.
+    #[test]
+    fn the_completeness_check_is_required_and_high_in_every_review_prompt() {
+        let completeness = "Check completeness against the task";
+        let high_wording = "Required work that is missing or only partly done is a HIGH finding";
+        let pending = "Work that belongs to a still-pending task is not missing";
+        let high_list = "crash paths, missing or partly done required work";
+        let docs_qualified = "missing docs the task does not require";
+
+        // The combined (single-pass) reviewer prompt.
+        let p = reviewer(
+            &test_task(),
+            Some("## Claims\n- [ ] it works"),
+            None,
+            &["src/a.rs".into()],
+            None,
+            1,
+        );
+        for expected in [
+            completeness,
+            high_wording,
+            pending,
+            high_list,
+            docs_qualified,
+        ] {
+            assert!(p.contains(expected), "combined prompt misses: {expected}");
+        }
+
+        // The multipass integration reviewer prompt.
+        let p = reviewer_integration(
+            &test_task(),
+            "{\"high\": [], \"medium\": [], \"low\": []}",
+            &["src/a.rs".into()],
+            2,
+        );
+        for expected in [
+            completeness,
+            high_wording,
+            pending,
+            high_list,
+            docs_qualified,
+        ] {
+            assert!(
+                p.contains(expected),
+                "integration prompt misses: {expected}"
+            );
+        }
+
+        // The orchestrator prompt: a combined reviewer with member proposals.
+        let agent = ReviewerAgent::combined(
+            &test_task(),
+            Some("## Claims\n- [ ] it works"),
+            None,
+            &["src/a.rs".into()],
+            None,
+            1,
+            (Severity::Medium, 0.5),
+        )
+        .with_proposals(&[(1, "report one".to_string()), (2, "report two".to_string())]);
+        let p = agent.user_prompt();
+        assert!(p.contains("Multiple reviewers have reviewed this task independently"));
+        for expected in [
+            completeness,
+            high_wording,
+            pending,
+            high_list,
+            docs_qualified,
+        ] {
+            assert!(
+                p.contains(expected),
+                "orchestrator prompt misses: {expected}"
+            );
+        }
+
+        // SPEC section 10 limits per-file reviewers to their one file and gives
+        // the completeness check to the integration review, so the per-file
+        // prompt must not carry it.
+        let p = reviewer_file(&test_task(), "src/a.rs", 1);
+        assert!(!p.contains(completeness));
+        assert!(!p.contains(high_wording));
+        assert!(!p.contains(high_list));
     }
 
     #[test]

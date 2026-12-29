@@ -352,6 +352,10 @@ or `[orchestrator]`, and is printed once the line is complete.
 Reviewers are read-only: they can read, list and search files, but they change
 nothing and run no commands, so they do not run the build or tests themselves.
 
+Every review also checks completeness against the task, not only the correctness
+of what was built: required work that is missing or partly done is a `high`
+finding (SPEC section 10).
+
 ### Multi-agent review
 
 With `reviewer_extra_agents` configured, all reviewers run in parallel, read-only.
