@@ -849,6 +849,10 @@ impl SessionContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::EngineConfig;
+    use patok_config::DaemonEnv;
+    use patok_core::settings::ProfileAction;
+    use patok_providers::mock::MockProvider;
 
     fn settings(adaptive_pauses: bool) -> DaemonSettings {
         DaemonSettings {
@@ -912,5 +916,132 @@ mod tests {
         for kind in [Pause::Agent, Pause::Task, Pause::Cycle] {
             assert_eq!(pause_duration(&s, kind, false), ADAPTIVE_PAUSE);
         }
+    }
+
+    /// An engine whose central settings come from a two-profile config: the
+    /// selected `old` profile holds the cooldown limits (100, 1000) and the
+    /// `new` profile (200, 2000). Returns the temp directory together with the
+    /// engine -- the caller keeps it alive, because a profile selection writes
+    /// to the config files under it (T15.2).
+    fn two_profile_engine() -> (tempfile::TempDir, Engine) {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let global = tmp.path().join("config.toml");
+        std::fs::write(
+            &global,
+            "[daemon]\nprofile = \"old\"\n\n[daemon.profiles.old]\ndiscovery_cooldown_secs = 100\ndiscovery_cooldown_cap_secs = 1000\n\n[daemon.profiles.new]\ndiscovery_cooldown_secs = 200\ndiscovery_cooldown_cap_secs = 2000\n",
+        )
+        .expect("write config.toml");
+        let config = EngineConfig {
+            project_dir: tmp.path().join("project"),
+            runtime_dir: tmp.path().join("runtime"),
+            data_dir: tmp.path().join("data"),
+            agent_timeout: Duration::from_secs(30),
+            idle_shutdown: Duration::from_secs(3600),
+            discovery_cooldown: EngineConfig::DEFAULT_DISCOVERY_COOLDOWN,
+            discovery_cooldown_cap: EngineConfig::DEFAULT_DISCOVERY_COOLDOWN_CAP,
+            pause_between_tasks: Duration::ZERO,
+            pause_between_agents: Duration::ZERO,
+            pause_between_cycles: Duration::ZERO,
+            plan_enabled: false,
+            run_mode: RunMode::Continuous,
+            skip_research_for_simple: true,
+            review_in_loop: false,
+            review_confidence: tmp.path().join("data/review-history.json"),
+            open_group: tmp.path().join("data/open-group.json"),
+            config_files: patok_config::ConfigFiles {
+                user_global: Some(global),
+                user_local: Some(tmp.path().join("config.local.toml")),
+            },
+        };
+        let provider = Arc::new(MockProvider::new(vec![]));
+        let engine = Engine::configured_with_env(config, &DaemonEnv::default(), move |_kind| {
+            Ok(provider.clone())
+        });
+        (tmp, engine)
+    }
+
+    /// The discovery schedule's configured default and cap, in seconds.
+    fn limits(engine: &Engine) -> (u64, u64) {
+        let state = engine.state();
+        (
+            state.schedule.default_cooldown().as_secs(),
+            state.schedule.cooldown_cap().as_secs(),
+        )
+    }
+
+    /// Selects the `new` profile through the engine's profile action, the path
+    /// a UI selection takes: the choice is persisted and the central settings
+    /// reloaded.
+    fn select_new(engine: &Engine) {
+        engine
+            .apply_profile_action(ProfileAction::Select(Some("new".into())))
+            .expect("select the new profile");
+    }
+
+    /// A session context snapshotted on the `old` profile with a build held
+    /// running on it: the run state is `Running` (so `build_ended`'s
+    /// transition is in order) and `build_profile` holds `old`, the profile
+    /// the session started with (T15.2).
+    fn start_held_build(engine: &Engine) -> SessionContext {
+        let ctx = engine
+            .session_context(CancellationToken::new())
+            .expect("session context");
+        let mut state = engine.state();
+        state.run = state.run.build_started();
+        state.build_profile = Some(Some("old".into()));
+        drop(state);
+        ctx
+    }
+
+    /// T15.2: with a build running on the held `old` profile, selecting the
+    /// `new` profile leaves the discovery schedule's default and cap
+    /// unchanged -- the switch is deferred to the session's task or group
+    /// boundary, so the running session's cooldown is not reconfigured out
+    /// from under it.
+    #[test]
+    fn a_profile_selection_holds_the_schedule_while_a_build_runs() {
+        let (_tmp, engine) = two_profile_engine();
+        let _ctx = start_held_build(&engine);
+        assert_eq!(limits(&engine), (100, 1000));
+        select_new(&engine);
+        assert_eq!(limits(&engine), (100, 1000));
+    }
+
+    /// T15.2: the deferred switch applies at the task boundary:
+    /// `apply_profile_switch` moves the schedule to the new profile's limits
+    /// and records the new profile as the held one.
+    #[test]
+    fn the_task_boundary_applies_the_held_profiles_limits() {
+        let (_tmp, engine) = two_profile_engine();
+        let mut ctx = start_held_build(&engine);
+        select_new(&engine);
+        assert_eq!(limits(&engine), (100, 1000));
+        ctx.apply_profile_switch(None);
+        assert_eq!(limits(&engine), (200, 2000));
+        assert_eq!(engine.state().build_profile, Some(Some("new".into())));
+    }
+
+    /// T15.2: the deferred switch also applies when the build session ends:
+    /// `build_ended` releases the held profile and catches the schedule up
+    /// with the central profile's limits.
+    #[test]
+    fn build_ended_applies_the_held_profiles_limits() {
+        let (_tmp, engine) = two_profile_engine();
+        let ctx = start_held_build(&engine);
+        select_new(&engine);
+        assert_eq!(limits(&engine), (100, 1000));
+        ctx.build_ended();
+        assert_eq!(limits(&engine), (200, 2000));
+        assert_eq!(engine.state().build_profile, None);
+    }
+
+    /// T15.2: with no build running, a profile selection updates the schedule
+    /// at once -- there is no held profile to defer the switch to a boundary.
+    #[test]
+    fn a_profile_selection_updates_the_schedule_at_once_with_no_build() {
+        let (_tmp, engine) = two_profile_engine();
+        assert_eq!(limits(&engine), (100, 1000));
+        select_new(&engine);
+        assert_eq!(limits(&engine), (200, 2000));
     }
 }
