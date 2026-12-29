@@ -211,6 +211,10 @@ where
     let (mut fresh, fresh_updates) = attach(client).await?;
     fresh.run.completed = app.run.completed;
     fresh.status = Some("Engine restarted.".into());
+    // A restart is not a close path: the interactive session belongs to the
+    // shell, so it moves into the fresh app. The empty modal stack there
+    // keeps it minimized.
+    fresh.terminal = app.terminal.take();
     *app = fresh;
     *updates = fresh_updates;
     // The fresh engine may see a different project state; rescan before drawing.

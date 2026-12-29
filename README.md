@@ -39,6 +39,9 @@ starting a second one. While minimized the window is not modal: keys, paste
 and mouse events go to patok's main view as if no interactive window were
 open, nothing is forwarded to the child, and Tab switches only between the
 Tasks and agent output frames. `Ctrl+]` and `[ x ]` still end the session.
+Restarting the engine after a version mismatch (`r`) is not a close path: the
+session moves into the fresh app, still minimized, or keeps its final screen
+if the CLI has already exited.
 
 patok does not answer or pre-seed a provider's trust or first-run prompts and
 never edits its config (for example `~/.claude.json`): answer them yourself in

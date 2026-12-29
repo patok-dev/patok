@@ -13,15 +13,21 @@ mod support;
 
 use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
+use std::sync::Arc;
 use std::time::Duration;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
+use patok_engine::Engine;
+use patok_proto::{AttachRequest, ShutdownRequest, shutdown_request};
+use patok_providers::mock::MockProvider;
 use patok_tui::{Action, App, FrameFocus, Modal, PtyEvent, close_button_rect, terminal_area};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
 use ratatui::layout::Rect;
 use tempfile::TempDir;
 use tokio::sync::mpsc::Receiver;
 
-use support::{draw, mouse, press};
+use support::{connect_retrying, draw, mouse, press, setup};
 
 const TASKS: &str = "## Group 1\n- [ ] T1.1: scaffold the workspace\n";
 
@@ -721,4 +727,152 @@ async fn the_title_row_and_the_minimized_line_render_their_buttons() {
         .expect("the minimized line row")
         .to_string();
     insta::assert_snapshot!("the_minimized_line", line);
+}
+
+/// Restarts the engine the way the `r` key does (R13.2): sets the version
+/// mismatch the key needs, presses it on the main view (the session is
+/// minimized, so the key reaches it), and runs `patok_tui::restart` against a
+/// real engine over its socket, with a spawner that waits for the old engine
+/// to exit and starts a fresh one. The new engine is stopped again before the
+/// helper returns; the session under test is independent of both engines.
+async fn restart_engine(app: &mut App) {
+    use futures::FutureExt;
+
+    let setup = setup();
+    std::fs::write(setup.config.project_dir.join("TASKS.md"), TASKS).unwrap();
+    let socket = setup.config.socket_path();
+    let first = Engine::new(setup.config.clone(), Arc::new(MockProvider::new(vec![])));
+    let old_server = tokio::spawn(patok_engine::serve(first));
+
+    let mut client = connect_retrying(&socket).await;
+    let mut updates = client
+        .attach(AttachRequest::default())
+        .await
+        .unwrap()
+        .into_inner();
+    // The first message is the engine info; the app under test already
+    // exists, so the message is only drained here.
+    updates.message().await.unwrap().unwrap();
+
+    // The mismatch that offers the restart, and the key that reaches the main
+    // view while the session is minimized.
+    app.check_version("0.0.0-older-shell");
+    assert!(app.version_mismatch);
+    assert_eq!(press(app, KeyCode::Char('r')), Action::Restart);
+
+    // The spawner waits for the old engine to exit, then starts a fresh one.
+    let old_server = Arc::new(std::sync::Mutex::new(Some(old_server)));
+    let new_server = Arc::new(std::sync::Mutex::new(None));
+    let spawn: patok_tui::Spawner = {
+        let (old_server, new_server) = (old_server.clone(), new_server.clone());
+        let config = setup.config.clone();
+        let socket = socket.clone();
+        Arc::new(move || {
+            let (old_server, new_server) = (old_server.clone(), new_server.clone());
+            let config = config.clone();
+            let socket = socket.clone();
+            async move {
+                let old = old_server.lock().unwrap().take().unwrap();
+                old.await.unwrap().unwrap();
+                let engine = Engine::new(config, Arc::new(MockProvider::new(vec![])));
+                *new_server.lock().unwrap() = Some(tokio::spawn(patok_engine::serve(engine)));
+                Ok(connect_retrying(&socket).await)
+            }
+            .boxed()
+        })
+    };
+
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        patok_tui::restart(&mut terminal, app, &mut client, &mut updates, &spawn),
+    )
+    .await
+    .expect("restart finishes")
+    .unwrap();
+
+    assert!(!app.version_mismatch);
+    assert_eq!(app.status.as_deref(), Some("Engine restarted."));
+
+    // Stop the new engine and await its server; the Setup stays alive until
+    // this is done.
+    let mut progress = client
+        .shutdown(ShutdownRequest {
+            scope: shutdown_request::Scope::Now as i32,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    while progress.message().await.unwrap().is_some() {}
+    let new = new_server.lock().unwrap().take().unwrap();
+    tokio::time::timeout(Duration::from_secs(10), new)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn an_engine_restart_keeps_the_minimized_session_running() {
+    let mut f = open(GROUP_STUB);
+    let (leader, bg) = group_pids(&mut f).await;
+    minimize(&mut f.app, 100, 30);
+    restart_engine(&mut f.app).await;
+
+    // The session moved into the fresh app: still open, still minimized, and
+    // neither the leader nor the background child was killed.
+    assert!(f.app.terminal_open());
+    assert!(f.app.open_modals().is_empty(), "still minimized");
+    assert!(alive(&leader), "leader {leader} survived the restart");
+    assert!(alive(&bg), "background {bg} survived the restart");
+    assert!(
+        f.app.take_terminal_events().is_none(),
+        "no new session was spawned; the original receiver stays in use"
+    );
+
+    // Input still reaches the same child and its output still arrives on the
+    // original receiver.
+    maximize(&mut f.app, 100, 30);
+    assert_eq!(f.app.open_modals(), vec![Modal::Terminal]);
+    type_str(&mut f.app, "ping");
+    press(&mut f.app, KeyCode::Enter);
+    wait_for(&f.app, &mut f.rx, |c| c.contains("ping")).await;
+
+    // The close path still ends the session.
+    f.app.on_key(ctrl_bracket());
+    assert!(gone(&leader).await, "leader {leader} survived");
+    assert!(gone(&bg).await, "background {bg} survived");
+}
+
+#[tokio::test]
+async fn an_engine_restart_keeps_an_exited_sessions_final_screen() {
+    let mut f = open("echo done; exit 3");
+    minimize(&mut f.app, 100, 30);
+    wait_exited(&mut f.app, &mut f.rx).await;
+    // `Exited` can arrive before the reader thread has parsed the last
+    // output, so poll the screen like the existing exited-child test does.
+    let mut contents = f.app.terminal_contents().unwrap_or_default();
+    for _ in 0..100 {
+        if contents.contains("done") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        contents = f.app.terminal_contents().unwrap_or_default();
+    }
+    assert!(contents.contains("done"), "{contents:?}");
+
+    restart_engine(&mut f.app).await;
+
+    // The final screen moved into the fresh app, still minimized.
+    assert!(f.app.terminal_exited());
+    assert!(f.app.open_modals().is_empty(), "still minimized");
+
+    maximize(&mut f.app, 100, 30);
+    assert_eq!(f.app.open_modals(), vec![Modal::Terminal]);
+    let screen = draw(&f.app, 100, 30);
+    assert!(screen.contains("done"), "{screen}");
+    assert!(
+        screen.contains("[process exited (code 3)] — Ctrl+] to close"),
+        "{screen}"
+    );
 }
