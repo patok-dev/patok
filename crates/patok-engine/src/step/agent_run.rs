@@ -187,7 +187,7 @@ pub(crate) async fn run_stage_inner(
     let start_instant = match start {
         StageStart::Announce => {
             ctx.pause(Pause::Agent).await;
-            ctx.announce_agent(role, provider.slug(), model, slot)
+            ctx.announce_agent(role, provider.slug(), model, &agent.prompt, slot)
         }
         StageStart::Announced(start) => start,
     };
@@ -296,7 +296,7 @@ pub(crate) async fn run_stage(
     let start = match start {
         StageStart::Announce => {
             ctx.pause(Pause::Agent).await;
-            ctx.announce_agent(role, provider.slug(), model, slot)
+            ctx.announce_agent(role, provider.slug(), model, &agent.prompt, slot)
         }
         StageStart::Announced(start) => start,
     };

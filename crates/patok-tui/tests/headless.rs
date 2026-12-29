@@ -351,3 +351,49 @@ async fn unavailable_provider_is_an_engine_error() {
 
     finish(server, &engine).await;
 }
+
+/// T12.1: the headless output shows the prompt lines right after
+/// `Builder started (mock)`.
+#[tokio::test]
+async fn headless_shows_the_prompt_after_the_started_line() {
+    let setup = setup();
+    std::fs::write(
+        setup.config.project_dir.join("TASKS.md"),
+        "- [ ] T1.1: add hello\n",
+    )
+    .unwrap();
+    let socket = setup.config.socket_path();
+    let provider = MockProvider::new(vec![
+        Step::Event(AgentEvent::Text {
+            text: "hello from the agent".into(),
+        }),
+        Step::Event(AgentEvent::Result { text: "ok".into() }),
+    ]);
+    let recorded = provider.clone();
+    let engine = Engine::new(setup.config.clone(), Arc::new(provider));
+    let server = tokio::spawn(patok_engine::serve(engine.clone()));
+
+    let client = connect_retrying(&socket).await;
+    let (outcome, buffer) = run_headless(client, false).await;
+
+    assert_eq!(outcome, patok_tui::HeadlessOutcome::Completed);
+
+    // The sent prompt from the mock's record.
+    let sent_prompt = &recorded.sessions()[0].prompt;
+    assert!(!sent_prompt.is_empty(), "the builder was sent a prompt");
+
+    // The started line is immediately followed by the prompt lines.
+    let started = buffer.find("Builder started (mock)").expect(&buffer);
+    let after_started = &buffer[started + "Builder started (mock)".len()..];
+    // The very next line is the first prompt line.
+    let first_prompt_line = sent_prompt.lines().next().unwrap();
+    let prompt_at = after_started.find(first_prompt_line).expect(&buffer);
+    // Nothing but a newline between the started line and the first prompt line.
+    let between = &after_started[..prompt_at];
+    assert!(
+        between.trim().is_empty(),
+        "only whitespace between started line and prompt: {between:?}"
+    );
+
+    finish(server, &engine).await;
+}

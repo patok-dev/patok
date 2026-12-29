@@ -212,16 +212,19 @@ impl SessionContext {
         self.engine().notice(level, text);
     }
 
-    /// Announces `role`'s agent as the engine's active agent and returns the
-    /// instant the session's duration is measured from.
+    /// Announces `role`'s agent as the engine's active agent, carrying the
+    /// session's exact user prompt (T12.1), and returns the instant the
+    /// session's duration is measured from.
     pub(crate) fn announce_agent(
         &self,
         role: AgentRole,
         provider: &str,
         model: Option<&str>,
+        prompt: &str,
         slot: Option<AgentSlot>,
     ) -> Instant {
-        self.engine().announce_session(role, provider, model, slot)
+        self.engine()
+            .announce_session(role, provider, model, prompt, slot)
     }
 
     /// Pushes one agent session's end to the attached shells and the replayed

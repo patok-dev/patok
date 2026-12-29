@@ -12,6 +12,21 @@ use crate::step::agent_run::{AgentPrompt, StageExit, StageStart, StageWords, run
 use crate::step::fanout::{ProposalConfig, Proposals, announce_members, run_proposals};
 use crate::step::research::write_research_report;
 
+/// The agent a queue-creation run opens with: the proposing agent when the run
+/// fans out, otherwise the solo bootstrap or scan agent. The command and both
+/// step paths use this one helper so the announced prompt (T12.1) and the sent
+/// prompt cannot drift.
+pub(crate) fn opening_agent(kind: QueueCreation, fanout: bool) -> ResearchQueueAgent {
+    if fanout {
+        ResearchQueueAgent::proposing(kind == QueueCreation::Bootstrap)
+    } else {
+        match kind {
+            QueueCreation::Bootstrap => ResearchQueueAgent::bootstrap(),
+            QueueCreation::Scan => ResearchQueueAgent::scan(),
+        }
+    }
+}
+
 /// The queue-creation research step (T180.4, section 9 of
 /// docs/private/engine-restructure.md): one research session for the
 /// Bootstrap or Scan kind (T69.1). The shell is told the research agent is
@@ -54,10 +69,7 @@ impl<'a> QueueResearchStep<'a> {
     }
 
     async fn run_single_agent(&self, kind: QueueCreation, start: Instant) -> Option<String> {
-        let agent = match kind {
-            QueueCreation::Bootstrap => ResearchQueueAgent::bootstrap(),
-            QueueCreation::Scan => ResearchQueueAgent::scan(),
-        };
+        let agent = opening_agent(kind, false);
         let (provider, model) = self.ctx.for_role(agent.role());
         let (exit, record) = run_stage(
             self.ctx,
@@ -100,16 +112,24 @@ impl<'a> QueueResearchStep<'a> {
         start: Instant,
         members: &[crate::context::Member],
     ) -> Option<String> {
+        // Build the proposer agent first so its prompt can be announced (T12.1).
+        let base_agent = opening_agent(kind, true);
+
         // Member 1 was already announced by the command, so use starts = [start] + announce_members for members[1..]
         let mut starts = vec![start];
         if members.len() > 1 {
-            let announced = announce_members(self.ctx, AgentRole::Research, &members[1..]).await;
+            let announced = announce_members(
+                self.ctx,
+                AgentRole::Research,
+                &members[1..],
+                &base_agent.user_prompt(),
+            )
+            .await;
             starts.extend(announced);
         }
 
         // Run all members as proposers
         let config = ProposalConfig::research();
-        let base_agent = ResearchQueueAgent::proposing(kind == QueueCreation::Bootstrap);
 
         let proposals = run_proposals(
             self.ctx,

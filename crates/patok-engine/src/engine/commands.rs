@@ -5,6 +5,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::state::{RunState, State};
 use super::{AttachError, Attachment, Engine};
+use crate::agents::Agent;
 use crate::context::SessionContext;
 use crate::session::{Session, SessionKind};
 use crate::task_list::EditFailure;
@@ -255,6 +256,15 @@ impl Engine {
         // Set session path in context for task open/close markers
         ctx = ctx.with_session_path(session_path);
 
+        // Build the planner agent and its prompt before announcing (T12.1), so
+        // the announced prompt equals the sent one; the built prompt travels
+        // with the session kind so the step does not rebuild it.
+        let agent = crate::agents::AppendPlannerAgent::new(
+            request,
+            crate::task_list::file::last_group(&before),
+        );
+        let prompt = crate::step::agent_run::AgentPrompt::of(&agent);
+
         // The planner announces itself before the planning flag flips (T24.1),
         // so the shell's header and output frame title show the Planner from
         // the moment the run starts.
@@ -264,17 +274,17 @@ impl Engine {
             AgentRole::Planner,
             role_provider.slug(),
             role_model.as_deref(),
+            &prompt.prompt,
             None,
         );
         state.run = state.run.planning_started();
         self.emit_locked(&mut state, EngineEvent::PlanningChanged { planning: true });
         drop(state);
 
-        let request = request.to_string();
         tokio::spawn(async move {
             Session::new(
                 SessionKind::AddTasks {
-                    request,
+                    prompt,
                     before,
                     start,
                 },
@@ -323,9 +333,14 @@ impl Engine {
 
         // Compute slot before taking the guard to avoid deadlock
         // In a fan-out, agent 1 was already announced, so its finished event matches.
-        let slot = ctx
-            .has_fanout(AgentRole::Research)
-            .then_some(AgentSlot::Agent(1));
+        let fanout = ctx.has_fanout(AgentRole::Research);
+        let slot = fanout.then_some(AgentSlot::Agent(1));
+
+        // Build the opening agent's prompt before announcing (T12.1), so the
+        // announced prompt equals the sent one. The same helper the step paths
+        // use keeps the two from drifting.
+        let opening = crate::step::queue_research::opening_agent(kind, fanout);
+        let opening_prompt = opening.user_prompt();
 
         // The research agent announces itself before the planning flag flips,
         // so the shell's header and output frame title show Research from the
@@ -336,6 +351,7 @@ impl Engine {
             AgentRole::Research,
             role_provider.slug(),
             role_model.as_deref(),
+            &opening_prompt,
             slot,
         );
         state.run = state.run.planning_started();

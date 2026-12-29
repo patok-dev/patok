@@ -70,17 +70,18 @@ impl Engine {
     }
 
     /// Announces `role`'s agent as the engine's active agent, carrying the session's
-    /// engine-recorded start (T42.1), and returns the instant the session's
-    /// duration is measured from.
+    /// engine-recorded start (T42.1) and its exact user prompt (T12.1), and
+    /// returns the instant the session's duration is measured from.
     pub(crate) fn announce_session(
         &self,
         role: AgentRole,
         provider: &str,
         model: Option<&str>,
+        prompt: &str,
         slot: Option<AgentSlot>,
     ) -> Instant {
         let mut state = self.state();
-        self.announce_session_locked(&mut state, role, provider, model, slot)
+        self.announce_session_locked(&mut state, role, provider, model, prompt, slot)
     }
 
     /// [`Engine::announce_session`] under an already-held state lock: announces
@@ -88,13 +89,16 @@ impl Engine {
     /// shell can label the run from the moment it starts. The starting line
     /// (T78.1) names the provider and model the run itself uses, so a settings
     /// change mid-run cannot mislabel a later run. The wire boundary: the
-    /// event's `agent` field carries the role's spelling.
+    /// event's `agent` field carries the role's spelling. `prompt` (T12.1) is
+    /// the exact user prompt the session is sent; the shell prints it in the
+    /// notice colour directly after the started line.
     pub(crate) fn announce_session_locked(
         &self,
         state: &mut State,
         role: AgentRole,
         provider: &str,
         model: Option<&str>,
+        prompt: &str,
         slot: Option<AgentSlot>,
     ) -> Instant {
         self.emit_locked(
@@ -103,6 +107,7 @@ impl Engine {
                 agent: role.as_str().to_string(),
                 provider: provider.to_string(),
                 model: model.map(str::to_string),
+                prompt: prompt.to_string(),
                 slot,
             },
         );

@@ -354,6 +354,18 @@ orchestrator tab when it starts, unless you picked a tab. One agent means no tab
 In headless mode, each agent output line of such a run starts with `[1]`, `[2]`
 or `[orchestrator]`, and is printed once the line is complete.
 
+## Agent output
+
+Each agent's started line (`Builder started (mock)`, ...) is followed by the
+full prompt the session was sent, printed in the theme's notice colour (yellow
+by default), one output line per prompt line with blank lines kept. It appears
+in the output pane, the per-agent tabs, `patok headless`, replayed events on
+reattach, and the history `output.log` and `events.jsonl`, but not
+`orchestrator.log`. In a multi-agent run each prompt line carries the `[n]`
+prefix of its own agent. The system prompt is not shown; Codex and Vibe prepend
+it inside the provider. The 5000-line output limit still applies, so a long
+prompt pushes older lines out sooner; `events.jsonl` keeps everything.
+
 ## Review
 
 Reviewers are read-only: they can read, list and search files, but they change

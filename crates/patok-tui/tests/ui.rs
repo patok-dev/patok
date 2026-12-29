@@ -403,6 +403,7 @@ fn a_reviewer_session_started_switches_the_frame_title_to_its_provider_and_model
         agent: "reviewer".into(),
         provider: "claude".into(),
         model: Some("opus".into()),
+        prompt: String::new(),
         slot: None,
     });
     app.apply(EngineEvent::AgentChanged {
@@ -437,6 +438,7 @@ fn a_reviewer_session_started_switches_the_frame_title_to_its_provider_and_model
         agent: "builder".into(),
         provider: "vibe".into(),
         model: Some("mistral-small".into()),
+        prompt: String::new(),
         slot: None,
     });
     app.apply(EngineEvent::AgentChanged {
@@ -1105,6 +1107,7 @@ fn a_started_builder_session_leaves_the_starting_line_before_the_finished_line()
         agent: "builder".into(),
         provider: "mock".into(),
         model: None,
+        prompt: String::new(),
         slot: None,
     });
     app.apply(EngineEvent::AgentChanged {
@@ -1171,6 +1174,7 @@ fn a_started_line_with_a_model_shows_it() {
         agent: "builder".into(),
         provider: "mock".into(),
         model: Some("m-brand".into()),
+        prompt: String::new(),
         slot: None,
     });
     let screen = draw(&app, 80, 14);
@@ -1357,6 +1361,7 @@ fn the_lifecycle_status_lines_carry_the_status_colour_in_full() {
             agent: "builder".into(),
             provider: "mock".into(),
             model: Some("m-brand".into()),
+            prompt: String::new(),
             slot: None,
         });
         app.apply(EngineEvent::AgentChanged {
@@ -1429,6 +1434,7 @@ fn a_reattaching_shell_shows_the_starting_line_from_the_replayed_events() {
                 agent: "builder".into(),
                 provider: "mock".into(),
                 model: Some("m-brand".into()),
+                prompt: String::new(),
                 slot: None,
             },
             EngineEvent::AgentChanged {
@@ -6980,6 +6986,7 @@ fn started(provider: &str, model: Option<&str>, slot: AgentSlot) -> EngineEvent 
         agent: "discovery".into(),
         provider: provider.into(),
         model: model.map(str::to_string),
+        prompt: String::new(),
         slot: Some(slot),
     }
 }
@@ -7036,6 +7043,7 @@ fn agent_tabs_switch_by_key_click_and_orchestrator_start() {
         agent: "builder".into(),
         provider: "claude".into(),
         model: None,
+        prompt: String::new(),
         slot: None,
     });
     assert!(app.run.tabs.is_none());
@@ -7077,4 +7085,90 @@ fn interleaved_agents_make_whole_labelled_lines() {
         .map(|l| l.text.as_str())
         .collect();
     assert_eq!(lines, ["[2] two", "[1] one done", "[1] rest"]);
+}
+
+/// T12.1: in a two-agent run each tab shows its own prompt after its started
+/// line and not the other agent's. Prompt cells render in the notice colour.
+#[test]
+fn agent_tabs_show_each_agents_own_prompt_after_its_started_line() {
+    let one = AgentSlot::Agent(1);
+    let two = AgentSlot::Agent(2);
+    let mut app = app();
+    app.apply(EngineEvent::DiscoveryChanged { discovering: true });
+
+    // Agent 1 starts with its prompt.
+    app.apply(EngineEvent::AgentStarted {
+        agent: "discovery".into(),
+        provider: "claude".into(),
+        model: None,
+        prompt: "alpha prompt line".into(),
+        slot: Some(one),
+    });
+    // Agent 2 starts with its own prompt.
+    app.apply(EngineEvent::AgentStarted {
+        agent: "discovery".into(),
+        provider: "vibe".into(),
+        model: None,
+        prompt: "beta prompt line".into(),
+        slot: Some(two),
+    });
+
+    let tabs = app.run.tabs.as_ref().expect("two agents make tabs");
+    // Three tabs: the orchestrator (created first), then agents 1 and 2.
+    assert_eq!(tabs.tabs.len(), 3);
+
+    // Find the tabs for agents 1 and 2 by slot.
+    let tab1 = tabs
+        .tabs
+        .iter()
+        .find(|t| t.slot == one)
+        .expect("agent 1 tab exists");
+    let tab2 = tabs
+        .tabs
+        .iter()
+        .find(|t| t.slot == two)
+        .expect("agent 2 tab exists");
+
+    // Tab 1 shows its own prompt after its started line, not agent 2's.
+    let tab1_lines: Vec<&str> = tab1.pane.lines.iter().map(|l| l.text.as_str()).collect();
+    let started1 = tab1_lines
+        .iter()
+        .position(|l| l.contains("started"))
+        .expect("tab 1 has a started line");
+    assert!(
+        tab1_lines[started1 + 1..].contains(&"alpha prompt line"),
+        "tab 1 shows its own prompt: {tab1_lines:?}"
+    );
+    assert!(
+        !tab1_lines.contains(&"beta prompt line"),
+        "tab 1 does not show agent 2's prompt: {tab1_lines:?}"
+    );
+
+    // Tab 2 shows its own prompt after its started line, not agent 1's.
+    let tab2_lines: Vec<&str> = tab2.pane.lines.iter().map(|l| l.text.as_str()).collect();
+    let started2 = tab2_lines
+        .iter()
+        .position(|l| l.contains("started"))
+        .expect("tab 2 has a started line");
+    assert!(
+        tab2_lines[started2 + 1..].contains(&"beta prompt line"),
+        "tab 2 shows its own prompt: {tab2_lines:?}"
+    );
+    assert!(
+        !tab2_lines.contains(&"alpha prompt line"),
+        "tab 2 does not show agent 1's prompt: {tab2_lines:?}"
+    );
+
+    // The prompt lines carry the Notice kind (the yellow notice colour).
+    for tab in &tabs.tabs {
+        for line in &tab.pane.lines {
+            if line.text.contains("prompt line") {
+                assert_eq!(
+                    line.kind,
+                    patok_core::output::LineKind::Notice,
+                    "prompt lines are Notice kind: {line:?}"
+                );
+            }
+        }
+    }
 }

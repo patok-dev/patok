@@ -32,11 +32,13 @@ pub(crate) enum Proposals {
 }
 
 /// Pause once, then announce every member in index order with `AgentSlot::Agent(n)`.
+/// Each member's announced prompt (T12.1) is the prompt the member is later sent.
 /// Returns the start instants for each member in the same order.
 pub(crate) async fn announce_members(
     ctx: &SessionContext,
     role: AgentRole,
     members: &[Member],
+    prompt: &str,
 ) -> Vec<Instant> {
     use crate::context::Pause;
 
@@ -50,6 +52,7 @@ pub(crate) async fn announce_members(
                 role,
                 member.provider.slug(),
                 member.model.as_deref(),
+                prompt,
                 Some(slot),
             )
         })
@@ -280,18 +283,19 @@ pub(crate) async fn run_proposals(
         let role_clone = role;
 
         let future = async move {
+            let slot = AgentSlot::Agent(member.index);
+            let mut prompt = AgentPrompt::of(agent);
+            prompt.slot = Some(slot);
+
             let start = start_opt.unwrap_or_else(|| {
                 ctx.announce_agent(
                     role_clone,
                     member.provider.slug(),
                     member.model.as_deref(),
-                    Some(AgentSlot::Agent(member.index)),
+                    &prompt.prompt,
+                    Some(slot),
                 )
             });
-
-            let slot = AgentSlot::Agent(member.index);
-            let mut prompt = AgentPrompt::of(agent);
-            prompt.slot = Some(slot);
 
             // Build the failure prefix with the actual agent number
             let failure_prefix = format!("{} {}: ", config_clone.failure_prefix, member.index);
@@ -423,8 +427,8 @@ pub(crate) async fn propose(
     agent: impl crate::agents::Agent,
     config: ProposalConfig,
 ) -> Proposals {
-    // Announce all members
-    let starts = announce_members(ctx, role, members).await;
+    // Announce all members with the prompt they will each be sent (T12.1).
+    let starts = announce_members(ctx, role, members, &agent.user_prompt()).await;
 
     // Read the task file content after the announce pause
     // This narrows the window in which an outside edit could be reverted

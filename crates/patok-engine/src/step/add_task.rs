@@ -2,12 +2,10 @@
 
 use std::time::Instant;
 
-use patok_core::event::NoticeLevel;
+use patok_core::event::{AgentRole, NoticeLevel};
 
-use crate::agents::{Agent, AppendPlannerAgent};
 use crate::context::SessionContext;
 use crate::step::agent_run::{AgentPrompt, StageExit, StageStart, StageWords, run_stage};
-use crate::task_list::file::last_group;
 
 /// The append-tasks step (T180.4, section 9 of docs/private/engine-restructure.md):
 /// one planner session for the append-tasks request. The shell is told the
@@ -24,21 +22,18 @@ impl<'a> AddTaskStep<'a> {
         Self { ctx }
     }
 
-    /// One planner session for `request`. `start` is the instant the run was
-    /// announced in `start_add_tasks` under the state guard (T24.1). Returns
-    /// the agent exit. The task file is read first to give the planner the
-    /// last group's state (T1.1); a missing or unreadable file has none.
-    pub(crate) async fn run(&self, request: &str, start: Instant) -> StageExit {
-        let file = std::fs::read_to_string(self.ctx.task_file()).unwrap_or_default();
-        let agent = AppendPlannerAgent::new(request, last_group(&file));
-        let (provider, model) = self.ctx.for_role(agent.role());
+    /// One planner session with the built `prompt` the command announced with
+    /// (T12.1). `start` is the instant the run was announced in
+    /// `start_add_tasks` under the state guard (T24.1). Returns the agent exit.
+    pub(crate) async fn run(&self, prompt: AgentPrompt, start: Instant) -> StageExit {
+        let (provider, model) = self.ctx.for_role(AgentRole::Planner);
         let (exit, record) = run_stage(
             self.ctx,
             &provider,
             model.as_deref(),
             StageStart::Announced(start),
-            agent.role(),
-            AgentPrompt::of(&agent),
+            AgentRole::Planner,
+            prompt,
             StageWords {
                 capture: false,
                 could_not_start: "planner could not start".into(),

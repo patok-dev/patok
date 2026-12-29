@@ -127,7 +127,9 @@ impl Pane {
     /// - `slot == Some`, delta: add it to `partial[slot]`, then push each completed line as a labelled
     ///   `LineKind::Text` line with `LineOrigin::Agent`.
     /// - `slot == Some`, lines: first flush `partial[slot]`. Then, for lines with `origin == Agent`,
-    ///   split on `\n` and push each non-empty piece with the label. `Orchestrator`-origin lines
+    ///   split on `\n` and push each piece with the label. Empty pieces are kept for
+    ///   `LineKind::Notice` lines (a prompt's blank lines, T12.1, show as a labelled
+    ///   blank row) and skipped for every other kind. `Orchestrator`-origin lines
     ///   (started and finished status) already name the agent, so push them unprefixed.
     pub fn apply(&mut self, out: EventLines) {
         let slot = out.slot;
@@ -198,9 +200,13 @@ impl Pane {
 
                     // For Agent-origin lines, label them; Orchestrator lines already name the agent
                     if line.origin == LineOrigin::Agent {
-                        // Split on newlines and push each piece
+                        // Split on newlines and push each piece. Notice lines
+                        // (a session's prompt, T12.1) keep their blank lines so
+                        // the prompt's shape survives; every other kind skips
+                        // them as before.
+                        let keep_blank = line.kind == LineKind::Notice;
                         for piece in line.text.split('\n') {
-                            if !piece.is_empty() {
+                            if keep_blank || !piece.is_empty() {
                                 let labelled = Self::label_line(slot, piece);
                                 self.push(OutLine {
                                     kind: line.kind,
@@ -366,14 +372,26 @@ pub fn event_lines(event: &EngineEvent, open: bool) -> EventLines {
             agent,
             provider,
             model,
+            prompt,
             slot,
-            ..
         } => {
             let mut result = line(
                 LineOrigin::Orchestrator,
                 LineKind::Status,
                 started_line_with_slot(agent, provider, model.as_deref(), *slot),
             );
+            // T12.1: the full prompt follows the started line, one Notice line
+            // per prompt line, blank lines kept and nothing truncated. The
+            // lines carry the Agent origin so per-agent tabs and the slotted
+            // pane label pick them up, and orchestrator.log (which keeps only
+            // Orchestrator-origin lines) stays without them.
+            for prompt_line in prompt.lines() {
+                result.lines.push(OutLine {
+                    kind: LineKind::Notice,
+                    origin: LineOrigin::Agent,
+                    text: prompt_line.to_string(),
+                });
+            }
             result.slot = *slot;
             result
         }
@@ -716,6 +734,7 @@ mod tests {
             agent: "builder".into(),
             provider: "mock".into(),
             model: Some("m-brand".into()),
+            prompt: String::new(),
             slot: None,
         };
         assert_eq!(
@@ -989,6 +1008,7 @@ mod tests {
                 agent: "builder".into(),
                 provider: "mock".into(),
                 model: None,
+                prompt: String::new(),
                 slot: None,
             },
             EngineEvent::Agent {
@@ -1063,5 +1083,90 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// T12.1: an AgentStarted with a multi-line prompt yields the Status line
+    /// first, then exactly one Notice/Agent line per prompt line -- blank
+    /// lines kept, indentation kept, nothing truncated -- with the event's slot.
+    #[test]
+    fn agent_started_prompt_maps_to_notice_agent_lines_after_the_status_line() {
+        let long_line = "x".repeat(500);
+        let prompt = format!("line one\n\n  indented\n{long_line}\nlast");
+        let event = EngineEvent::AgentStarted {
+            agent: "builder".into(),
+            provider: "mock".into(),
+            model: None,
+            prompt: prompt.clone(),
+            slot: Some(AgentSlot::Agent(2)),
+        };
+        let out = event_lines(&event, false);
+        // The Status line comes first.
+        assert_eq!(out.lines[0].kind, LineKind::Status);
+        assert_eq!(out.lines[0].origin, LineOrigin::Orchestrator);
+        assert_eq!(out.lines[0].text, "Builder 2 started (mock)");
+        // Then one Notice/Agent line per prompt line, in order, untruncated.
+        let prompt_lines: Vec<&str> = prompt.lines().collect();
+        assert_eq!(out.lines.len(), 1 + prompt_lines.len());
+        for (i, expected) in prompt_lines.iter().enumerate() {
+            let line = &out.lines[i + 1];
+            assert_eq!(line.kind, LineKind::Notice, "line {i}");
+            assert_eq!(line.origin, LineOrigin::Agent, "line {i}");
+            assert_eq!(line.text, *expected, "line {i}");
+        }
+        // The slot travels with the output.
+        assert_eq!(out.slot, Some(AgentSlot::Agent(2)));
+    }
+
+    /// T12.1: an empty prompt yields only the started line.
+    #[test]
+    fn agent_started_with_an_empty_prompt_yields_only_the_status_line() {
+        let event = EngineEvent::AgentStarted {
+            agent: "builder".into(),
+            provider: "mock".into(),
+            model: None,
+            prompt: String::new(),
+            slot: None,
+        };
+        let out = event_lines(&event, false);
+        assert_eq!(out.lines.len(), 1);
+        assert_eq!(out.lines[0].kind, LineKind::Status);
+    }
+
+    /// T12.1: a Pane fed two slotted AgentStarted events keeps each prompt
+    /// directly after its own started line, labelled `[1] ` / `[2] `, with
+    /// blank prompt lines kept.
+    #[test]
+    fn slotted_pane_keeps_each_prompt_after_its_own_started_line() {
+        let mut pane = Pane::default();
+        for (n, prompt) in [(1u32, "alpha\n\nbeta"), (2u32, "gamma")] {
+            let event = EngineEvent::AgentStarted {
+                agent: "research".into(),
+                provider: "mock".into(),
+                model: None,
+                prompt: prompt.to_string(),
+                slot: Some(AgentSlot::Agent(n)),
+            };
+            let out = event_lines(&event, pane.is_open());
+            pane.apply(out);
+        }
+        let texts: Vec<&str> = pane.lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Research 1 started (mock)",
+                "[1] alpha",
+                "[1] ", // blank prompt line kept
+                "[1] beta",
+                "Research 2 started (mock)",
+                "[2] gamma",
+            ]
+        );
+        // The prompt lines carry the Notice kind and Agent origin.
+        for line in pane.lines.iter().skip(1) {
+            if line.text.starts_with("[1]") || line.text.starts_with("[2]") {
+                assert_eq!(line.kind, LineKind::Notice);
+                assert_eq!(line.origin, LineOrigin::Agent);
+            }
+        }
     }
 }

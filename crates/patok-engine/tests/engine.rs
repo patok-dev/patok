@@ -947,7 +947,7 @@ fn started(events: &[EngineEvent]) -> Vec<(String, String, Option<String>)> {
                 agent,
                 provider,
                 model,
-                slot: _,
+                ..
             } => Some((agent.clone(), provider.clone(), model.clone())),
             _ => None,
         })
@@ -1211,7 +1211,7 @@ async fn agent_runs_push_their_starting_event_before_any_output() {
             agent,
             provider,
             model,
-            slot: _,
+            ..
         } if agent == "builder" && provider == "mock" && model.is_none()
     )));
 
@@ -7005,4 +7005,71 @@ async fn a_group_spanning_two_sessions_writes_its_review_into_the_last_task_dir(
     let sessions = provider.sessions();
     let labels: Vec<_> = sessions.iter().map(|s| s.label.as_str()).collect();
     assert_eq!(labels, ["T1.1", "T1.2", "review", "T1.2", "review"]);
+}
+
+/// T12.1: the `AgentStarted` prompts equal the prompts in
+/// `MockProvider::sessions()`, matched as a multiset, and are non-empty.
+/// A second `attach()` shows the same prompts in `snapshot.recent`.
+#[tokio::test]
+async fn agent_started_prompts_equal_the_sent_prompts() {
+    let fixture = Fixture::new("- [ ] T1.1: add the greeting file\n");
+    let provider = MockProvider::new(vec![
+        Step::Event(AgentEvent::Text {
+            text: "working".into(),
+        }),
+        Step::WriteFile {
+            path: PathBuf::from("greeting.txt"),
+            contents: "hello\n".into(),
+        },
+    ]);
+    let recorded = provider.clone();
+    let engine = fixture.engine(provider);
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    let events = collect_until(&mut attachment.events, is_phase_startup).await;
+
+    // Collect the announced prompts from the AgentStarted events.
+    let mut announced: Vec<String> = events
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::AgentStarted { prompt, .. } => Some(prompt.clone()),
+            _ => None,
+        })
+        .collect();
+    // Collect the sent prompts from the mock's session record.
+    let mut sent: Vec<String> = recorded
+        .sessions()
+        .iter()
+        .map(|s| s.prompt.clone())
+        .collect();
+
+    // Every announced prompt is non-empty.
+    assert!(
+        announced.iter().all(|p| !p.is_empty()),
+        "announced prompts must be non-empty: {announced:?}"
+    );
+    // The multisets match: sort both and compare.
+    announced.sort();
+    sent.sort();
+    assert_eq!(announced, sent, "announced prompts must equal sent prompts");
+
+    // A second attach shows the same prompts in snapshot.recent.
+    drop(attachment);
+    let second = engine.attach().unwrap();
+    let replayed: Vec<String> = second
+        .snapshot
+        .recent
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::AgentStarted { prompt, .. } => Some(prompt.clone()),
+            _ => None,
+        })
+        .collect();
+    let mut replayed_sorted = replayed.clone();
+    replayed_sorted.sort();
+    assert_eq!(
+        replayed_sorted, sent,
+        "replayed prompts must equal sent prompts"
+    );
 }

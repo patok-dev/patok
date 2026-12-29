@@ -525,6 +525,7 @@ mod tests {
             agent: "builder".into(),
             provider: "mock".into(),
             model: None,
+            prompt: String::new(),
             slot: None,
         });
         // Every built-in theme: the whole line is one kind-coloured piece and

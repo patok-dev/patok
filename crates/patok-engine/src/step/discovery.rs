@@ -69,12 +69,20 @@ impl<'a> DiscoveryStep<'a> {
     }
 
     async fn run_multi_agent(&self, before: &str, members: &[crate::context::Member]) -> StageExit {
-        // Announce all members
-        let start_instants = announce_members(self.ctx, AgentRole::Discovery, members).await;
+        // Build the proposer agent first so its prompt can be announced (T12.1).
+        let base_agent = DiscoveryAgent::proposing();
+
+        // Announce all members with the prompt they will each be sent.
+        let start_instants = announce_members(
+            self.ctx,
+            AgentRole::Discovery,
+            members,
+            &base_agent.user_prompt(),
+        )
+        .await;
 
         // Run all members as proposers
         let config = ProposalConfig::discovery();
-        let base_agent = DiscoveryAgent::proposing();
 
         let proposals = run_proposals(
             self.ctx,

@@ -130,6 +130,7 @@ pub(crate) fn update_tabs(tabs: &mut Option<AgentTabs>, event: &EngineEvent) {
             provider,
             model,
             slot: Some(slot),
+            ..
         } => {
             // An orchestrator starting again belongs to the group it closed.
             let fresh = tabs.as_ref().is_none_or(|group| {

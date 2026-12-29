@@ -321,6 +321,7 @@ async fn test_history_writer_scripted_sequence() {
             agent: "builder".to_string(),
             provider: "mock".to_string(),
             model: Some("m-brand".to_string()),
+            prompt: String::new(),
             slot: None,
         }))
         .unwrap();
@@ -460,4 +461,142 @@ async fn test_history_writer_scripted_sequence() {
     // Note: The writer might have written to session dir after task close,
     // but the current implementation keeps writing to the last location.
     // For now, let's just verify the task dir files are correct.
+}
+
+/// T12.1: output.log has the prompt lines directly after the started line,
+/// blank lines included. orchestrator.log has the started line and none of
+/// the prompt. events.jsonl contains the full prompt.
+#[tokio::test]
+async fn test_history_files_carry_the_agent_prompt() {
+    use patok_core::event::EngineEvent;
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let root = temp_dir.path();
+
+    let session_dir = root.join("2024-01-15/12-30-45");
+    fs::create_dir_all(&session_dir).unwrap();
+    let task_dir = session_dir.join("1705315845000-task-1");
+    fs::create_dir_all(&task_dir).unwrap();
+
+    let (writer, sender) = HistoryWriter::with_channel();
+    tokio::spawn(writer.run());
+
+    sender
+        .send(HistoryMsg::SessionOpen {
+            path: session_dir.clone(),
+        })
+        .unwrap();
+    sender
+        .send(HistoryMsg::TaskOpen {
+            path: task_dir.clone(),
+        })
+        .unwrap();
+
+    let prompt = "line one\n\nline three";
+    sender
+        .send(HistoryMsg::Event(EngineEvent::AgentStarted {
+            agent: "builder".to_string(),
+            provider: "mock".to_string(),
+            model: None,
+            prompt: prompt.to_string(),
+            slot: None,
+        }))
+        .unwrap();
+
+    sender.send(HistoryMsg::TaskClose).unwrap();
+    sender.send(HistoryMsg::SessionClose).unwrap();
+
+    tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+
+    // output.log: the started line, then each prompt line in order, blank kept.
+    let output_content = fs::read_to_string(task_dir.join("output.log")).unwrap();
+    let lines: Vec<&str> = output_content.lines().collect();
+    let started_at = lines
+        .iter()
+        .position(|l| *l == "Builder started (mock)")
+        .expect("started line in output.log");
+    assert_eq!(lines[started_at + 1], "line one", "first prompt line");
+    assert_eq!(lines[started_at + 2], "", "blank prompt line kept");
+    assert_eq!(lines[started_at + 3], "line three", "third prompt line");
+
+    // orchestrator.log: the started line, none of the prompt.
+    let orchestrator_content = fs::read_to_string(task_dir.join("orchestrator.log")).unwrap();
+    assert!(
+        orchestrator_content.contains("Builder started (mock)"),
+        "orchestrator.log has the started line"
+    );
+    assert!(
+        !orchestrator_content.contains("line one"),
+        "orchestrator.log has no prompt text"
+    );
+
+    // events.jsonl: the full prompt in the agent_started event.
+    let events_content = fs::read_to_string(task_dir.join("events.jsonl")).unwrap();
+    assert!(
+        events_content.contains("\"prompt\":\"line one\\n\\nline three\""),
+        "events.jsonl carries the full prompt: {events_content}"
+    );
+}
+
+/// T12.1: a slotted case keeps each `[n]` prompt after its own started line.
+#[tokio::test]
+async fn test_history_slotted_prompts_stay_with_their_agent() {
+    use patok_core::event::EngineEvent;
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let root = temp_dir.path();
+
+    let session_dir = root.join("2024-01-15/12-30-45");
+    fs::create_dir_all(&session_dir).unwrap();
+    let task_dir = session_dir.join("1705315845000-task-1");
+    fs::create_dir_all(&task_dir).unwrap();
+
+    let (writer, sender) = HistoryWriter::with_channel();
+    tokio::spawn(writer.run());
+
+    sender
+        .send(HistoryMsg::SessionOpen {
+            path: session_dir.clone(),
+        })
+        .unwrap();
+    sender
+        .send(HistoryMsg::TaskOpen {
+            path: task_dir.clone(),
+        })
+        .unwrap();
+
+    for (n, prompt) in [(1u32, "alpha prompt"), (2u32, "beta prompt")] {
+        sender
+            .send(HistoryMsg::Event(EngineEvent::AgentStarted {
+                agent: "research".to_string(),
+                provider: "mock".to_string(),
+                model: None,
+                prompt: prompt.to_string(),
+                slot: Some(patok_core::event::AgentSlot::Agent(n)),
+            }))
+            .unwrap();
+    }
+
+    sender.send(HistoryMsg::TaskClose).unwrap();
+    sender.send(HistoryMsg::SessionClose).unwrap();
+
+    tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+
+    let output_content = fs::read_to_string(task_dir.join("output.log")).unwrap();
+    let lines: Vec<&str> = output_content.lines().collect();
+
+    let started1 = lines
+        .iter()
+        .position(|l| *l == "Research 1 started (mock)")
+        .expect("agent 1 started line");
+    let started2 = lines
+        .iter()
+        .position(|l| *l == "Research 2 started (mock)")
+        .expect("agent 2 started line");
+
+    // Each prompt directly follows its own started line, with the [n] label.
+    assert_eq!(lines[started1 + 1], "[1] alpha prompt");
+    assert_eq!(lines[started2 + 1], "[2] beta prompt");
+    // Agent 1's prompt does not appear after agent 2's started line.
+    assert_ne!(lines[started2 + 1], "[1] alpha prompt");
 }

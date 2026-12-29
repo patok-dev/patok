@@ -19,6 +19,7 @@ use crate::pipeline::add_task::AddTaskPipeline;
 use crate::pipeline::build::BuildPipeline;
 use crate::pipeline::discovery::DiscoveryPipeline;
 use crate::pipeline::queue_creation::{QueueCreation, QueueCreationPipeline};
+use crate::step::agent_run::AgentPrompt;
 
 /// One engine-owning unit of work: the kind says which one runs, and the
 /// context holds the settings snapshot and cancel token it runs on. The
@@ -53,9 +54,11 @@ pub(crate) enum SessionKind {
     /// The build session loop, starting with the task `start_build` already
     /// announced.
     Build { first: Task },
-    /// One planner session appending tasks for the request.
+    /// One planner session appending tasks for the request. `prompt` (T12.1)
+    /// is the built prompt bundle the command announced with, carried through
+    /// so the step runs with exactly the announced prompt.
     AddTasks {
-        request: String,
+        prompt: AgentPrompt,
         before: String,
         start: Instant,
     },
@@ -89,13 +92,11 @@ impl Session {
         match kind {
             SessionKind::Build { first } => Self::run_build(ctx, first).await,
             SessionKind::AddTasks {
-                request,
+                prompt,
                 before,
                 start,
             } => {
-                AddTaskPipeline::new(&ctx)
-                    .run(&request, &before, start)
-                    .await;
+                AddTaskPipeline::new(&ctx).run(prompt, &before, start).await;
                 ctx.planning_ended();
             }
             SessionKind::QueueCreation {

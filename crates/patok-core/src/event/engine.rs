@@ -76,11 +76,16 @@ pub enum EngineEvent {
     /// on and the configured model when one exists. Emitted before the session is
     /// created, so a run that later fails or is interrupted still leaves its
     /// starting line. Replayed with the recent events, so the pair with
-    /// [`EngineEvent::AgentFinished`] survives a reattach.
+    /// [`EngineEvent::AgentFinished`] survives a reattach. `prompt` (T12.1) is
+    /// the exact user prompt the session is sent: the shell prints it in the
+    /// notice colour directly after the started line, so the operator sees what
+    /// the agent was asked.
     AgentStarted {
         agent: String,
         provider: String,
         model: Option<String>,
+        #[serde(default)]
+        prompt: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         slot: Option<AgentSlot>,
     },

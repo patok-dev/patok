@@ -65,6 +65,43 @@ impl<'a> Reviewer<'a> {
 /// 50 KB; a larger or empty diff falls back to the changed-file list.
 const DIFF_LIMIT_BYTES: usize = 50 * 1024;
 
+/// Whether a review runs multipass: the threshold is on and the reviewable
+/// file count exceeds it. Factored out so the announce path and the run path
+/// cannot drift (T12.1).
+fn needs_multipass(ctx: &SessionContext, reviewable: &[String]) -> bool {
+    ctx.settings().review_multipass_threshold > 0
+        && reviewable.len() as u64 > ctx.settings().review_multipass_threshold
+}
+
+/// The first prompt a review member will be sent (T12.1): with multipass that
+/// is the first per-file reviewer's prompt, otherwise the combined reviewer's.
+/// Used for the announce so the printed prompt equals the sent one.
+fn first_review_prompt(
+    ctx: &SessionContext,
+    task: &Task,
+    material: &ReviewMaterial,
+    reviewable: &[String],
+    changed: &[String],
+    diff: Option<&str>,
+) -> String {
+    if needs_multipass(ctx, reviewable) {
+        FileReviewerAgent::new(task, &reviewable[0], 1).user_prompt()
+    } else {
+        ReviewerAgent::combined(
+            task,
+            material,
+            changed,
+            diff,
+            1,
+            (
+                ctx.settings().review_task_severity,
+                ctx.settings().confidence_threshold,
+            ),
+        )
+        .user_prompt()
+    }
+}
+
 /// The build claims prerequisite gate: a claims text under
 /// this many bytes warns and the reviewer falls back to the plan and files.
 pub(crate) const CLAIMS_MIN_BYTES: usize = 10;
@@ -282,9 +319,7 @@ impl<'a> ReviewStep<'a> {
                     None,
                 );
                 let mut reviewer = reviewer_params;
-                if ctx.settings().review_multipass_threshold > 0
-                    && reviewable.len() as u64 > ctx.settings().review_multipass_threshold
-                {
+                if needs_multipass(ctx, &reviewable) {
                     match multipass_review(
                         ctx,
                         task,
@@ -320,7 +355,18 @@ impl<'a> ReviewStep<'a> {
             } else {
                 // Run all members in parallel
                 let sequence = AtomicU32::new(ctx.next_sequence_number());
-                let start_instants = announce_members(ctx, AgentRole::Reviewer, members).await;
+                // T12.1: the prompt each member is first sent, announced with
+                // its started line.
+                let announced_prompt = first_review_prompt(
+                    ctx,
+                    task,
+                    &material,
+                    &reviewable,
+                    &changed,
+                    diff.as_deref(),
+                );
+                let start_instants =
+                    announce_members(ctx, AgentRole::Reviewer, members, &announced_prompt).await;
 
                 let mut futures = Vec::new();
                 for (i, member) in members.iter().enumerate() {
@@ -330,11 +376,13 @@ impl<'a> ReviewStep<'a> {
                     let diff = diff.clone();
                     let review_dir = review_dir.to_path_buf();
                     let sequence = &sequence;
+                    let announced_prompt = announced_prompt.clone();
                     let announced = start_instants.get(i).copied().unwrap_or_else(|| {
                         ctx.announce_agent(
                             AgentRole::Reviewer,
                             member.provider.slug(),
                             member.model.as_deref(),
+                            &announced_prompt,
                             Some(AgentSlot::Agent(member.index)),
                         )
                     });
@@ -397,6 +445,7 @@ impl<'a> ReviewStep<'a> {
                             AgentRole::Reviewer,
                             orch_provider.slug(),
                             orch_model.as_deref(),
+                            &agent.user_prompt(),
                             Some(orch_slot),
                         );
 
@@ -433,9 +482,7 @@ impl<'a> ReviewStep<'a> {
             let reviewer_params =
                 Reviewer::new(ctx.reviewer().0, ctx.reviewer().1, None, None, None);
             let mut reviewer = reviewer_params;
-            if ctx.settings().review_multipass_threshold > 0
-                && reviewable.len() as u64 > ctx.settings().review_multipass_threshold
-            {
+            if needs_multipass(ctx, &reviewable) {
                 match multipass_review(ctx, task, &material, &reviewable, &changed, &mut reviewer)
                     .await
                 {
@@ -699,10 +746,7 @@ async fn review_member(
         .cloned()
         .collect();
 
-    let needs_multipass = ctx.settings().review_multipass_threshold > 0
-        && reviewable.len() as u64 > ctx.settings().review_multipass_threshold;
-
-    if needs_multipass {
+    if needs_multipass(ctx, &reviewable) {
         match multipass_review(ctx, task, material, &reviewable, changed, &mut reviewer).await {
             Ok((outcome, record)) => {
                 // Write the member's review file with suffix
