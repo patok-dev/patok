@@ -7,26 +7,26 @@ expression: "draw(&app, W, H)"
 │no output yet                                                                                     │
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
-│    │      research extra agents  none · Enter to add                                       ││    │
-│    │      planner provider  ‹ claude ›                                                     █│    │
-└────│      planner model  opus                                                              █│────┘
-┌ Tas│      planner extra agents  none · Enter to add                                        █│────┐
-│○ T1│      builder provider  ‹ claude ›                                                     █│    │
-│    │      builder model  opus                                                              █│    │
-│    │      builder extra agents  none · Enter to add                                        █│    │
-│    │      reviewer provider  ‹ claude ›                                                    █│    │
-│    │      reviewer model  sonnet                                                           ││    │
-│    │      reviewer extra agents  none · Enter to add                                       ││    │
-│    │      discover┌──────────────────── Unsaved changes ────────────── [ x ] ┐             ││    │
-│    │      discover│▶ Save -- apply every drafted change and close            │             ││    │
-│    │      discover│  Discard -- throw away the drafted changes and close     │             ││    │
-│    │  ▾ Pipeline  │  Cancel -- back to the settings                          │             ││    │
-│    │      run mode│                                                          │             ││    │
-│    │▶     [x] plan│                                                          │             ││    │
-│    │      [ ] skip│                                                          │             ││    │
-│    │      [ ] skip│ ↑↓ move                [ Enter ] Confirm  [ Esc ] Cancel │             ││    │
-│    │      review c└──────────────────────────────────────────────────────────┘             ││    │
-│    │      review multipass threshold  8                                                    ││    │
+│    │  ▾ Agents                                                                             █│    │
+│    │      Research   claude/sonnet                                                         █│    │
+└────│      Planner    claude/opus                                                           █│────┘
+┌ Tas│      Builder    claude/opus                                                           █│────┐
+│○ T1│      Reviewer   claude/sonnet                                                         █│    │
+│    │      Discovery  claude/opus                                                           █│    │
+│    │  ▾ Pipeline                                                                           █│    │
+│    │      run mode  ‹ sprint ›                                                             █│    │
+│    │▶     [x] plan enabled                                                                 █│    │
+│    │      [ ] skip research for simple                                                     ││    │
+│    │      [ ] skip┌──────────────────── Unsaved changes ────────────── [ x ] ┐             ││    │
+│    │      review c│▶ Save -- apply every drafted change and close            │             ││    │
+│    │      review m│  Discard -- throw away the drafted changes and close     │             ││    │
+│    │      [ ] grou│  Cancel -- back to the settings                          │             ││    │
+│    │      [ ] grou│                                                          │             ││    │
+│    │      [ ] grou│                                                          │             ││    │
+│    │      [ ] revi│                                                          │             ││    │
+│    │      review t│ ↑↓ move                [ Enter ] Confirm  [ Esc ] Cancel │             ││    │
+│    │      review f└──────────────────────────────────────────────────────────┘             ││    │
+│    │      confidence threshold  0.5                                                        ││    │
 │    │┌──────────────────────────────────── plan enabled ────────────────────────────────────┐│    │
 │    ││Whether a plan session runs before each builder session.                              ││    │
 │    ││                                                                                      ││    │
@@ -35,7 +35,7 @@ expression: "draw(&app, W, H)"
 │    ││                                                                                      ││    │
 │    ││                                                                                      ││    │
 │    │└──────────────────────────────────────────────────────────────────────────────────────┘│    │
-│    │                                                                                        │    │
+│    │engine 0.1.0 · shell 0.0.0                                                              │    │
 │    │ ↑↓ move · Enter/Space edit · ←→ fold/cycle                               [ Esc ] Close │    │
 │    └────────────────────────────────────────────────────────────────────────────────────────┘    │
 │                                                                                                  │

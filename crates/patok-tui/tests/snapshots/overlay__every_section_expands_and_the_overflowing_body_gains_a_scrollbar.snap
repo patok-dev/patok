@@ -17,8 +17,8 @@ expression: screen
 │    │      discovery cooldown cap  1800                                                     ││    │
 │    │  ▾ Git                                                                                ││    │
 │    │      [ ] auto-push enabled                                                            ││    │
-│    │      auto-push remote  (not set)                                                      ││    │
-│    │  ▾ History                                                                            ││    │
+│    │      auto-push remote  (not set)                                                      █│    │
+│    │  ▾ History                                                                            █│    │
 │    │      history dir  (not set)                                                           █│    │
 │    │      history retention tasks  (not set)                                               █│    │
 │    │      history retention days  (not set)                                                █│    │
@@ -35,7 +35,7 @@ expression: screen
 │    ││                                                                                      ││    │
 │    ││                                                                                      ││    │
 │    │└──────────────────────────────────────────────────────────────────────────────────────┘│    │
-│    │                                                                                        │    │
+│    │engine 0.1.0 · shell 0.0.0                                                              │    │
 │    │ ↑↓ move · Enter/Space edit · ←→ fold/cycle                               [ Esc ] Close │    │
 │    └────────────────────────────────────────────────────────────────────────────────────────┘    │
 │                                                                                                  │

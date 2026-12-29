@@ -7,13 +7,13 @@ expression: screen
 │no output yet                                                                                     │
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
-│    │      discovery extra agents  none · Enter to add                                      ││    │
+│    │      Discovery  claude/opus                                                           ││    │
 │    │  ▾ Pipeline                                                                           ││    │
 └────│      run mode  ‹ sprint ›                                                             ││────┘
-┌ Tas│      [ ] plan enabled                                                                 ││────┐
-│○ T1│      [ ] skip research for simple                                                     ││    │
-│    │      [ ] skip review for simple                                                       ││    │
-│    │      review confidence threshold  5                                                   ││    │
+┌ Tas│      [ ] plan enabled                                                                 █│────┐
+│○ T1│      [ ] skip research for simple                                                     █│    │
+│    │      [ ] skip review for simple                                                       █│    │
+│    │      review confidence threshold  5                                                   █│    │
 │    │      review multipass threshold  8                                                    █│    │
 │    │      [ ] groupwise research                                                           █│    │
 │    │      [ ] groupwise plan                                                               █│    │
@@ -35,7 +35,7 @@ expression: screen
 │    ││                                                                                      ││    │
 │    ││                                                                                      ││    │
 │    │└──────────────────────────────────────────────────────────────────────────────────────┘│    │
-│    │                                                                                        │    │
+│    │engine 0.1.0 · shell 0.0.0                                                              │    │
 │    │ ↑↓ move · Enter/Space edit · ←→ fold/cycle                               [ Esc ] Close │    │
 │    └────────────────────────────────────────────────────────────────────────────────────────┘    │
 │                                                                                                  │

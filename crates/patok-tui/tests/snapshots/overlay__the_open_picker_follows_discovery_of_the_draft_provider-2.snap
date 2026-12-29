@@ -7,36 +7,36 @@ expression: screen
 │no output yet                                                                                     │
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
-│    │  ▾ Provider and model                                                                 █│    │
-│    │      engine version: 0.1.0                                                            █│    │
-└────│      shell version: 0.0.0                                                             █│────┘
-┌ Tas│      research provider  ‹ claude ›                                                    █│────┐
-│○ T1│      research model  sonnet                                                           █│    │
-│    │      research extra agents  none · Enter to add                                       █│    │
-│    │      planner provider  ‹ claude ›                                                     █│    │
-│    │      planner model  opus                                                              ││    │
-│    │      planner extra agents  none · Enter to add                                        ││    │
-│    │      builder provider  ‹ codex ›                                                      ││    │
-│    │▶     builder model  Provider default                                                  ││    │
-│    │      builder ┌───────────────────── Model · codex ─────────────── [ x ] ┐             ││    │
-│    │      reviewer│▶ Provider default  (current)                             │             ││    │
-│    │      reviewer│  gpt-5             GPT-5                                 │             ││    │
-│    │      reviewer│  gpt-5-mini                                              │             ││    │
-│    │      discover│  Custom...                                               │             ││    │
-│    │      discover│ ↑↓/jk move              [ Enter ] Select  [ Esc ] Cancel │             ││    │
-│    │      discover└──────────────────────────────────────────────────────────┘             ││    │
-│    │  ▾ Pipeline                                                                           ││    │
-│    │      run mode  ‹ sprint ›                                                             ││    │
-│    │┌─────────────────────────────────── builder model ────────────────────────────────────┐│    │
-│    ││The model the builder role runs on; empty uses the provider's default.                ││    │
+│    │  ▾ Agents                                                                             █│    │
+│    │      Research   claude/sonnet                                                         █│    │
+└────│      Planner    claude/opus                                                           █│────┘
+┌ Tas│▶     Builder    codex                                                                 █│────┐
+│○ T1│      Reviewer   claude/sonnet                                                         █│    │
+│    │      Discovery  claude/opus                                                           █│    │
+│    │  ▾ Pipeline                                                                           █│    │
+│    │      run mode  ‹ sprint ›                                                             █│    │
+│    │      [ ] plan enabled                                                                 █│    │
+│    │      [ ] skip research for simple                                                     ││    │
+│    │      [ ] skip review for simple                                                       ││    │
+│    │      review c┌───────────────────── Model · codex ─────────────── [ x ] ┐             ││    │
+│    │      review m│▶ Provider default  (current)                             │             ││    │
+│    │      [ ] grou│  gpt-5             GPT-5                                 │             ││    │
+│    │      [ ] grou│  gpt-5-mini                                              │             ││    │
+│    │      [ ] grou│  Custom...                                               │             ││    │
+│    │      [ ] revi│ ↑↓/jk move              [ Enter ] Select  [ Esc ] Cancel │             ││    │
+│    │      review t└──────────────────────────────────────────────────────────┘             ││    │
+│    │      review fix rounds  (not set)                                                     ││    │
+│    │      confidence threshold  0.5                                                        ││    │
+│    │┌────────────────────────────────────── Builder ───────────────────────────────────────┐│    │
+│    ││The provider the builder role runs on. Applies at the next builder session start.     ││    │
 │    ││                                                                                      ││    │
 │    ││                                                                                      ││    │
 │    ││                                                                                      ││    │
 │    ││                                                                                      ││    │
 │    ││                                                                                      ││    │
 │    │└──────────────────────────────────────────────────────────────────────────────────────┘│    │
-│    │                                                                                        │    │
-│    │ ↑↓ move · Enter/Space pick model · ←→ fold/cycle                         [ Esc ] Close │    │
+│    │engine 0.1.0 · shell 0.0.0                                                              │    │
+│    │ ↑↓ move · Enter/Space agents · ←→ fold/cycle                             [ Esc ] Close │    │
 │    └────────────────────────────────────────────────────────────────────────────────────────┘    │
 │                                                                                                  │
 │ a add · e edit · d delete · Enter start · ↑↓ select · HJKL move · Tab output                     │

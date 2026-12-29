@@ -8,11 +8,11 @@
 use std::borrow::Cow;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use patok_config::SettingValue;
 use patok_core::event::Phase;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 
+use crate::agents::{open_role_dialog, role_dialog_key, role_dialog_mouse};
 use crate::app::{Action, App, DialogKind, MenuChoice, SOFT_STOP_PENDING, menu_entries};
 use crate::choice::{ChoiceKey, ChoiceMouse, choice_area, choice_key, choice_mouse};
 use crate::hit::{
@@ -20,8 +20,8 @@ use crate::hit::{
     theme_row_at,
 };
 use crate::model_picker::{MODEL_PICKER_BUTTONS, ModelPicker};
-use crate::overlay::{Entry, SETTINGS_CHOICES, header_fold};
-use crate::ui::{dialogs, model_picker, settings};
+use crate::overlay::{Entry, FieldKind, SETTINGS_CHOICES, header_fold};
+use crate::ui::{agents, dialogs, model_picker, settings};
 use crate::view::{DELETE_CHOICES, DeleteChoice, STOP_CHOICES, StopChoice};
 
 /// Which modal is open (finding 20): one enum over the modals plus the
@@ -44,8 +44,10 @@ pub enum Modal {
     Confirm,
     /// The theme picker.
     Theme,
-    /// The model picker, stacked on the settings overlay (T4.4).
+    /// The model picker, stacked on the settings overlay or on the role dialog.
     ModelPicker,
+    /// A role's agents dialog, stacked on the settings overlay (SPEC section 8).
+    RoleDialog,
     /// The interactive provider picker.
     InteractivePicker,
     /// The embedded provider terminal (T2.3).
@@ -58,20 +60,23 @@ pub enum Modal {
 /// stack, so they cannot disagree.
 ///
 /// Which combinations are legitimately open together, from reading every
-/// opener: two, both over [`Modal::Overlay`]. The unsaved-changes confirm
+/// opener: three, all over [`Modal::Overlay`]. The unsaved-changes confirm
 /// dialog over a dirty settings overlay, created solely by the overlay's own
 /// close path (Esc or q on a dirty overlay), popped by its Cancel choice and
-/// closed together with the overlay by its Save and Discard choices. And the
-/// model picker, opened by Enter, Space or a click on a `*_model` row and
-/// popped by its own Esc, Select or Custom (T4.4). Every other modal is opened only
-/// with an empty stack: an open modal swallows every key and mouse event, so
-/// the direct keys (`t`, `m`, `?`, `a`, `d` and Esc while a run is active)
-/// and the three status-bar chips never run while another modal is open.
-/// The m menu's Enter entries are replacements, not stacks -- the menu
-/// closes first, then the target opens -- and a click on the menu chip while
-/// the menu is open closes it. So [`ModalStack::push`] accepts only an empty
-/// stack or the confirm or the model picker over the overlay; every other
-/// push is a refused no-op.
+/// closed together with the overlay by its Save and Discard choices. The role
+/// dialog, opened by Enter, Space or a click on an Agents-section role row and
+/// popped by its own Esc, q, Done or [x] (SPEC section 8). And the model
+/// picker, opened by Enter on a role dialog's agent row and stacked over the
+/// overlay or the role dialog, popped by its own Esc, Select or Custom. Every
+/// other modal is opened only with an empty stack: an open modal swallows every
+/// key and mouse event, so the direct keys (`t`, `m`, `?`, `a`, `d` and Esc
+/// while a run is active) and the three status-bar chips never run while
+/// another modal is open. The m menu's Enter entries are replacements, not
+/// stacks -- the menu closes first, then the target opens -- and a click on the
+/// menu chip while the menu is open closes it. So [`ModalStack::push`] accepts
+/// only an empty stack, the confirm, the role dialog or the model picker over
+/// the overlay, and the model picker over the role dialog; every other push is
+/// a refused no-op.
 #[derive(Default)]
 pub(crate) struct ModalStack {
     /// The open modals, bottom first.
@@ -90,14 +95,18 @@ impl ModalStack {
     /// state untouched.
     pub(crate) fn push(&mut self, modal: Modal) -> bool {
         let stacks = match (self.modals.last(), modal) {
-            // A modal opens on the empty stack; the confirm and the model
-            // picker are not modals of their own, they exist only stacked on
-            // the overlay.
-            (None, Modal::Confirm | Modal::ModelPicker) => false,
+            // A modal opens on the empty stack; the confirm, the role dialog
+            // and the model picker are not modals of their own, they exist
+            // only stacked on the overlay (the picker also on the role dialog).
+            (None, Modal::Confirm | Modal::ModelPicker | Modal::RoleDialog) => false,
             (None, _) => true,
-            // The legitimate co-open pairs: the unsaved-changes dialog or the
-            // model picker over the settings overlay.
-            (Some(&Modal::Overlay), Modal::Confirm | Modal::ModelPicker) => true,
+            // The legitimate co-open pairs: the unsaved-changes dialog, the
+            // role dialog or the model picker over the settings overlay, and
+            // the model picker over the role dialog.
+            (Some(&Modal::Overlay), Modal::Confirm | Modal::ModelPicker | Modal::RoleDialog) => {
+                true
+            }
+            (Some(&Modal::RoleDialog), Modal::ModelPicker) => true,
             (Some(_), _) => false,
         };
         if stacks {
@@ -155,6 +164,10 @@ pub(crate) const TERMINAL_BUTTONS: [(&str, &str); 1] = [("Ctrl+]", "Close")];
 /// The theme picker's footer buttons (finding 20): shared by the renderer
 /// and the mouse hit-test.
 pub(crate) const THEME_BUTTONS: [(&str, &str); 2] = [("Enter", "Save"), ("Esc", "Cancel")];
+
+/// The role dialog's footer buttons: Done stands for Esc, shared by the
+/// renderer and the mouse hit-test.
+pub(crate) const ROLE_DIALOG_BUTTONS: [(&str, &str); 1] = [("Esc", "Done")];
 
 /// The settings overlay's footer buttons (finding 20): shared by the
 /// renderer and the mouse hit-test.
@@ -215,6 +228,7 @@ impl ModalLayer for Modal {
             Modal::Menu => dialogs::menu_area(screen, app.run.phase == Phase::Running),
             Modal::Theme => dialogs::theme_area(screen),
             Modal::ModelPicker => model_picker_rect(app, screen),
+            Modal::RoleDialog => agents::role_dialog_area(app, screen),
             Modal::InteractivePicker => {
                 dialogs::interactive_picker_area(screen, app.run.phase == Phase::Running)
             }
@@ -232,6 +246,7 @@ impl ModalLayer for Modal {
             Modal::Confirm => Cow::Borrowed(&CONFIRM_BUTTONS),
             Modal::Theme => Cow::Borrowed(&THEME_BUTTONS),
             Modal::ModelPicker => Cow::Borrowed(&MODEL_PICKER_BUTTONS),
+            Modal::RoleDialog => Cow::Borrowed(&ROLE_DIALOG_BUTTONS),
             Modal::InteractivePicker => Cow::Borrowed(&PICKER_BUTTONS),
             Modal::Terminal => Cow::Borrowed(&TERMINAL_BUTTONS),
         }
@@ -249,6 +264,7 @@ impl ModalLayer for Modal {
             Modal::Confirm => app.overlay.on_confirm_key(&mut app.modals, key.code),
             Modal::Theme => theme_key(app, key, ctrl),
             Modal::ModelPicker => model_picker_key(app, key),
+            Modal::RoleDialog => role_dialog_key(app, key),
             Modal::InteractivePicker => picker_key(app, key),
             Modal::Terminal => app.terminal_key(key),
         }
@@ -264,6 +280,7 @@ impl ModalLayer for Modal {
             Modal::Confirm => confirm_mouse(app, mouse),
             Modal::Theme => theme_mouse(app, mouse),
             Modal::ModelPicker => model_picker_mouse(app, mouse),
+            Modal::RoleDialog => role_dialog_mouse(app, mouse),
             Modal::InteractivePicker => picker_mouse(app, mouse),
             Modal::Terminal => app.terminal_mouse(mouse),
         }
@@ -284,6 +301,7 @@ impl ModalLayer for Modal {
                     model_picker::render_model_picker(frame, app.theme(), &state.picker, catalog);
                 }
             }
+            Modal::RoleDialog => agents::render_role_dialog(frame, app),
             Modal::InteractivePicker => dialogs::render_interactive_picker(frame, app),
             Modal::Terminal => dialogs::render_terminal(frame, app),
         }
@@ -300,6 +318,16 @@ fn bare(code: KeyCode) -> KeyEvent {
 /// before the state is borrowed mutably.
 fn overlay_key(app: &mut App, key: KeyEvent) -> Action {
     let entry = app.overlay.focused();
+    // Enter and Space on a role row open the role's dialog -- before the
+    // override guard, because an overridden role still opens (its dialog's
+    // read-only rows name the source). A row click runs this same Enter.
+    if app.overlay.editor.is_none()
+        && matches!(key.code, KeyCode::Enter | KeyCode::Char(' '))
+        && let Entry::Row(row) = entry
+        && let FieldKind::Role(role) = row.kind
+    {
+        return open_role_dialog(app, role);
+    }
     let current = app.setting_value(entry);
     // Guard: on an overridden row with no editor open, Enter, Space, Left, Right
     // and unmodified h/l do nothing (read-only).
@@ -318,23 +346,7 @@ fn overlay_key(app: &mut App, key: KeyEvent) -> Action {
     {
         return Action::None;
     }
-    // Enter/Space on a model row whose role's (draft) provider is known opens
-    // the model picker over the overlay (T4.4); an unknown provider keeps the
-    // inline editor.
-    if app.overlay.editor.is_none()
-        && matches!(key.code, KeyCode::Enter | KeyCode::Char(' '))
-        && let Entry::Row(row) = entry
-        && let Some(provider) = app.overlay.model_provider(&row)
-    {
-        let current = current
-            .as_ref()
-            .and_then(SettingValue::as_str)
-            .unwrap_or("");
-        return app.open_model_picker(row, provider, current);
-    }
     let action = app.overlay.on_key(&mut app.modals, key, current);
-    // A provider change also drafts its role's model empty; that must not
-    // touch a model row an override makes read-only.
     app.overlay.lock_fields(&app.daemon_overrides);
     action
 }
@@ -940,7 +952,7 @@ mod tests {
     use patok_core::pipeline::PipelineState;
 
     /// Every modal, in no meaningful order; the stack test matrix iterates it.
-    const ALL_MODALS: [Modal; 10] = [
+    const ALL_MODALS: [Modal; 11] = [
         Modal::Overlay,
         Modal::Dialog,
         Modal::Menu,
@@ -948,6 +960,7 @@ mod tests {
         Modal::Delete,
         Modal::Confirm,
         Modal::ModelPicker,
+        Modal::RoleDialog,
         Modal::Theme,
         Modal::InteractivePicker,
         Modal::Terminal,
@@ -1133,7 +1146,7 @@ mod tests {
         let mut app = app();
         app.open_settings();
         app.overlay.editor = Some(crate::overlay::Editor {
-            field: "builder_model",
+            field: "auto_push_remote",
             kind: crate::overlay::FieldKind::Text,
             buffer: String::new(),
         });
@@ -1174,14 +1187,18 @@ mod tests {
     }
 
     /// Every other pair is refused: the matrix over all first/second
-    /// combinations, with the overlay's confirm and model picker the only stacks.
+    /// combinations, with the overlay's confirm, role dialog and model picker
+    /// (over the overlay or the role dialog) the only stacks.
     #[test]
     fn every_other_pair_is_a_refused_no_op() {
         for first in ALL_MODALS {
-            // The confirm is not a modal of its own: it never opens on an
-            // empty stack.
+            // The confirm, the role dialog and the model picker are not modals
+            // of their own: they never open on an empty stack.
             let mut stack = ModalStack::new();
-            if matches!(first, Modal::Confirm | Modal::ModelPicker) {
+            if matches!(
+                first,
+                Modal::Confirm | Modal::ModelPicker | Modal::RoleDialog
+            ) {
                 assert!(!stack.push(first), "{first:?} never opens alone");
                 continue;
             }
@@ -1190,14 +1207,17 @@ mod tests {
                 "the first modal opens on the empty stack"
             );
             for second in ALL_MODALS {
-                if first == Modal::Overlay && matches!(second, Modal::Confirm | Modal::ModelPicker)
-                {
+                let legitimate = matches!(
+                    (first, second),
+                    (
+                        Modal::Overlay,
+                        Modal::Confirm | Modal::ModelPicker | Modal::RoleDialog
+                    ) | (Modal::RoleDialog, Modal::ModelPicker)
+                );
+                if legitimate {
                     assert!(stack.push(second), "a legitimate pair");
                     assert_eq!(stack.top(), Some(second));
-                    assert_eq!(
-                        stack.iter().collect::<Vec<_>>(),
-                        vec![Modal::Overlay, second]
-                    );
+                    assert_eq!(stack.iter().collect::<Vec<_>>(), vec![first, second]);
                     stack.pop(second);
                     continue;
                 }
@@ -1245,26 +1265,18 @@ mod tests {
         // expand on open).
         let mut other = self::app();
         other.open_settings();
-        let row = other
-            .overlay
-            .visible()
-            .into_iter()
-            .find_map(|entry| match entry {
-                Entry::Row(row) if row.key == "builder_model" => Some(row),
-                _ => None,
-            })
-            .unwrap();
-        assert_eq!(app.open_model_picker(row, "claude", "opus"), Action::None);
+        assert_eq!(app.open_model_picker(2, 0, "claude", "opus"), Action::None);
         assert_eq!(app.open_modals(), vec![Modal::Theme]);
         assert!(app.model_picker.is_none());
         assert!(app.overlay.drafts.is_empty());
         assert_eq!(app.menu.selected, 0);
     }
 
-    /// The model picker stacks over the overlay from Enter on a model row,
-    /// and its Esc returns to the overlay with no draft.
+    /// The role dialog stacks over the overlay from Enter on a role row, and
+    /// the model picker stacks over the role dialog from Enter on an agent
+    /// row; each Esc returns to the modal beneath, drafts kept.
     #[test]
-    fn the_model_picker_stacks_over_the_overlay_and_esc_returns_to_it() {
+    fn the_role_dialog_and_the_model_picker_stack_over_the_overlay_in_that_order() {
         let mut app = App::new(
             Snapshot {
                 project_dir: "/home/user/demo".into(),
@@ -1294,14 +1306,24 @@ mod tests {
             "0.1.0".into(),
         );
         app.open_settings();
-        while !matches!(app.overlay.focused(), Entry::Row(row) if row.key == "builder_model") {
+        while !matches!(app.overlay.focused(), Entry::Row(row) if row.key == "builder_provider") {
             assert_eq!(press(&mut app, KeyCode::Down), Action::None);
         }
+        // Enter on the role row opens the dialog.
+        assert_eq!(press(&mut app, KeyCode::Enter), Action::None);
+        assert_eq!(app.open_modals(), vec![Modal::Overlay, Modal::RoleDialog]);
+        // Enter on agent 1 (claude selects models) opens the picker over it.
         assert_eq!(
             press(&mut app, KeyCode::Enter),
             Action::DiscoverModels("claude".into())
         );
-        assert_eq!(app.open_modals(), vec![Modal::Overlay, Modal::ModelPicker]);
+        assert_eq!(
+            app.open_modals(),
+            vec![Modal::Overlay, Modal::RoleDialog, Modal::ModelPicker]
+        );
+        // Esc returns to the dialog, then to the overlay, drafts kept.
+        assert_eq!(press(&mut app, KeyCode::Esc), Action::None);
+        assert_eq!(app.open_modals(), vec![Modal::Overlay, Modal::RoleDialog]);
         assert_eq!(press(&mut app, KeyCode::Esc), Action::None);
         assert_eq!(app.open_modals(), vec![Modal::Overlay]);
         assert!(app.overlay.drafts.is_empty());

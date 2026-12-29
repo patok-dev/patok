@@ -1,6 +1,7 @@
 //! The settings overlay, its help box and the unsaved-changes dialog.
 
 use patok_config::SettingValue;
+use patok_providers::ProviderName;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -12,9 +13,10 @@ use super::common::{
     selected_row_style,
 };
 use super::modal::{ModalTitle, render_modal_frame};
+use crate::agents::{ROLES, role_agents};
 use crate::app::App;
 use crate::modal::{Modal, ModalLayer};
-use crate::overlay::{Entry, FieldKind, HideWhen, Row, SECTIONS, SETTINGS_CHOICES, StatusLevel};
+use crate::overlay::{Entry, FieldKind, Row, SECTIONS, SETTINGS_CHOICES, StatusLevel};
 use crate::theme::Theme;
 
 /// The settings overlay rect: Large --
@@ -118,15 +120,28 @@ pub(crate) fn render_settings_overlay(frame: &mut Frame, app: &App) {
             )),
             status_line,
         ),
-        None => {}
+        // The engine and shell versions left the Agents section: while no
+        // status message shows, they render as a muted line here, at the
+        // bottom of the window (SPEC section 8).
+        None => frame.render_widget(
+            Paragraph::new(Line::styled(
+                format!(
+                    "engine {} · shell {}",
+                    app.engine_version,
+                    env!("CARGO_PKG_VERSION")
+                ),
+                Style::new().fg(theme.muted_text),
+            )),
+            status_line,
+        ),
     }
     // The bottom line's two zones (T59.1): the content key hints on the left,
     // the Close button on the right, in the shared footer renderer.
     app.overlay.footer.set(footer);
-    // A model row that opens the model picker says so (T4.4); overridden rows are read-only.
+    // A role row opens its dialog; overridden rows are read-only.
     let edit = match app.overlay.focused() {
+        Entry::Row(row) if matches!(row.kind, FieldKind::Role(_)) => "Enter/Space agents",
         Entry::Row(row) if app.override_source(row.schema, row.key).is_some() => "read-only",
-        Entry::Row(row) if app.overlay.model_provider(&row).is_some() => "Enter/Space pick model",
         _ => "Enter/Space edit",
     };
     render_modal_footer(
@@ -190,8 +205,9 @@ pub(crate) fn render_settings_confirm(frame: &mut Frame, app: &App) {
 
 /// One overlay row as a rendered line: section headers carry the collapse marker,
 /// booleans a checkbox, enums their current choice in cycle markers, numbers and text
-/// their value (or the live editor buffer while it is open), read-only rows a muted
-/// report. Entry rows render indented past the focus marker so they nest under their
+/// their value (or the live editor buffer while it is open), and role rows their
+/// agents summary (SPEC section 8). Entry rows render indented past the focus marker so
+/// they nest under their
 /// section header; headers keep the bare marker margin. The
 /// focused row carries a cursor marker and renders in the shared selected-row
 /// style (T118.1): the highlighted-text foreground on the normal modal
@@ -226,26 +242,7 @@ pub(super) fn settings_row_line(
             let suffix_len = suffix.chars().count();
 
             match row.kind {
-                FieldKind::ReadOnly => {
-                    let value = match row.key {
-                        "engine_version" => app.engine_version.clone(),
-                        "shell_version" => env!("CARGO_PKG_VERSION").to_string(),
-                        _ => String::new(),
-                    };
-                    let style = Style::new().fg(if focused {
-                        theme.highlighted_text
-                    } else {
-                        theme.muted_text
-                    });
-                    if is_overridden {
-                        Line::styled(
-                            format!("{row_marker}{}: {}{}", row.label, value, suffix),
-                            style,
-                        )
-                    } else {
-                        Line::styled(format!("{row_marker}{}: {}", row.label, value), style)
-                    }
-                }
+                FieldKind::Role(role) => role_row_line(app, row, role, &row_marker, width),
                 FieldKind::Bool => {
                     let checked = setting_display_value(app, row.key)
                         .and_then(|value| value.as_bool())
@@ -271,13 +268,7 @@ pub(super) fn settings_row_line(
                 FieldKind::Number(_) | FieldKind::Text => {
                     // A field whose editor is open renders the buffer (mid-edit
                     // protection: a reload cannot clobber an in-flight edit).
-                    // An empty model means the provider's default, the picker's term.
-                    let unset =
-                        if matches!(row.hide, Some(HideWhen::ProviderLacksModelSelection(_))) {
-                            "Provider default"
-                        } else {
-                            "(not set)"
-                        };
+                    let unset = "(not set)";
                     let value = match editor {
                         Some(editor) => editor.buffer.clone(),
                         None => match setting_display_value(app, row.key) {
@@ -318,42 +309,6 @@ pub(super) fn settings_row_line(
                     }
                     Line::from(spans)
                 }
-                FieldKind::Agents => {
-                    // List row for agents
-                    let count = match setting_display_value(app, row.key) {
-                        Some(SettingValue::Agents(agents)) => agents.len(),
-                        _ => 0,
-                    };
-                    let label = if is_overridden {
-                        let count_str = if count == 0 {
-                            "none".to_string()
-                        } else {
-                            count.to_string()
-                        };
-                        format!("{row_marker}{}  {} · {}", row.label, count_str, suffix)
-                    } else {
-                        let hint = if count == 0 {
-                            "none · Enter to add"
-                        } else {
-                            &format!("{} · Enter to add", count)
-                        };
-                        format!("{row_marker}{}  {}", row.label, hint)
-                    };
-                    Line::from(label)
-                }
-                FieldKind::RemoveAgent => {
-                    // Remove row for an agent
-                    let label = if let Some(agent) = row.agent {
-                        if is_overridden {
-                            format!("{row_marker}remove agent {}  {}", agent.index + 1, suffix)
-                        } else {
-                            format!("{row_marker}remove agent {}", agent.index + 1)
-                        }
-                    } else {
-                        format!("{row_marker}remove agent")
-                    };
-                    Line::from(label)
-                }
             }
         }
     };
@@ -361,6 +316,91 @@ pub(super) fn settings_row_line(
         line = line.style(selected_row_style(theme));
     }
     line
+}
+
+/// One agent's summary text: `provider/model`, or just `provider` for the
+/// default model or a provider without model selection (SPEC section 8).
+fn agent_summary(agent: &patok_config::AgentEntry) -> String {
+    let supports_model_selection = ProviderName::parse(&agent.provider)
+        .and_then(ProviderName::kind)
+        .map(|kind| kind.info().supports_model_selection)
+        // An unknown provider is shown with its model when it has one: the
+        // summary cannot know better.
+        .unwrap_or(true);
+    if !agent.model.is_empty() && supports_model_selection {
+        format!("{}/{}", agent.provider, agent.model)
+    } else {
+        agent.provider.clone()
+    }
+}
+
+/// The summary text of a role row that fits `avail` columns: every agent
+/// joined with ` · `, or -- when too long -- the whole agents from the start
+/// that fit, ending in `+N` with N the number left out (SPEC section 8).
+fn fitted_summary(parts: &[String], avail: usize) -> String {
+    let full = parts.join(" · ");
+    if full.chars().count() <= avail {
+        return full;
+    }
+    for kept in (0..parts.len()).rev() {
+        let left_out = parts.len() - kept;
+        let candidate = if kept == 0 {
+            format!("+{left_out}")
+        } else {
+            format!("{} · +{left_out}", parts[..kept].join(" · "))
+        };
+        if candidate.chars().count() <= avail {
+            return candidate;
+        }
+    }
+    format!("+{}", parts.len()).chars().take(avail).collect()
+}
+
+/// One role summary row of the Agents section (SPEC section 8): the role
+/// title in the section's aligned label column, then every agent's
+/// `provider/model` summary joined with ` · ` (drafted values first), truncated
+/// to end in `+N` when too long. When any of the role's three keys is
+/// overridden, a `[set by <source>]` suffix names each distinct source once,
+/// and its width is reserved before the summary is truncated.
+fn role_row_line(
+    app: &App,
+    row: &Row,
+    role: usize,
+    row_marker: &str,
+    width: usize,
+) -> Line<'static> {
+    let spec = &ROLES[role];
+    // The labels align in one column, as in the SPEC mock.
+    let label_width = ROLES
+        .iter()
+        .map(|role| role.title.chars().count())
+        .max()
+        .unwrap_or(0);
+    let prefix = format!("{row_marker}{:<label_width$}  ", row.label);
+    // The override sources of the role's three keys, each distinct source once.
+    let mut sources: Vec<&str> = Vec::new();
+    for key in [Some(spec.provider), Some(spec.model), spec.extras]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(source) = app.daemon_overrides.get(key)
+            && !sources.contains(&source.as_str())
+        {
+            sources.push(source.as_str());
+        }
+    }
+    let suffix = if sources.is_empty() {
+        String::new()
+    } else {
+        format!("  [set by {}]", sources.join(", "))
+    };
+    let avail = width
+        .saturating_sub(prefix.chars().count() + suffix.chars().count())
+        .max(1);
+    let agents = role_agents(&app.overlay, role);
+    let parts: Vec<String> = agents.iter().map(agent_summary).collect();
+    let summary = fitted_summary(&parts, avail);
+    Line::from(format!("{prefix}{summary}{suffix}"))
 }
 
 /// Returns the override source for a row, if any.

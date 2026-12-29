@@ -166,26 +166,54 @@ mod tests {
     /// Finding 10's cross-crate drift test: every core daemon field has an overlay
     /// row whose editor matches the registry kind, maps through `to_proto` onto a
     /// wire case, and the engine's `from_proto` maps that case back onto the same
-    /// key and value; and every daemon row of the overlay names a registry key (or
-    /// one of the two read-only report rows). A setting missing from any of the
-    /// three fails here instead of drifting silently.
+    /// key and value; and every daemon row of the overlay names a registry key.
+    /// The Agents section's role rows stand for their three keys each, so the
+    /// test expands a role row into its provider, model and extras keys before
+    /// looking them up. A setting missing from any of the three fails here
+    /// instead of drifting silently.
     #[test]
     fn every_daemon_field_has_an_overlay_row_and_round_trips_the_wire() {
         use patok_config::{DAEMON_FIELDS, daemon_field};
         use patok_engine::from_proto;
 
-        let rows: std::collections::BTreeMap<&str, &crate::overlay::Row> = crate::overlay::SECTIONS
+        // The overlay's daemon rows by key, with each role row expanded into
+        // the keys it stands for.
+        let mut rows: std::collections::BTreeMap<&str, &crate::overlay::Row> =
+            std::collections::BTreeMap::new();
+        for row in crate::overlay::SECTIONS
             .iter()
             .flat_map(|section| section.rows.iter())
             .filter(|row| row.schema == crate::overlay::Schema::Daemon)
-            .map(|row| (row.key, row))
-            .collect();
+        {
+            match row.kind {
+                crate::overlay::FieldKind::Role(role) => {
+                    let spec = &crate::agents::ROLES[role];
+                    rows.insert(spec.provider, row);
+                    rows.insert(spec.model, row);
+                    if let Some(extras) = spec.extras {
+                        rows.insert(extras, row);
+                    }
+                }
+                _ => {
+                    rows.insert(row.key, row);
+                }
+            }
+        }
         for &key in DAEMON_FIELDS {
-            let row = *rows
-                .get(key)
-                .unwrap_or_else(|| panic!("`{key}` has no overlay row"));
             let kind = daemon_field(key).expect("every registry key has a kind");
-            assert_eq!(row.kind, crate::overlay::overlay_kind(&kind), "`{key}`");
+            // The builder has no extra agents, so no role row expands into
+            // `builder_extra_agents`: it is the drift test's one explicit
+            // exclusion from the row check (its wire round-trip below still
+            // runs). A role row's editor is the dialog, not the registry
+            // kind's inline editor, so the kind check skips the role keys.
+            if key != "builder_extra_agents" {
+                let row = *rows
+                    .get(key)
+                    .unwrap_or_else(|| panic!("`{key}` has no overlay row"));
+                if !matches!(row.kind, crate::overlay::FieldKind::Role(_)) {
+                    assert_eq!(row.kind, crate::overlay::overlay_kind(&kind), "`{key}`");
+                }
+            }
             let sample = sample_value(&kind);
             let change = to_proto(key, sample.clone())
                 .unwrap_or_else(|error| panic!("`{key}` has no to_proto case: {error}"));
@@ -195,7 +223,7 @@ mod tests {
         }
         for key in rows.keys() {
             assert!(
-                DAEMON_FIELDS.contains(key) || *key == "engine_version" || *key == "shell_version",
+                DAEMON_FIELDS.contains(key),
                 "`{key}` is not a daemon registry key"
             );
         }

@@ -2133,20 +2133,20 @@ fn dedup_extra_agents(settings: &mut DaemonSettings, warnings: &mut Vec<String>)
 
 /// The help text for one settings-overlay key of the daemon schema (T85.1):
 /// the description of a setting row, or of a whole overlay section when the
-/// key is a section's group id (`provider_and_model`, `pipeline`,
+/// key is a section's group id (`agents`, `pipeline`,
 /// `timeouts_and_pauses`, `git`, `learnings_history`). The per-field
 /// texts come from the field table's `help` entries (a composite key such as
 /// `stages` carries its help there even though the overlay shows no row for
-/// it), the group and read-only ones are hardcoded here, on the side that owns
-/// the settings it describes; the shell routes to it by the row's declared
+/// it), the group ones are hardcoded here, on the side that owns the settings
+/// it describes; the shell routes to it by the row's declared
 /// schema. `None` for a key that carries no help anywhere.
 pub fn daemon_help(key: &str) -> Option<&'static str> {
     if let Some(help) = field_help(key) {
         return Some(help);
     }
     Some(match key {
-        "provider_and_model" => {
-            "Which CLI provider and model the agent roles run on. A change applies at the next task or agent start; whatever is already running keeps the value it started with."
+        "agents" => {
+            "Which CLI provider and model each agent role runs on, and the role's extra agents. Enter opens the role's dialog; a change applies at the next task or agent start, and whatever is already running keeps the value it started with."
         }
         "pipeline" => {
             "How tasks flow through the pipeline: which stages may be skipped for simple tasks, how the reviewer is scheduled, and how its findings are triaged."
@@ -2158,8 +2158,6 @@ pub fn daemon_help(key: &str) -> Option<&'static str> {
         "learnings_history" => {
             "History: where the per-session and per-task logs live and how long they are kept."
         }
-        "engine_version" => "The engine's version, as reported by the daemon. Read-only.",
-        "shell_version" => "The shell's own version. Read-only.",
         _ => return None,
     })
 }

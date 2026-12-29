@@ -127,7 +127,8 @@ impl App {
             // from the shared mapping.
             EngineEvent::ConfigChanged { field, value, .. } => {
                 self.settings.insert(field.clone(), value.clone());
-                // a provider change may hide or reveal its role's model row (T3.2)
+                // The role keys feed the Agents section's summary rows and the
+                // open role dialog.
                 if self.modals.contains(Modal::Overlay) {
                     self.overlay.sync_readout(&self.settings);
                 }

@@ -7,26 +7,26 @@ expression: screen
 │no output yet                                                                                     │
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
-│    │      research extra agents  none · Enter to add                                       ││    │
-│    │      planner provider  ‹ claude ›                                                     █│    │
-└────│      planner model  opus                                                              █│────┘
-┌ Tas│      planner extra agents  none · Enter to add                                        █│────┐
-│○ T1│      builder provider  ‹ claude ›                                                     █│    │
-│    │      builder model  opus                                                              █│    │
-│    │      builder extra agents  none · Enter to add                                        █│    │
-│    │      reviewer provider  ‹ claude ›                                                    █│    │
-│    │      reviewer model  sonnet                                                           ││    │
-│    │      reviewer extra agents  none · Enter to add                                       ││    │
-│    │      discovery provider  ‹ claude ›                                                   ││    │
-│    │      discovery model  opus                                                            ││    │
-│    │      discovery extra agents  none · Enter to add                                      ││    │
-│    │  ▾ Pipeline                                                                           ││    │
-│    │      run mode  ‹ sprint ›                                                             ││    │
-│    │▶     [x] plan enabled                                                                 ││    │
+│    │  ▾ Agents                                                                             █│    │
+│    │      Research   claude/sonnet                                                         █│    │
+└────│      Planner    claude/opus                                                           █│────┘
+┌ Tas│      Builder    claude/opus                                                           █│────┐
+│○ T1│      Reviewer   claude/sonnet                                                         █│    │
+│    │      Discovery  claude/opus                                                           █│    │
+│    │  ▾ Pipeline                                                                           █│    │
+│    │      run mode  ‹ sprint ›                                                             █│    │
+│    │▶     [x] plan enabled                                                                 █│    │
 │    │      [ ] skip research for simple                                                     ││    │
 │    │      [ ] skip review for simple                                                       ││    │
 │    │      review confidence threshold  5                                                   ││    │
 │    │      review multipass threshold  8                                                    ││    │
+│    │      [ ] groupwise research                                                           ││    │
+│    │      [ ] groupwise plan                                                               ││    │
+│    │      [ ] groupwise review                                                             ││    │
+│    │      [ ] review in loop                                                               ││    │
+│    │      review task severity  ‹ high ›                                                   ││    │
+│    │      review fix rounds  (not set)                                                     ││    │
+│    │      confidence threshold  0.5                                                        ││    │
 │    │┌──────────────────────────────────── plan enabled ────────────────────────────────────┐│    │
 │    ││Whether a plan session runs before each builder session.                              ││    │
 │    ││                                                                                      ││    │
@@ -35,7 +35,7 @@ expression: screen
 │    ││                                                                                      ││    │
 │    ││                                                                                      ││    │
 │    │└──────────────────────────────────────────────────────────────────────────────────────┘│    │
-│    │                                                                                        │    │
+│    │engine 0.1.0 · shell 0.0.0                                                              │    │
 │    │ ↑↓ move · Enter/Space edit · ←→ fold/cycle                               [ Esc ] Close │    │
 │    └────────────────────────────────────────────────────────────────────────────────────────┘    │
 │                                                                                                  │

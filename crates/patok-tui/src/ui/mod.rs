@@ -1,5 +1,6 @@
 //! Rendering. Reads the [`App`], draws a frame, never blocks on I/O.
 
+pub(crate) mod agents;
 pub(crate) mod choice;
 mod common;
 pub(crate) mod dialogs;
@@ -596,15 +597,15 @@ mod tests {
             app.tui.theme = key;
             app.tui.truecolor = Some(true);
             app.overlay.editor = Some(Editor {
-                field: "builder_model",
+                field: "auto_push_remote",
                 kind: FieldKind::Text,
                 buffer: "abc".into(),
             });
             let row = SECTIONS
                 .iter()
                 .flat_map(|section| section.rows.iter())
-                .find(|row| row.key == "builder_model")
-                .expect("model is a settings row");
+                .find(|row| row.key == "auto_push_remote")
+                .expect("auto_push_remote is a settings row");
             // Index 0 matches the overlay's default focus, so the row renders
             // focused like the real open-editor render does.
             let line = settings_row_line(&app, 0, &Entry::Row(*row), 40);

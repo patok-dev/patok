@@ -1,6 +1,7 @@
 //! The shell: ratatui UI. Render-only; it holds no pipeline state
 //!.
 
+mod agents;
 mod app;
 mod choice;
 mod dialog_editor;

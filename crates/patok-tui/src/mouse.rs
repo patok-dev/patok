@@ -201,11 +201,8 @@ mod tests {
     /// An app with the settings overlay open over a 40-row list viewport
     /// (T136.1); the close and footer rects stay zero, so clicks there miss naturally.
     fn settings_app() -> (App, Rect) {
-        // No provider readout here: model rows keep the inline editor (T4.4).
         let mut app = app();
         app.open_settings();
-        // The visible list has grown with extra_agents rows; 40 rows is enough
-        // to show most of the list while still allowing scrolling tests to work.
         let list = Rect::new(10, 5, 60, 40);
         app.overlay.list.set(list);
         (app, list)
@@ -286,8 +283,8 @@ mod tests {
     }
 
     /// A left click inside a list row selects it and runs its Enter key
-    /// verbatim: a header folds, a Text row opens the inline editor and a
-    /// Bool row drafts the toggle (T136.1).
+    /// verbatim: a header folds, a Text row opens the inline editor, a Bool
+    /// row drafts the toggle and a role row opens its dialog (T136.1).
     #[test]
     fn a_click_on_a_row_selects_and_runs_its_enter() {
         let (mut app, list) = settings_app();
@@ -303,16 +300,26 @@ mod tests {
 
         // A Text row's click opens the same inline editor Enter opens,
         // prefilled with the row's current value (no readout yet: empty).
-        let model = visible_index(&app, "builder_model");
-        assert_eq!(click_row(&mut app, list, model), Action::None);
-        assert_eq!(app.overlay.focus, model);
+        let text = visible_index(&app, "auto_push_remote");
+        assert_eq!(click_row(&mut app, list, text), Action::None);
+        assert_eq!(app.overlay.focus, text);
         let editor = app
             .overlay
             .editor
             .take()
             .expect("the click opened the editor");
-        assert_eq!(editor.field, "builder_model");
+        assert_eq!(editor.field, "auto_push_remote");
         assert_eq!(editor.buffer, "");
+
+        // A role row's click opens the role's dialog, exactly Enter does.
+        let role = visible_index(&app, "builder_provider");
+        assert_eq!(click_row(&mut app, list, role), Action::None);
+        assert_eq!(app.overlay.focus, role);
+        assert!(app.modals.contains(crate::modal::Modal::RoleDialog));
+        assert!(app.overlay.role_dialog.is_some());
+        // Esc pops the dialog again, keeping the (empty) drafts.
+        assert_eq!(press(&mut app, KeyCode::Esc), Action::None);
+        assert!(!app.modals.contains(crate::modal::Modal::RoleDialog));
 
         // A Bool row's click drafts the toggle Enter drafts. The wheel
         // scrolled it into view first, so the click also proves the
@@ -368,46 +375,13 @@ mod tests {
     fn wheel_steps_are_swallowed_while_the_editor_is_open() {
         let (mut app, list) = settings_app();
         // The same Enter path a click on a Text row runs opens the editor.
-        let model = visible_index(&app, "builder_model");
-        click_row(&mut app, list, model);
+        let text = visible_index(&app, "auto_push_remote");
+        click_row(&mut app, list, text);
         assert!(app.overlay.editor.is_some());
         for _ in 0..5 {
             app.on_mouse(mouse(MouseEventKind::ScrollDown, list.x + 2, list.y + 2));
         }
         assert_eq!(app.overlay.scroll.get(), 0, "the editor swallows the wheel");
-    }
-
-    /// A hidden model row (T3.2) leaves the hit-test: the row after the provider
-    /// row is the next row that is shown (skipping the hidden model and extra_agents).
-    #[test]
-    fn hovering_rows_skips_a_hidden_model_row() {
-        let mut app = app();
-        app.settings
-            .insert("builder_provider".into(), SettingValue::Str("vibe".into()));
-        app.open_settings();
-        let list = Rect::new(10, 5, 60, 40);
-        app.overlay.list.set(list);
-        let provider = visible_index(&app, "builder_provider");
-        // With vibe provider (no model selection), builder_model is hidden.
-        // builder_extra_agents is still visible, so reviewer_provider is at provider + 2.
-        assert_eq!(visible_index(&app, "reviewer_provider"), provider + 2);
-        app.on_mouse(mouse(
-            MouseEventKind::Moved,
-            list.x + 2,
-            list.y + provider as u16 + 1,
-        ));
-        // Hovering at provider + 1 lands on builder_extra_agents
-        assert_eq!(
-            app.overlay.focused_row().unwrap().key,
-            "builder_extra_agents"
-        );
-        // Hovering at provider + 2 lands on reviewer_provider
-        app.on_mouse(mouse(
-            MouseEventKind::Moved,
-            list.x + 2,
-            list.y + provider as u16 + 2,
-        ));
-        assert_eq!(app.overlay.focused_row().unwrap().key, "reviewer_provider");
     }
 
     /// A pointer move inside a visible list row moves the selection highlight
@@ -449,16 +423,16 @@ mod tests {
         // inline editor the click opens, prefilled with the row's current
         // value (no readout yet: empty).
         let (mut app, list) = settings_app();
-        let model = visible_index(&app, "builder_model");
+        let text = visible_index(&app, "auto_push_remote");
         assert_eq!(
             app.on_mouse(mouse(
                 MouseEventKind::Moved,
                 list.x + 2,
-                list.y + model as u16
+                list.y + text as u16
             )),
             Action::None
         );
-        assert_eq!(app.overlay.focus, model);
+        assert_eq!(app.overlay.focus, text);
         assert!(
             app.overlay.editor.is_none(),
             "the hover never activates the row"
@@ -469,37 +443,37 @@ mod tests {
             .editor
             .take()
             .expect("Enter on the hovered row opens the editor");
-        assert_eq!(editor.field, "builder_model");
+        assert_eq!(editor.field, "auto_push_remote");
         assert_eq!(editor.buffer, "");
 
         // The click path is untouched by the hover (T136.1): a click on a
         // different row still selects and activates the clicked row, not
         // the hovered one.
         let (mut app, list) = settings_app();
-        let provider = visible_index(&app, "builder_provider");
-        let model = visible_index(&app, "builder_model");
+        let header = visible_index(&app, "run_mode");
+        let text = visible_index(&app, "auto_push_remote");
         assert_eq!(
             app.on_mouse(mouse(
                 MouseEventKind::Moved,
                 list.x + 2,
-                list.y + provider as u16
+                list.y + header as u16
             )),
             Action::None
         );
-        assert_eq!(app.overlay.focus, provider);
+        assert_eq!(app.overlay.focus, header);
         assert!(
             app.overlay.editor.is_none(),
             "the hover never activates the row"
         );
-        let scrolled_model = model.saturating_sub(app.overlay.scroll.get());
-        assert_eq!(click_row(&mut app, list, scrolled_model), Action::None);
-        assert_eq!(app.overlay.focus, model);
+        let scrolled_text = text.saturating_sub(app.overlay.scroll.get());
+        assert_eq!(click_row(&mut app, list, scrolled_text), Action::None);
+        assert_eq!(app.overlay.focus, text);
         let editor = app
             .overlay
             .editor
             .take()
             .expect("the click still opens the editor");
-        assert_eq!(editor.field, "builder_model");
+        assert_eq!(editor.field, "auto_push_remote");
         assert_eq!(editor.buffer, "");
     }
 
@@ -624,8 +598,8 @@ mod tests {
     #[test]
     fn hovering_is_swallowed_while_the_editor_is_open() {
         let (mut app, list) = settings_app();
-        let model = visible_index(&app, "builder_model");
-        click_row(&mut app, list, model);
+        let text = visible_index(&app, "auto_push_remote");
+        click_row(&mut app, list, text);
         assert!(app.overlay.editor.is_some());
         for row in 0..10 {
             assert_eq!(
@@ -636,20 +610,20 @@ mod tests {
                 )),
                 Action::None
             );
-            assert_eq!(app.overlay.focus, model);
+            assert_eq!(app.overlay.focus, text);
             assert!(app.overlay.editor.is_some());
         }
 
         // The draft stays drafted; the dialog's own hover behaviour is
         // covered by the T146.1 tests below.
-        for c in "opus".chars() {
+        for c in "origin".chars() {
             assert_eq!(press(&mut app, KeyCode::Char(c)), Action::None);
         }
         assert_eq!(press(&mut app, KeyCode::Enter), Action::None);
         assert!(app.overlay.editor.is_none());
         assert_eq!(
-            app.overlay.drafts.get("builder_model"),
-            Some(&SettingValue::Str("opus".into()))
+            app.overlay.drafts.get("auto_push_remote"),
+            Some(&SettingValue::Str("origin".into()))
         );
     }
 

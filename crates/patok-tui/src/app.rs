@@ -230,11 +230,13 @@ pub enum DialogKind {
     Edit,
 }
 
-/// The model picker's state (T4.4): the picker and the settings row it was
-/// opened from, so a choice knows its draft key and `Custom` can open the
-/// inline editor on that row.
+/// The model picker's state: the picker and the role-dialog agent row it was
+/// opened from -- the role index into [`crate::agents::ROLES`] and the agent
+/// index within the role's list -- so a choice knows which entry of the
+/// dialog's list to draft, and `Custom` can open the dialog's own text buffer.
 pub(crate) struct ModelPickerState {
-    pub(crate) row: Row,
+    pub(crate) role: usize,
+    pub(crate) agent: usize,
     pub(crate) picker: ModelPicker,
 }
 
@@ -773,13 +775,26 @@ impl App {
             crate::overlay::Schema::Daemon => &self.daemon_overrides,
             crate::overlay::Schema::Tui => &self.tui_overrides,
         };
-        // A newly overridden provider also drops its role's drafted model.
+        // A newly overridden provider also drops its role's drafted model, and
+        // a newly overridden model drops the provider draft, so a locked key
+        // never saves half of a pair the dialog drafted together.
         for key in new_map.keys().filter(|key| !old_map.contains_key(*key)) {
             if let Some(role) = key.strip_suffix("_provider") {
                 self.overlay.drafts.remove(&format!("{role}_model"));
             }
+            if let Some(role) = key.strip_suffix("_model") {
+                self.overlay.drafts.remove(&format!("{role}_provider"));
+            }
         }
         self.overlay.lock_fields(new_map);
+        // Close the dialog's custom-model buffer if its row became read-only.
+        if let Some(dialog) = self.overlay.role_dialog.as_mut()
+            && dialog.custom.is_some()
+            && crate::agents::agent_override_source(new_map, dialog.role, dialog.focus).is_some()
+        {
+            dialog.custom = None;
+            dialog.status = None;
+        }
     }
 
     /// Compares the engine's reported build version with this shell's own.
@@ -1022,17 +1037,25 @@ impl App {
         self.overlay.discard();
     }
 
-    /// Opens the model picker for `provider` over the settings overlay, on
-    /// `row` with `current` as its value (T4.4). A refused push leaves the
-    /// state untouched. Returns `DiscoverModels` when the provider's catalog is
-    /// absent, not discovered or failed (T8.1), so the open picker fills in from
-    /// the catalog events; a `Ready` or `Pending` catalog needs no request.
-    pub(crate) fn open_model_picker(&mut self, row: Row, provider: &str, current: &str) -> Action {
+    /// Opens the model picker for `provider` over the role dialog (or the
+    /// settings overlay), on the role's agent `agent` with `current` as its
+    /// model (SPEC section 8). A refused push leaves the state untouched.
+    /// Returns `DiscoverModels` when the provider's catalog is absent, not
+    /// discovered or failed, so the open picker fills in from the catalog
+    /// events; a `Ready` or `Pending` catalog needs no request.
+    pub(crate) fn open_model_picker(
+        &mut self,
+        role: usize,
+        agent: usize,
+        provider: &str,
+        current: &str,
+    ) -> Action {
         if !self.modals.push(Modal::ModelPicker) {
             return Action::None;
         }
         self.model_picker = Some(ModelPickerState {
-            row,
+            role,
+            agent,
             picker: ModelPicker::new(provider, current),
         });
         match self.model_catalog.get(provider).map(|c| c.status) {
@@ -1043,11 +1066,15 @@ impl App {
         }
     }
 
-    /// Applies one picker outcome (T4.4): a choice drafts the row, `Custom`
-    /// closes the picker and opens the inline editor, `Close` just closes.
+    /// Applies one picker outcome: a choice drafts the agent's model through
+    /// the dialog's shared list write, `Custom` opens the dialog's own
+    /// custom-model buffer, `Close` just closes.
     ///
-    /// A choice edits only the overlay draft (T4.5): nothing is applied until
-    /// the close dialog saves, which is also why Esc has nothing to restore.
+    /// A choice edits only the overlay draft: nothing is applied until the
+    /// close dialog saves, which is also why Esc has nothing to restore. The
+    /// override and the index bounds are rechecked here because both can
+    /// change while the picker is open (an override arriving live, a config
+    /// reload shrinking the list).
     pub(crate) fn finish_model_picker(&mut self, outcome: PickerOutcome) -> Action {
         if matches!(outcome, PickerOutcome::Stay) {
             return Action::None;
@@ -1056,9 +1083,13 @@ impl App {
         let Some(state) = self.model_picker.take() else {
             return Action::None;
         };
+        let agents = crate::agents::role_agents(&self.overlay, state.role);
+        // A config reload can shrink the list while the picker is open.
+        if state.agent >= agents.len() {
+            return Action::None;
+        }
         // An override can appear while the picker is open: the row is read-only.
-        if self
-            .override_source(state.row.schema, state.row.key)
+        if crate::agents::agent_override_source(&self.daemon_overrides, state.role, state.agent)
             .is_some()
         {
             return Action::None;
@@ -1066,14 +1097,25 @@ impl App {
         match outcome {
             PickerOutcome::Stay | PickerOutcome::Close => {}
             PickerOutcome::Choose(value) => {
-                self.overlay
-                    .drafts
-                    .insert(state.row.key.into(), SettingValue::Str(value));
+                let mut agents = agents;
+                agents[state.agent].model = value;
+                crate::agents::write_role_agents(
+                    &mut self.overlay,
+                    &self.daemon_overrides,
+                    state.role,
+                    &agents,
+                    state.agent == 0,
+                );
                 self.overlay.status = None;
             }
             PickerOutcome::Custom => {
-                let current = SettingValue::Str(state.picker.current().to_owned());
-                self.overlay.open_editor(state.row, Some(current));
+                // The dialog's own text buffer, prefilled with the current
+                // value; the overlay's inline editor cannot serve a list entry.
+                if let Some(dialog) = self.overlay.role_dialog.as_mut() {
+                    dialog.focus = state.agent;
+                    dialog.custom = Some(state.picker.current().to_owned());
+                    dialog.status = Some("Custom model -- Enter commits, Esc cancels".to_string());
+                }
             }
         }
         Action::None
@@ -1087,31 +1129,6 @@ impl App {
         let Entry::Row(row) = entry else {
             return None;
         };
-
-        // For agent sub-rows, return the specific agent's field
-        if let Some(agent) = row.agent {
-            let agents = if let Some(draft) = self.overlay.drafts.get(row.key) {
-                match draft {
-                    SettingValue::Agents(list) => list,
-                    _ => return None,
-                }
-            } else if let Some(SettingValue::Agents(list)) = self.settings.get(row.key) {
-                list
-            } else {
-                return None;
-            };
-
-            let agent_entry = agents.get(agent.index)?;
-            return match agent.part {
-                crate::overlay::AgentPart::Provider => {
-                    Some(SettingValue::Str(agent_entry.provider.clone()))
-                }
-                crate::overlay::AgentPart::Model => {
-                    Some(SettingValue::Str(agent_entry.model.clone()))
-                }
-                crate::overlay::AgentPart::Remove => None,
-            };
-        }
 
         if let Some(draft) = self.overlay.drafts.get(row.key) {
             return Some(draft_display(row.key, draft));

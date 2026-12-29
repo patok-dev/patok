@@ -1,0 +1,44 @@
+---
+source: crates/patok-tui/tests/overlay.rs
+expression: screen
+---
+─ Stopped ─ sprint ─── [ Research ] > [ Plan ] > [ Build ] > [ Review ]   [ Discover ] ─────────────
+┌ Builder | Claude Code ───────────────────────────────────────────────────────────────────────────┐
+│no output yet                                                                                     │
+│                                                                                                  │
+│    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
+│    │  ▾ Agents                                                                             █│    │
+│    │▶     Research   claude/sonnet · codex/gpt-5  [set by project, env]                    █│    │
+└────│      Planner    claude/opus                                                           █│────┘
+┌ Tas│      Builder    claude/opus                                                           █│────┐
+│○ T1│      Reviewer   claude/sonnet                                                         █│    │
+│    │      Discovery  claude/opus                                                           █│    │
+│    │  ▾ Pipeline                                                                           █│    │
+│    │      run mode  ‹ sprint ›                                                             █│    │
+│    │      [ ] plan enabled                                                                 █│    │
+│    │      [ ] skip research for simple                                                     ││    │
+│    │      [ ] skip┌──────────────────── Research agents ────────────── [ x ] ┐             ││    │
+│    │      review c│    provider  model                                       │             ││    │
+│    │      review m│▶  1  claude    sonnet  lead  [set by project]            │             ││    │
+│    │      [ ] grou│   2  codex     gpt-5   [set by env]                      │             ││    │
+│    │      [ ] grou│                                                          │             ││    │
+│    │      [ ] grou│All agents run in parallel, then agent 1 merges the       │             ││    │
+│    │      [ ] revi│results.                                                  │             ││    │
+│    │      review t│                                                          │             ││    │
+│    │      review f│ ↑↓ move · ←→ provider · Enter model         [ Esc ] Done │             ││    │
+│    │      confiden└──────────────────────────────────────────────────────────┘             ││    │
+│    │┌────────────────────────────────────── Research ──────────────────────────────────────┐│    │
+│    ││The provider the research role runs on. Applies at the next research session start.   ││    │
+│    ││                                                                                      ││    │
+│    ││                                                                                      ││    │
+│    ││                                                                                      ││    │
+│    ││                                                                                      ││    │
+│    ││                                                                                      ││    │
+│    │└──────────────────────────────────────────────────────────────────────────────────────┘│    │
+│    │engine 0.1.0 · shell 0.0.0                                                              │    │
+│    │ ↑↓ move · Enter/Space agents · ←→ fold/cycle                             [ Esc ] Close │    │
+│    └────────────────────────────────────────────────────────────────────────────────────────┘    │
+│                                                                                                  │
+│ a add · e edit · d delete · Enter start · ↑↓ select · HJKL move · Tab output                     │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+                                                                        [ Enter ] start  [ m ] menu

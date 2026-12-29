@@ -83,7 +83,12 @@ trimmed, with empty/absent meaning the provider default.
 **Layering:** A higher layer replaces the entire list; an empty array `[]` clears it.
 
 Note: Review, discovery and queue-creation extra agents run today (through `discovery_extra_agents` and `research_extra_agents`). With 2+ agents configured for the research (per-task, groupwise and queue creation), plan or discovery steps, all run in parallel as read-only proposers returning proposals as their final message, then agent 1 runs again as orchestrator with every proposal and is the only one that appends. For discovery and queue creation, it alone appends. Failed agents are skipped. If all fail or the orchestrator fails, research continues without a report and planning fails the task. Research and plan member files get `-N`, and only unsuffixed reports are reused. The add-tasks planner still runs a single agent.
-Lists can be added, edited and removed in the settings overlay (Enter to add, Enter/Delete on remove row to remove, arrow keys to cycle providers, Enter to open model picker). Saving goes to `config.local.toml`; lists overridden by the project file are read-only; duplicates block the save.
+The settings overlay's Agents section shows one summary row per role (`provider/model` for
+each agent, joined with ` · `). Enter, Space or a click opens the role's dialog, which lists
+the role's agents: Left/Right (or h/l) cycle the focused agent's provider, resetting its
+model to the provider default, and Enter opens the model picker for that agent. Agents are
+added and removed in the config file. Saving goes to `config.local.toml`; a row whose value
+is overridden by the project file is read-only and names its source.
 
 | Harness     | Model selection | Discovery                |
 | ----------- | --------------- | ------------------------ |
@@ -93,20 +98,20 @@ Lists can be added, edited and removed in the settings overlay (Enter to add, En
 
 Vibe has no model flag, so patok never passes it a model. A non-empty `<role>_model` for a
 Vibe role produces a config warning ("ignored: Vibe does not support model selection"),
-and the settings overlay hides the model row for that role.
+and the role dialog shows `—` instead of a model for that provider, with no picker.
 
-### Choosing a model in the settings overlay
+### Choosing a model in the role dialog
 
-Enter or Space on a `<role>_model` row opens a model picker for that role's provider. If
-the provider was changed in the overlay and not yet saved, the picker uses the new, unsaved
+Enter on an agent row in a role's dialog opens a model picker for that agent's provider. If
+the provider was changed in the dialog and not yet saved, the picker uses the new, unsaved
 value.
 
 The entries are "Provider default" (the empty value), the models the harness reported for
-the provider, the row's current value when it is not among them, and "Custom...", which
-opens the usual text editor on the row. Up/Down, j/k, PageUp/PageDown, the mouse and the
-wheel all move through the list. Enter selects and Esc cancels. Choosing an entry only
-changes the overlay's unsaved edit. It is saved through the overlay's close dialog like any
-other setting.
+the provider, the agent's current value when it is not among them, and "Custom...", which
+opens the dialog's own text buffer on that agent. Up/Down, j/k, PageUp/PageDown, the mouse
+and the wheel all move through the list. Enter selects and Esc cancels. Choosing an entry
+only changes the overlay's unsaved edit. It is saved through the overlay's close dialog
+like any other setting.
 
 Any value stays possible. The list is a convenience, not a limit: a model the harness does
 not report can still be typed through "Custom..." or kept as the current value. Like the
@@ -118,7 +123,7 @@ offers only "Provider default", the current value and "Custom...". If the provid
 discovered again, the note shows and the last discovered models stay listed. The list
 updates while it is open when discovery finishes.
 
-Opening a model row's picker starts discovery for the role's provider, including a
+Opening an agent row's picker starts discovery for the role's provider, including a
 provider that is only changed in the unsaved overlay draft, when its models are not known
 yet or the last discovery failed. The picker stays open and fills in when discovery
 finishes. A saved settings change or an edited config file that assigns a provider

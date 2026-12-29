@@ -9,6 +9,13 @@
 //! settings-change flow (daemon-schema fields via the engine, tui-schema fields
 //! directly by the shell). The help box (T85.1) carries no text of its own: it
 //! routes the focused entry through the owning schema's registry in `patok-config`.
+//!
+//! The Agents section (SPEC section 8) is the one part of the row model that is
+//! not one row per registry key: it carries one summary row per role
+//! ([`FieldKind::Role`]), and the role's dialog ([`crate::agents`]) edits the
+//! role's whole agent list as drafts on the `<role>_provider`, `<role>_model`
+//! and `<role>_extra_agents` keys. [`SettingsOverlay::pending`] expands a role
+//! row back into those keys, so a draft with no row of its own is still saved.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -16,12 +23,13 @@ use std::sync::LazyLock;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use patok_config::{
-    AgentEntry, EnumSpelling, FieldKind as CoreFieldKind, SettingValue, Theme, UpdateChannel,
-    daemon_field, daemon_help, daemon_label, tui_help,
+    EnumSpelling, FieldKind as CoreFieldKind, SettingValue, Theme, UpdateChannel, daemon_field,
+    daemon_help, daemon_label, tui_help,
 };
-use patok_providers::{ProviderKind, ProviderName};
+use patok_providers::ProviderName;
 use ratatui::layout::Rect;
 
+use crate::agents::{ROLES, RoleDialog};
 use crate::app::Action;
 use crate::choice::{Choice, ChoiceKey, choice_key};
 use crate::modal::{Modal, ModalStack};
@@ -47,8 +55,6 @@ pub enum Number {
 /// A row's field kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldKind {
-    /// A report line; no editor.
-    ReadOnly,
     /// A checkbox toggled with Enter or Space.
     Bool,
     /// An enumerated field cycled with Left, Right or Enter; the accepted spellings in
@@ -58,10 +64,10 @@ pub enum FieldKind {
     Number(Number),
     /// Free text edited inline; the empty string clears an optional field.
     Text,
-    /// A list of agents for a role; Enter to add a new agent.
-    Agents,
-    /// The remove button for an agent entry.
-    RemoveAgent,
+    /// A role summary row of the Agents section (SPEC section 8): Enter, Space
+    /// or a click opens the role's dialog, which edits the role's agents. The
+    /// index addresses [`ROLES`]; the row's key is the role's provider key.
+    Role(usize),
 }
 
 /// One editable (or read-only) field of the overlay.
@@ -71,41 +77,6 @@ pub struct Row {
     pub label: &'static str,
     pub schema: Schema,
     pub kind: FieldKind,
-    /// When the row drops out of the visible list (T3.2); `None` keeps it always.
-    pub hide: Option<HideWhen>,
-    /// For agent sub-rows (provider, model, remove), the slot within the parent
-    /// `<role>_extra_agents` list row. `None` for non-agent rows.
-    pub agent: Option<AgentSlot>,
-}
-
-/// When a row drops out of the visible list (T3.2): evaluated against the
-/// overlay's draft, falling back to the engine readout, on every `visible()`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HideWhen {
-    /// Hidden while the named provider row holds a provider whose catalog entry
-    /// lacks `supports_model_selection` (a `<role>_model` row under its
-    /// `<role>_provider`).
-    ProviderLacksModelSelection(&'static str),
-}
-
-/// One agent slot for a role's extra agents list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AgentSlot {
-    /// The index of the agent in the list (0-indexed).
-    pub index: usize,
-    /// Which part of the agent entry this row represents.
-    pub part: AgentPart,
-}
-
-/// Which part of an agent entry a row represents.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AgentPart {
-    /// The provider of the agent.
-    Provider,
-    /// The model of the agent.
-    Model,
-    /// The remove button for the agent.
-    Remove,
 }
 
 /// One collapsible section and its rows. The `group` id is the key the help
@@ -131,12 +102,13 @@ pub struct Section {
 // (`every_daemon_field_has_an_overlay_row_and_round_trips_the_wire`) fails the
 // build if a row, a mapper arm or an editor kind disagrees with the registry.
 // Deliberate exclusions: the composite key (`stages` -- no single-value
-// editor) and `agent_pane_split` (the TUI has a fixed split and no dragging). The two
-// read-only report rows (`engine_version`, `shell_version`) report engine and shell
-// state instead of a setting; the display section is the shell's own tui schema, so
-// its rows stay literal. A `<role>_model` row carries a hide rule (T3.2): it stays in
-// the section (so the drift test is unaffected) but drops out of the visible list while
-// its role's provider cannot select a model.
+// editor) and `agent_pane_split` (the TUI has a fixed split and no dragging).
+// The Agents section is the exception to one-row-per-key: its five role rows
+// stand for the fifteen `<role>_provider` / `<role>_model` /
+// `<role>_extra_agents` keys (the builder has no extras), which the drift test
+// and [`SettingsOverlay::pending`] expand back out of each role row. The engine
+// and shell versions left the section: they render as a muted line in the
+// overlay's status line while no status message shows.
 
 /// The overlay editor kind the core registry kind calls for: the one mapping from
 /// the field table's kind to the row model's editor, shared by [`daemon_row`] below
@@ -154,7 +126,13 @@ pub(crate) fn overlay_kind(kind: &CoreFieldKind) -> FieldKind {
         CoreFieldKind::Composite | CoreFieldKind::Selector => {
             unreachable!("composite keys are not registry fields")
         }
-        CoreFieldKind::Agents => FieldKind::Agents,
+        // The agent-list keys have no row of their own since the Agents
+        // section became one summary row per role; the role rows expand into
+        // them (see [`SettingsOverlay::pending`]), so no `daemon_row` is ever
+        // built from an Agents key.
+        CoreFieldKind::Agents => {
+            unreachable!("agent list keys are covered by the role rows, not a row of their own")
+        }
     }
 }
 
@@ -170,68 +148,24 @@ fn daemon_row(key: &'static str) -> Row {
         label,
         schema: Schema::Daemon,
         kind: overlay_kind(&kind),
-        hide: None,
-        agent: None,
     }
 }
 
-/// A `<role>_model` row, hidden while its role's provider cannot select a model (T3.2).
-fn model_row(key: &'static str, provider: &'static str) -> Row {
-    Row {
-        hide: Some(HideWhen::ProviderLacksModelSelection(provider)),
-        agent: None,
-        ..daemon_row(key)
-    }
-}
-
-/// The `<role>_model` row paired with the provider row `provider_key`: the row
-/// whose hide rule reads it. `None` for every non-provider key.
-fn paired_model(provider_key: &str) -> Option<&'static str> {
-    SECTIONS
+/// The Agents section (SPEC section 8): one summary row per role, in
+/// [`ROLES`] order. A row's key is the role's provider key (its help text and
+/// its draft lookups route through it); the row stands for all three of the
+/// role's keys.
+static AGENTS_SECTION: LazyLock<Vec<Row>> = LazyLock::new(|| {
+    ROLES
         .iter()
-        .flat_map(|section| section.rows.iter())
-        .find_map(|row| match row.hide {
-            Some(HideWhen::ProviderLacksModelSelection(provider)) if provider == provider_key => {
-                Some(row.key)
-            }
-            _ => None,
+        .enumerate()
+        .map(|(index, spec)| Row {
+            key: spec.provider,
+            label: spec.title,
+            schema: Schema::Daemon,
+            kind: FieldKind::Role(index),
         })
-}
-
-static PROVIDER_SECTION: LazyLock<Vec<Row>> = LazyLock::new(|| {
-    vec![
-        Row {
-            key: "engine_version",
-            label: "engine version",
-            schema: Schema::Daemon,
-            kind: FieldKind::ReadOnly,
-            hide: None,
-            agent: None,
-        },
-        Row {
-            key: "shell_version",
-            label: "shell version",
-            schema: Schema::Daemon,
-            kind: FieldKind::ReadOnly,
-            hide: None,
-            agent: None,
-        },
-        daemon_row("research_provider"),
-        model_row("research_model", "research_provider"),
-        daemon_row("research_extra_agents"),
-        daemon_row("planner_provider"),
-        model_row("planner_model", "planner_provider"),
-        daemon_row("planner_extra_agents"),
-        daemon_row("builder_provider"),
-        model_row("builder_model", "builder_provider"),
-        daemon_row("builder_extra_agents"),
-        daemon_row("reviewer_provider"),
-        model_row("reviewer_model", "reviewer_provider"),
-        daemon_row("reviewer_extra_agents"),
-        daemon_row("discovery_provider"),
-        model_row("discovery_model", "discovery_provider"),
-        daemon_row("discovery_extra_agents"),
-    ]
+        .collect()
 });
 
 static PIPELINE_SECTION: LazyLock<Vec<Row>> = LazyLock::new(|| {
@@ -287,32 +221,24 @@ static DISPLAY_SECTION: LazyLock<Vec<Row>> = LazyLock::new(|| {
             label: "theme",
             schema: Schema::Tui,
             kind: FieldKind::Enum(Theme::SPELLINGS),
-            hide: None,
-            agent: None,
         },
         Row {
             key: "truecolor",
             label: "truecolor",
             schema: Schema::Tui,
             kind: FieldKind::Enum(&["auto", "on", "off"]),
-            hide: None,
-            agent: None,
         },
         Row {
             key: "preview_wrap",
             label: "preview wrap",
             schema: Schema::Tui,
             kind: FieldKind::Bool,
-            hide: None,
-            agent: None,
         },
         Row {
             key: "update_channel",
             label: "update channel",
             schema: Schema::Tui,
             kind: FieldKind::Enum(UpdateChannel::SPELLINGS),
-            hide: None,
-            agent: None,
         },
     ]
 });
@@ -320,10 +246,10 @@ static DISPLAY_SECTION: LazyLock<Vec<Row>> = LazyLock::new(|| {
 /// The overlay's sections in display order.
 pub(crate) static SECTIONS: &[Section] = &[
     Section {
-        title: "Provider and model",
+        title: "Agents",
         expanded: true,
-        group: "provider_and_model",
-        rows: &PROVIDER_SECTION,
+        group: "agents",
+        rows: &AGENTS_SECTION,
     },
     Section {
         title: "Pipeline",
@@ -358,9 +284,9 @@ pub(crate) static SECTIONS: &[Section] = &[
 ];
 
 /// One focusable position of a collapsible group list: a group header or one
-/// of its rows. The settings overlay uses `Entry<Row>` over its sections
-/// (with dynamic agent sub-rows for Agents fields); the theme picker (T116.1) uses
-/// `Entry<&'static str>` over its Dark/Light theme groups.
+/// of its rows. The settings overlay uses `Entry<Row>` over its sections; the
+/// theme picker (T116.1) uses `Entry<&'static str>` over its Dark/Light theme
+/// groups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Entry<T> {
     Header(usize),
@@ -415,7 +341,7 @@ pub fn clamp_focus(focus: usize, len: usize) -> usize {
 /// The sections' row groups in display order, read by
 /// [`SettingsOverlay::visible`]; parallel to [`SECTIONS`].
 static SECTION_ROWS: [&LazyLock<Vec<Row>>; 6] = [
-    &PROVIDER_SECTION,
+    &AGENTS_SECTION,
     &PIPELINE_SECTION,
     &TIMEOUTS_SECTION,
     &GIT_SECTION,
@@ -526,14 +452,14 @@ pub struct SettingsOverlay {
     /// The drafted, not yet applied changes, keyed by field: editing a value only
     /// updates this map; the save choice in the close dialog applies and persists
     /// every entry through the settings-change flow.
-    ///
-    /// A draft on a row a hide rule hides stays here and is still saved
-    /// ([`Self::pending`]): the engine ignores the model for such a provider, and
-    /// cycling the provider back reveals the row with its draft (T3.2).
     pub drafts: BTreeMap<String, SettingValue>,
-    /// The engine readout of the provider rows the hide rules read (T3.2), mirrored
-    /// by the app at open, on `ConfigChanged` and on each applied save.
-    readout: BTreeMap<String, SettingValue>,
+    /// The engine readout of the role keys (`_provider`, `_model`,
+    /// `_extra_agents`), mirrored by the app at open, on `ConfigChanged` and on
+    /// each applied save; the role dialog and the summary rows read it.
+    pub(crate) readout: BTreeMap<String, SettingValue>,
+    /// The open role dialog's state (SPEC section 8); whether it is open lives
+    /// on the modal stack (`Modal::RoleDialog`).
+    pub role_dialog: Option<RoleDialog>,
     /// The dialog's selected row; indexes [`SETTINGS_CHOICES`].
     pub confirm_selected: usize,
     pub status: Option<(String, StatusLevel)>,
@@ -572,6 +498,7 @@ impl SettingsOverlay {
         self.focus = 0;
         self.editor = None;
         self.drafts.clear();
+        self.role_dialog = None;
         self.confirm_selected = 0;
         self.status = None;
         self.scroll.set(0);
@@ -583,6 +510,7 @@ impl SettingsOverlay {
     pub fn discard(&mut self) {
         self.editor = None;
         self.drafts.clear();
+        self.role_dialog = None;
         self.confirm_selected = 0;
         self.status = None;
     }
@@ -593,161 +521,55 @@ impl SettingsOverlay {
     }
 
     /// The drafted changes in row-model order, for the driver's save flow to apply
-    /// and persist one by one.
+    /// and persist one by one. A role row expands into its provider, model and
+    /// extras keys (in that order): the dialog drafts those keys, and a draft
+    /// with no row of its own behind it is still saved through the role row.
     pub fn pending(&self) -> Vec<(Schema, String, SettingValue)> {
-        SECTIONS
-            .iter()
-            .flat_map(|section| section.rows.iter())
-            .filter_map(|row| {
-                self.drafts
-                    .get(row.key)
-                    .map(|value| (row.schema, row.key.to_string(), value.clone()))
-            })
-            .collect()
+        let mut pending = Vec::new();
+        for section in SECTIONS {
+            for row in section.rows.iter() {
+                match row.kind {
+                    FieldKind::Role(role) => {
+                        let spec = &ROLES[role];
+                        let mut keys = vec![spec.provider, spec.model];
+                        if let Some(extras) = spec.extras {
+                            keys.push(extras);
+                        }
+                        for key in keys {
+                            if let Some(value) = self.drafts.get(key) {
+                                pending.push((row.schema, key.to_string(), value.clone()));
+                            }
+                        }
+                    }
+                    _ => {
+                        if let Some(value) = self.drafts.get(row.key) {
+                            pending.push((row.schema, row.key.to_string(), value.clone()));
+                        }
+                    }
+                }
+            }
+        }
+        pending
     }
 
-    /// The focusable entries in display order: each section header and its rows when
-    /// the section is expanded and the row's hide rule does not hide it.
+    /// The focusable entries in display order: each section header and its rows
+    /// when the section is expanded.
     pub fn visible(&self) -> Vec<Entry<Row>> {
         let mut entries = Vec::new();
         for (index, rows) in SECTION_ROWS.iter().enumerate() {
             entries.push(Entry::Header(index));
             if self.expanded.get(index).copied().unwrap_or(false) {
-                let mut section_entries = Vec::new();
-                for row in rows.iter().filter(|row| !self.hidden(row)) {
-                    section_entries.push(Entry::Row(*row));
-                    // Add agent sub-rows for Agents fields
-                    if row.kind == FieldKind::Agents {
-                        self.push_agent_sub_rows(&mut section_entries, row);
-                    }
-                }
-                entries.extend(section_entries);
+                entries.extend(rows.iter().map(|row| Entry::Row(*row)));
             }
         }
         entries
     }
 
-    /// Whether the row's hide rule hides it now: the draft of the provider row it
-    /// reads, else the readout. A missing or unknown provider keeps the row shown.
-    fn hidden(&self, row: &Row) -> bool {
-        match row.hide {
-            None => false,
-            Some(HideWhen::ProviderLacksModelSelection(provider)) => self
-                .role_provider(provider)
-                .is_some_and(|kind| !kind.info().supports_model_selection),
-        }
-    }
-
-    /// Adds agent sub-rows (provider, model, remove) for each agent in the list.
-    fn push_agent_sub_rows(&self, entries: &mut Vec<Entry<Row>>, parent_row: &'static Row) {
-        // Get the current agents from draft or readout
-        let agents = match self.drafts.get(parent_row.key) {
-            Some(SettingValue::Agents(list)) => list.clone(),
-            _ => match self.readout.get(parent_row.key) {
-                Some(SettingValue::Agents(list)) => list.clone(),
-                _ => vec![],
-            },
-        };
-
-        for (index, agent) in agents.iter().enumerate() {
-            // Provider row
-            let provider_row = Row {
-                key: parent_row.key,
-                label: parent_row.label,
-                schema: parent_row.schema,
-                kind: FieldKind::Enum(ProviderName::SPELLINGS),
-                hide: None,
-                agent: Some(AgentSlot {
-                    index,
-                    part: AgentPart::Provider,
-                }),
-            };
-            entries.push(Entry::Row(provider_row));
-
-            // Model row (if provider supports model selection)
-            if let Some(provider_name) = ProviderName::parse(&agent.provider)
-                && let Some(provider_kind) = provider_name.kind()
-                && provider_kind.info().supports_model_selection
-            {
-                let model_row = Row {
-                    key: parent_row.key,
-                    label: parent_row.label,
-                    schema: parent_row.schema,
-                    kind: FieldKind::Text,
-                    hide: None,
-                    agent: Some(AgentSlot {
-                        index,
-                        part: AgentPart::Model,
-                    }),
-                };
-                entries.push(Entry::Row(model_row));
-            }
-
-            // Remove row
-            let remove_row = Row {
-                key: parent_row.key,
-                label: parent_row.label,
-                schema: parent_row.schema,
-                kind: FieldKind::RemoveAgent,
-                hide: None,
-                agent: Some(AgentSlot {
-                    index,
-                    part: AgentPart::Remove,
-                }),
-            };
-            entries.push(Entry::Row(remove_row));
-        }
-    }
-
-    /// Drafts `value` for `key`. A model id belongs to the provider it was picked
-    /// for (an `opus` means nothing to codex), so a provider change also drafts
-    /// its role's model empty, which is the provider's default. Both drafts are
-    /// saved or discarded together by the close dialog, so the old provider's
-    /// model never reaches the new harness. Comparing `ProviderKind`s keeps the
-    /// model when the value names the same provider again, including an alias
-    /// such as `mistral` for `vibe`.
+    /// Drafts `value` for `key`. Editing only updates the draft map; the close
+    /// dialog's save choice is what applies and persists it. The provider-to-model
+    /// reset lives in the role dialog's own editing logic ([`crate::agents`]).
     fn draft(&mut self, key: &str, value: SettingValue) {
-        if let Some(model) = paired_model(key) {
-            let before = self.role_provider(key);
-            let after = value
-                .as_str()
-                .and_then(ProviderName::parse)
-                .and_then(ProviderName::kind);
-            if before != after {
-                self.drafts
-                    .insert(model.to_string(), SettingValue::Str(String::new()));
-            }
-        }
         self.drafts.insert(key.to_string(), value);
-    }
-
-    /// The provider kind of the provider row `provider_key`: its draft, else
-    /// the readout; `None` when missing or unknown.
-    fn role_provider(&self, provider_key: &str) -> Option<ProviderKind> {
-        self.drafts
-            .get(provider_key)
-            .or_else(|| self.readout.get(provider_key))
-            .and_then(SettingValue::as_str)
-            .and_then(ProviderName::parse)
-            .and_then(ProviderName::kind)
-    }
-
-    /// The provider slug the model picker opens for on `row`: the role's draft
-    /// provider, else the readout (T4.4). `None` for non-model rows and for a
-    /// missing or unknown provider, which keep the inline editor.
-    ///
-    /// The draft provider wins (T4.5) so the picker matches the provider that
-    /// will be saved together with the model; a model chosen for the old
-    /// provider would be wrong after the save. The daemon discovers only on a
-    /// settings swap, so the drafted provider's catalog may be missing until
-    /// the change is saved; the picker then shows its status note.
-    pub(crate) fn model_provider(&self, row: &Row) -> Option<&'static str> {
-        match row.hide {
-            Some(HideWhen::ProviderLacksModelSelection(provider)) => {
-                self.role_provider(provider).map(|kind| kind.info().slug)
-            }
-            None => None,
-        }
     }
 
     /// Opens the inline editor on `row`, prefilled from `current`.
@@ -767,34 +589,10 @@ impl SettingsOverlay {
         ));
     }
 
-    /// Runs a change that may hide or reveal rows (T3.2) and keeps the focus on the
-    /// same entry, or on the nearest earlier one still visible (headers always are);
-    /// an open editor whose row disappeared closes; the offset follows like a fold.
-    fn keep_focus_across(&mut self, change: impl FnOnce(&mut Self)) {
-        let before = self.visible();
-        let focus = self.focus.min(before.len() - 1);
-        change(self);
-        let after = self.visible();
-        self.focus = before[..=focus]
-            .iter()
-            .rev()
-            .find_map(|entry| after.iter().position(|e| e == entry))
-            .unwrap_or(0);
-        if self.editor.as_ref().is_some_and(|editor| {
-            !after
-                .iter()
-                .any(|e| matches!(e, Entry::Row(row) if row.key == editor.field))
-        }) {
-            self.editor = None;
-            self.status = None;
-        }
-        self.follow_focus(after.len());
-    }
-
-    /// Mirrors the engine's provider readout for the hide rules (the app calls this
-    /// at open and on `ConfigChanged`).
+    /// Mirrors the engine's role-key readout for the role dialog and the summary
+    /// rows (the app calls this at open and on `ConfigChanged`).
     pub(crate) fn sync_readout(&mut self, settings: &BTreeMap<String, SettingValue>) {
-        self.keep_focus_across(|overlay| overlay.copy_readout(settings));
+        self.copy_readout(settings);
     }
 
     /// Drops the drafts and closes the editor of fields that an override made
@@ -811,32 +609,32 @@ impl SettingsOverlay {
         {
             return;
         }
-        self.keep_focus_across(|overlay| {
-            overlay.drafts.retain(|key, _| !locked.contains_key(key));
-            if overlay
-                .editor
-                .as_ref()
-                .is_some_and(|editor| locked.contains_key(editor.field))
-            {
-                overlay.editor = None;
-                overlay.status = None;
-            }
-        });
+        self.drafts.retain(|key, _| !locked.contains_key(key));
+        if self
+            .editor
+            .as_ref()
+            .is_some_and(|editor| locked.contains_key(editor.field))
+        {
+            self.editor = None;
+            self.status = None;
+        }
     }
 
     /// Spends the draft of an applied field while the readout follows, in one step so
     /// a provider's draft and readout never show a flicker in between.
     pub(crate) fn settle_draft(&mut self, field: &str, settings: &BTreeMap<String, SettingValue>) {
-        self.keep_focus_across(|overlay| {
-            overlay.drafts.remove(field);
-            overlay.copy_readout(settings);
-        });
+        self.drafts.remove(field);
+        self.copy_readout(settings);
     }
 
     fn copy_readout(&mut self, settings: &BTreeMap<String, SettingValue>) {
         self.readout = settings
             .iter()
-            .filter(|(key, _)| key.ends_with("_provider"))
+            .filter(|(key, _)| {
+                key.ends_with("_provider")
+                    || key.ends_with("_model")
+                    || key.ends_with("_extra_agents")
+            })
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
     }
@@ -1086,7 +884,6 @@ impl SettingsOverlay {
 
     fn on_field_key(&mut self, row: &Row, code: KeyCode, current: Option<SettingValue>) -> Action {
         match row.kind {
-            FieldKind::ReadOnly => Action::None,
             FieldKind::Bool => {
                 if matches!(code, KeyCode::Enter | KeyCode::Char(' ')) {
                     self.drafts.insert(
@@ -1111,52 +908,10 @@ impl SettingsOverlay {
                 }
                 Action::None
             }
-            FieldKind::Agents => {
-                if code == KeyCode::Enter {
-                    self.add_agent(row);
-                }
-                Action::None
-            }
-            FieldKind::RemoveAgent => {
-                if code == KeyCode::Enter {
-                    self.remove_agent(row);
-                }
-                Action::None
-            }
-        }
-    }
-
-    /// Adds a new agent to the list for this role's extra agents field.
-    fn add_agent(&mut self, row: &Row) {
-        // TODO: Implement according to plan
-        // Pick the first provider whose default pair is unused by agent 1 and the list.
-        // If all are used, append claude with the default model.
-        // Move focus to the new provider row.
-        // For now, just add an empty claude agent
-        let mut agents = match self.readout.get(row.key).cloned() {
-            Some(SettingValue::Agents(list)) => list,
-            _ => vec![],
-        };
-        agents.push(AgentEntry {
-            provider: "claude".to_string(),
-            model: "".to_string(),
-        });
-        self.draft(row.key, SettingValue::Agents(agents));
-    }
-
-    /// Removes an agent from the list for this role's extra agents field.
-    fn remove_agent(&mut self, row: &Row) {
-        // TODO: Implement according to plan
-        // Remove the agent at the given index
-        if let Some(agent) = row.agent {
-            let mut agents = match self.readout.get(row.key).cloned() {
-                Some(SettingValue::Agents(list)) => list,
-                _ => vec![],
-            };
-            if agent.index < agents.len() {
-                agents.remove(agent.index);
-                self.draft(row.key, SettingValue::Agents(agents));
-            }
+            // Enter and Space on a role row open the role's dialog in
+            // `overlay_key` (modal.rs), before the override guard, so they
+            // never reach here; Left and Right do nothing on a role row.
+            FieldKind::Role(_) => Action::None,
         }
     }
 
@@ -1175,9 +930,7 @@ impl SettingsOverlay {
         };
         let index = values.iter().position(|value| *value == now).unwrap_or(0);
         let next = values[((index as isize + step).rem_euclid(values.len() as isize)) as usize];
-        self.keep_focus_across(|overlay| {
-            overlay.draft(row.key, enum_submit_value(row.key, next));
-        });
+        self.draft(row.key, enum_submit_value(row.key, next));
         Action::None
     }
 
@@ -1367,7 +1120,7 @@ mod tests {
         assert_eq!(
             entries.len(),
             SECTIONS.len()
-                + PROVIDER_SECTION.len()
+                + AGENTS_SECTION.len()
                 + PIPELINE_SECTION.len()
                 + TIMEOUTS_SECTION.len()
                 + GIT_SECTION.len()
@@ -1377,7 +1130,7 @@ mod tests {
         assert_eq!(entries[0], Entry::Header(0));
         // The list ends on the last real entry row, with no button after it.
         assert_eq!(*entries.last().unwrap(), Entry::Row(DISPLAY_SECTION[3]));
-        assert!(entries.contains(&Entry::Row(PROVIDER_SECTION[0])));
+        assert!(entries.contains(&Entry::Row(AGENTS_SECTION[0])));
         assert!(entries.contains(&Entry::Row(GIT_SECTION[0])));
         assert!(entries.contains(&Entry::Row(DISPLAY_SECTION[0])));
         // A folded section contributes only its header.
@@ -1388,6 +1141,36 @@ mod tests {
                 .visible()
                 .iter()
                 .all(|entry| !matches!(entry, Entry::Row(row) if row.schema == Schema::Tui))
+        );
+    }
+
+    #[test]
+    fn the_agents_section_has_one_role_row_per_role_and_no_version_rows() {
+        let rows: Vec<&Row> = AGENTS_SECTION.iter().collect();
+        assert_eq!(rows.len(), 5);
+        let keys: Vec<&str> = rows.iter().map(|row| row.key).collect();
+        assert_eq!(
+            keys,
+            [
+                "research_provider",
+                "planner_provider",
+                "builder_provider",
+                "reviewer_provider",
+                "discovery_provider",
+            ]
+        );
+        assert!(
+            rows.iter()
+                .all(|row| matches!(row.kind, FieldKind::Role(_)))
+        );
+        let titles: Vec<&str> = SECTIONS.iter().map(|section| section.title).collect();
+        assert_eq!(titles[0], "Agents");
+        // No version rows anywhere in the model.
+        assert!(
+            SECTIONS
+                .iter()
+                .flat_map(|section| section.rows.iter())
+                .all(|row| row.key != "engine_version" && row.key != "shell_version")
         );
     }
 
@@ -1408,16 +1191,27 @@ mod tests {
         }
         // The overlay routes the focused entry through the same registries: a
         // fresh overlay focuses the first section's header, and a focused row
-        // carries its own label and description.
+        // carries its own label and description. A role row uses its provider
+        // key's help.
         let mut subject = overlay();
         assert_eq!(
             subject.focused_help().map(|(label, _)| label),
-            Some("Provider and model")
+            Some("Agents")
         );
         assert!(
             subject
                 .focused_help()
-                .is_some_and(|(_, text)| text.starts_with("Which CLI provider"))
+                .is_some_and(|(_, text)| text.contains("provider"))
+        );
+        focus_field(&mut subject, "research_provider");
+        assert_eq!(
+            subject.focused_help().map(|(label, _)| label),
+            Some("Research")
+        );
+        assert!(
+            subject
+                .focused_help()
+                .is_some_and(|(_, text)| text.contains("research role"))
         );
         focus_field(&mut subject, "run_mode");
         assert_eq!(
@@ -1565,7 +1359,7 @@ mod tests {
         );
 
         // Inside an open text editor the four letters keep typing as characters.
-        focus_field(&mut subject, "builder_model");
+        focus_field(&mut subject, "auto_push_remote");
         subject.on_key(
             &mut modals,
             key(KeyCode::Enter),
@@ -1918,8 +1712,8 @@ mod tests {
         for cursor in (24..=39).rev() {
             assert_eq!(scroll_offset(cursor, 40, 20, 20), 20, "cursor {cursor}");
         }
-        // Past that point the offset decreases one row per Up press, keeping
-        // the cursor at viewport row 4.
+        // Past that point the offset decreases one row per Up press, keeping the
+        // cursor at viewport row 4.
         for (cursor, expected) in [(23, 19), (22, 18), (21, 17), (20, 16)] {
             assert_eq!(
                 scroll_offset(cursor, 40, 20, 20),
@@ -1980,8 +1774,7 @@ mod tests {
     }
 
     /// A viewport the renderer recorded; the wiring tests hit-test and scroll
-    /// against it. Height 10 with the full 70-entry list leaves 60 rows to
-    /// scroll through.
+    /// against it.
     fn viewport(height: u16) -> Rect {
         Rect::new(0, 0, 60, height)
     }
@@ -2043,259 +1836,65 @@ mod tests {
         assert_eq!(subject.scroll.get(), 0);
     }
 
-    /// A readout of every role's provider, `overrides` replacing the claude default.
-    fn providers(overrides: &[(&str, &str)]) -> BTreeMap<String, SettingValue> {
-        let mut readout: BTreeMap<String, SettingValue> = ROLES
-            .iter()
-            .map(|role| {
-                (
-                    format!("{role}_provider"),
-                    SettingValue::Str("claude".into()),
-                )
-            })
-            .collect();
-        for (key, value) in overrides {
-            readout.insert((*key).into(), SettingValue::Str((*value).into()));
-        }
-        readout
-    }
-
-    const ROLES: [&str; 5] = ["research", "planner", "builder", "reviewer", "discovery"];
-
-    fn shown(overlay: &SettingsOverlay, field: &str) -> bool {
-        overlay
-            .visible()
-            .iter()
-            .any(|entry| matches!(entry, Entry::Row(row) if row.key == field))
-    }
-
     #[test]
-    fn model_rows_hide_when_their_provider_lacks_model_selection() {
+    fn a_role_rows_drafts_are_pending_through_the_row_expansion() {
+        // The dialog drafts the role's three keys; pending() finds them through
+        // the one role row, in provider, model, extras order.
         let mut subject = overlay();
-        let full = subject.visible().len();
-        subject.sync_readout(&providers(&[("builder_provider", "vibe")]));
-        assert!(!shown(&subject, "builder_model"));
-        for role in ROLES {
-            assert!(shown(&subject, &format!("{role}_provider")));
-            if role != "builder" {
-                assert!(shown(&subject, &format!("{role}_model")));
-            }
-        }
-        assert_eq!(subject.visible().len(), full - 1);
-
-        subject.sync_readout(&providers(&[("builder_provider", "codex")]));
-        assert!(shown(&subject, "builder_model"));
-        subject.sync_readout(&providers(&[("builder_provider", "mistral")]));
-        assert!(!shown(&subject, "builder_model"));
-        subject.sync_readout(&providers(&[("builder_provider", "garbage")]));
-        assert!(shown(&subject, "builder_model"));
-        subject.sync_readout(&BTreeMap::new());
-        assert!(shown(&subject, "builder_model"));
-    }
-
-    #[test]
-    fn a_draft_provider_overrides_the_readout_for_visibility() {
-        let mut subject = overlay();
-        subject.sync_readout(&providers(&[("builder_provider", "vibe")]));
+        subject
+            .drafts
+            .insert("reviewer_model".into(), SettingValue::Str("opus".into()));
+        subject
+            .drafts
+            .insert("reviewer_extra_agents".into(), SettingValue::Agents(vec![]));
         subject.drafts.insert(
-            "builder_provider".into(),
-            SettingValue::Str("claude".into()),
+            "reviewer_provider".into(),
+            SettingValue::Str("codex".into()),
         );
-        assert!(shown(&subject, "builder_model"));
-
-        subject.drafts.clear();
-        subject.sync_readout(&providers(&[]));
-        subject
-            .drafts
-            .insert("builder_provider".into(), SettingValue::Str("vibe".into()));
-        assert!(!shown(&subject, "builder_model"));
-    }
-
-    #[test]
-    fn cycling_a_provider_keeps_focus_on_it_and_shifts_later_rows() {
-        let mut subject = overlay();
-        let mut modals = stack();
-        subject.sync_readout(&providers(&[]));
-        focus_field(&mut subject, "builder_provider");
-        // claude -> codex -> vibe
-        subject.on_key(&mut modals, key(KeyCode::Right), str("claude"));
-        let draft = subject.drafts.get("builder_provider").cloned();
-        subject.on_key(&mut modals, key(KeyCode::Right), draft);
+        let pending: Vec<(Schema, String, SettingValue)> = subject.pending();
+        let keys: Vec<&str> = pending.iter().map(|(_, key, _)| key.as_str()).collect();
         assert_eq!(
-            subject.drafts.get("builder_provider"),
-            Some(&SettingValue::Str("vibe".into()))
+            keys,
+            [
+                "reviewer_provider",
+                "reviewer_model",
+                "reviewer_extra_agents",
+            ]
         );
-        assert!(!shown(&subject, "builder_model"));
-        assert_eq!(subject.focused_row().unwrap().key, "builder_provider");
-
-        // Cycling back from a later row keeps that row focused.
-        focus_field(&mut subject, "run_mode");
-        subject.settle_draft("builder_provider", &providers(&[]));
-        assert!(shown(&subject, "builder_model"));
-        assert_eq!(subject.focused_row().unwrap().key, "run_mode");
-    }
-
-    #[test]
-    fn hiding_the_focused_model_row_moves_focus_to_the_previous_entry_and_closes_its_editor() {
-        let mut subject = overlay();
-        let mut modals = stack();
-        subject.sync_readout(&providers(&[]));
-        focus_field(&mut subject, "builder_model");
-        subject.on_key(&mut modals, key(KeyCode::Enter), None);
-        assert!(subject.editor.is_some());
-        subject.sync_readout(&providers(&[("builder_provider", "vibe")]));
-        assert_eq!(subject.focused_row().unwrap().key, "builder_provider");
-        assert!(subject.editor.is_none());
-        assert!(subject.status.is_none());
-    }
-
-    #[test]
-    fn a_hidden_rows_draft_is_still_pending() {
+        // The builder row expands into only its two keys.
         let mut subject = overlay();
         subject
             .drafts
-            .insert("builder_model".into(), SettingValue::Str("opus".into()));
-        subject.sync_readout(&providers(&[("builder_provider", "vibe")]));
-        assert!(!shown(&subject, "builder_model"));
-        assert!(
-            subject
-                .pending()
-                .iter()
-                .any(|(_, key, _)| key == "builder_model")
-        );
-    }
-
-    fn cycle(subject: &mut SettingsOverlay, field: &str, current: &str, code: KeyCode) {
-        focus_field(subject, field);
-        subject.on_key(&mut stack(), key(code), str(current));
-    }
-
-    fn model_draft(subject: &SettingsOverlay, role: &str) -> Option<SettingValue> {
-        subject.drafts.get(&format!("{role}_model")).cloned()
-    }
-
-    #[test]
-    fn changing_a_provider_resets_its_model_to_the_provider_default() {
-        let mut subject = overlay();
-        subject.sync_readout(&providers(&[]));
-        subject
-            .drafts
-            .insert("builder_model".into(), SettingValue::Str("opus".into()));
-        cycle(&mut subject, "builder_provider", "claude", KeyCode::Right);
-        assert_eq!(
-            subject.drafts.get("builder_provider"),
-            Some(&SettingValue::Str("codex".into()))
-        );
-        assert_eq!(
-            model_draft(&subject, "builder"),
-            Some(SettingValue::Str(String::new()))
-        );
+            .insert("builder_model".into(), SettingValue::Str(String::new()));
         let keys: Vec<String> = subject.pending().into_iter().map(|(_, k, _)| k).collect();
-        let provider = keys.iter().position(|k| k == "builder_provider").unwrap();
-        let model = keys.iter().position(|k| k == "builder_model").unwrap();
-        assert!(provider < model);
+        assert_eq!(keys, ["builder_model"]);
     }
 
     #[test]
-    fn drafting_the_same_provider_keeps_the_model() {
+    fn copy_readout_keeps_the_role_keys() {
         let mut subject = overlay();
-        subject.sync_readout(&providers(&[]));
-        subject
-            .drafts
-            .insert("builder_model".into(), SettingValue::Str("opus".into()));
-        // codex -> claude, which is the readout's provider.
-        cycle(&mut subject, "builder_provider", "codex", KeyCode::Left);
-        assert_eq!(
-            subject.drafts.get("builder_provider"),
-            Some(&SettingValue::Str("claude".into()))
-        );
-        assert_eq!(
-            model_draft(&subject, "builder"),
-            Some(SettingValue::Str("opus".into()))
-        );
-    }
-
-    #[test]
-    fn an_alias_of_the_same_provider_keeps_the_model() {
-        let mut subject = overlay();
-        subject.sync_readout(&providers(&[("builder_provider", "vibe")]));
-        subject
-            .drafts
-            .insert("builder_model".into(), SettingValue::Str("opus".into()));
-        // Cycling never lands on the alias, but the editor path can write it.
-        subject.draft("builder_provider", SettingValue::Str("mistral".into()));
-        assert_eq!(
-            subject.drafts.get("builder_provider"),
-            Some(&SettingValue::Str("mistral".into()))
-        );
-        assert_eq!(
-            model_draft(&subject, "builder"),
-            Some(SettingValue::Str("opus".into()))
-        );
-    }
-
-    #[test]
-    fn cancel_restores_the_provider_and_model() {
-        let mut subject = overlay();
-        let mut modals = stack();
-        subject.sync_readout(&providers(&[]));
-        cycle(&mut subject, "builder_provider", "claude", KeyCode::Right);
-        assert_eq!(subject.drafts.len(), 2);
-        subject.begin_close(&mut modals);
-        assert_eq!(modals.top(), Some(Modal::Confirm));
-        // Cancel (third row) keeps both drafts.
-        subject.on_confirm_key(&mut modals, KeyCode::Down);
-        subject.on_confirm_key(&mut modals, KeyCode::Down);
-        subject.on_confirm_key(&mut modals, KeyCode::Enter);
-        assert_eq!(subject.drafts.len(), 2);
-        // Discard drops both.
-        subject.begin_close(&mut modals);
-        subject.confirm_selected = 1;
-        assert_eq!(
-            subject.on_confirm_key(&mut modals, KeyCode::Enter),
-            Action::CloseSettings
-        );
-        assert!(subject.drafts.is_empty());
-        assert!(subject.pending().is_empty());
-    }
-
-    #[test]
-    fn a_reset_leaves_other_roles_models_untouched() {
-        let mut subject = overlay();
-        subject.sync_readout(&providers(&[]));
-        for role in ROLES {
-            subject
-                .drafts
-                .insert(format!("{role}_model"), SettingValue::Str("opus".into()));
-        }
-        cycle(&mut subject, "builder_provider", "claude", KeyCode::Right);
-        for role in ROLES {
-            let expected = if role == "builder" { "" } else { "opus" };
-            assert_eq!(
-                model_draft(&subject, role),
-                Some(SettingValue::Str(expected.into())),
-                "{role}"
-            );
-            let provider = subject.drafts.contains_key(&format!("{role}_provider"));
-            assert_eq!(provider, role == "builder", "{role}");
-        }
-    }
-
-    #[test]
-    fn follow_focus_clamps_after_rows_hide() {
-        let mut subject = overlay();
-        subject.list.set(Rect::new(0, 0, 40, 10));
-        subject.focus = subject.visible().len() - 1;
-        subject.follow_focus(subject.visible().len());
-        let all_vibe: Vec<(String, &str)> = ROLES
-            .iter()
-            .map(|role| (format!("{role}_provider"), "vibe"))
-            .collect();
-        let overrides: Vec<(&str, &str)> = all_vibe.iter().map(|(k, v)| (k.as_str(), *v)).collect();
-        subject.sync_readout(&providers(&overrides));
-        let len = subject.visible().len();
-        assert!(subject.focus < len);
-        assert_eq!(subject.focused(), *subject.visible().last().unwrap());
-        assert!(subject.scroll.get() <= len - 10);
+        let settings: BTreeMap<String, SettingValue> = [
+            (
+                "research_provider".to_string(),
+                SettingValue::Str("claude".into()),
+            ),
+            (
+                "research_model".to_string(),
+                SettingValue::Str("opus".into()),
+            ),
+            (
+                "research_extra_agents".to_string(),
+                SettingValue::Agents(vec![]),
+            ),
+            ("run_mode".to_string(), SettingValue::Str("sprint".into())),
+        ]
+        .into_iter()
+        .collect();
+        subject.copy_readout(&settings);
+        assert_eq!(subject.readout.len(), 3);
+        assert!(subject.readout.contains_key("research_provider"));
+        assert!(subject.readout.contains_key("research_model"));
+        assert!(subject.readout.contains_key("research_extra_agents"));
+        assert!(!subject.readout.contains_key("run_mode"));
     }
 }

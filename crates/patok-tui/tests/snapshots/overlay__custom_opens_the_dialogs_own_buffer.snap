@@ -1,0 +1,44 @@
+---
+source: crates/patok-tui/tests/overlay.rs
+expression: "draw(&app, W, H)"
+---
+─ Stopped ─ sprint ─── [ Research ] > [ Plan ] > [ Build ] > [ Review ]   [ Discover ] ─────────────
+┌ Builder | Claude Code ───────────────────────────────────────────────────────────────────────────┐
+│no output yet                                                                                     │
+│                                                                                                  │
+│    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
+│    │  ▾ Agents                                                                             █│    │
+│    │      Research   claude/sonnet                                                         █│    │
+└────│      Planner    claude/opus                                                           █│────┘
+┌ Tas│▶     Builder    claude/opus                                                           █│────┐
+│○ T1│      Reviewer   claude/sonnet                                                         █│    │
+│    │      Discovery  claude/opus                                                           █│    │
+│    │  ▾ Pipeline                                                                           █│    │
+│    │      run mode  ‹ sprint ›                                                             █│    │
+│    │      [ ] plan enabled                                                                 █│    │
+│    │      [ ] skip research for simple                                                     ││    │
+│    │      [ ] skip review for simple                                                       ││    │
+│    │      review c┌───────────────────── Builder agents ────────────── [ x ] ┐             ││    │
+│    │      review m│    provider  model                                       │             ││    │
+│    │      [ ] grou│▶  1  claude    opus    lead                              │             ││    │
+│    │      [ ] grou│                                                          │             ││    │
+│    │      [ ] grou│Custom model -- Enter commits, Esc cancels                │             ││    │
+│    │      [ ] revi│ ↑↓ move · ←→ provider · Enter model         [ Esc ] Done │             ││    │
+│    │      review t└──────────────────────────────────────────────────────────┘             ││    │
+│    │      review fix rounds  (not set)                                                     ││    │
+│    │      confidence threshold  0.5                                                        ││    │
+│    │┌────────────────────────────────────── Builder ───────────────────────────────────────┐│    │
+│    ││The provider the builder role runs on. Applies at the next builder session start.     ││    │
+│    ││                                                                                      ││    │
+│    ││                                                                                      ││    │
+│    ││                                                                                      ││    │
+│    ││                                                                                      ││    │
+│    ││                                                                                      ││    │
+│    │└──────────────────────────────────────────────────────────────────────────────────────┘│    │
+│    │engine 0.1.0 · shell 0.0.0                                                              │    │
+│    │ ↑↓ move · Enter/Space agents · ←→ fold/cycle                             [ Esc ] Close │    │
+│    └────────────────────────────────────────────────────────────────────────────────────────┘    │
+│                                                                                                  │
+│ a add · e edit · d delete · Enter start · ↑↓ select · HJKL move · Tab output                     │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+                                                                        [ Enter ] start  [ m ] menu

@@ -1,0 +1,44 @@
+---
+source: crates/patok-tui/tests/overlay.rs
+expression: screen
+---
+─ Stopped ─ sprint ─── [ Research ] > [ Plan ] > [ Build ] > [ Review ]   [ Discover ] ─────────────
+┌ Builder | Claude Code ───────────────────────────────────────────────────────────────────────────┐
+│no output yet                                                                                     │
+│                                                                                                  │
+│    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
+│    │  ▾ Agents                                                                             █│    │
+│    │      Research   claude/sonnet                                                         █│    │
+└────│      Planner    claude/opus                                                           █│────┘
+┌ Tas│▶     Builder    codex                                                                 █│────┐
+│○ T1│      Reviewer   claude/sonnet                                                         █│    │
+│    │      Discovery  claude/opus                                                           █│    │
+│    │  ▾ Pipeline                                                                           █│    │
+│    │      run mode  ‹ sprint ›                                                             █│    │
+│    │      [ ] plan enabled                                                                 █│    │
+│    │      [ ] skip research for simple                                                     ││    │
+│    │      [ ] skip review for simple                                                       ││    │
+│    │      review confidence threshold  5                                                   ││    │
+│    │      review multipass threshold  8                                                    ││    │
+│    │      [ ] groupwise research                                                           ││    │
+│    │      [ ] groupwise plan                                                               ││    │
+│    │      [ ] groupwise review                                                             ││    │
+│    │      [ ] review in loop                                                               ││    │
+│    │      review task severity  ‹ high ›                                                   ││    │
+│    │      review fix rounds  (not set)                                                     ││    │
+│    │      confidence threshold  0.5                                                        ││    │
+│    │┌────────────────────────────────────── Builder ───────────────────────────────────────┐│    │
+│    ││The provider the builder role runs on. Applies at the next builder session start.     ││    │
+│    ││                                                                                      ││    │
+│    ││                                                                                      ││    │
+│    ││                                                                                      ││    │
+│    ││                                                                                      ││    │
+│    ││                                                                                      ││    │
+│    │└──────────────────────────────────────────────────────────────────────────────────────┘│    │
+│    │engine 0.1.0 · shell 0.0.0                                                              │    │
+│    │ ↑↓ move · Enter/Space agents · ←→ fold/cycle                             [ Esc ] Close │    │
+│    └────────────────────────────────────────────────────────────────────────────────────────┘    │
+│                                                                                                  │
+│ a add · e edit · d delete · Enter start · ↑↓ select · HJKL move · Tab output                     │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+                                                                        [ Enter ] start  [ m ] menu

@@ -7,8 +7,8 @@
 //! at the next key, mouse event or render, and the selection is kept by
 //! value so it stays on the same entry while models come and go. The
 //! renderer lives in `ui::model_picker`; `App::open_model_picker` opens the
-//! picker from the settings overlay's model rows and `App::finish_model_picker`
-//! routes `Custom` to `SettingsOverlay::open_editor`.
+//! picker from a role dialog's agent row (SPEC section 8) and
+//! `App::finish_model_picker` routes `Custom` to the dialog's own text buffer.
 //!
 //! Any value stays possible (T4.5): `Custom` and the `Current` entry keep
 //! values outside the discovered list reachable, because discovery is only

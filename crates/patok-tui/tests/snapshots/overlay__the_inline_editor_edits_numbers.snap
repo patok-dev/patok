@@ -9,17 +9,17 @@ expression: "draw(&app, W, H)"
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
 │    │  ▾ Pipeline                                                                           ││    │
 │    │      run mode  ‹ sprint ›                                                             ││    │
-└────│      [ ] plan enabled                                                                 ││────┘
-┌ Tas│      [ ] skip research for simple                                                     ││────┐
-│○ T1│      [ ] skip review for simple                                                       ││    │
-│    │      review confidence threshold  5                                                   ││    │
+└────│      [ ] plan enabled                                                                 █│────┘
+┌ Tas│      [ ] skip research for simple                                                     █│────┐
+│○ T1│      [ ] skip review for simple                                                       █│    │
+│    │      review confidence threshold  5                                                   █│    │
 │    │      review multipass threshold  8                                                    █│    │
 │    │      [ ] groupwise research                                                           █│    │
 │    │      [ ] groupwise plan                                                               █│    │
 │    │      [ ] groupwise review                                                             █│    │
 │    │      [ ] review in loop                                                               █│    │
-│    │      review task severity  ‹ high ›                                                   █│    │
-│    │      review fix rounds  (not set)                                                     █│    │
+│    │      review task severity  ‹ high ›                                                   ││    │
+│    │      review fix rounds  (not set)                                                     ││    │
 │    │      confidence threshold  0.5                                                        ││    │
 │    │  ▾ Timeouts and pauses                                                                ││    │
 │    │▶     agent timeout  600                                                               ││    │

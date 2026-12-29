@@ -7,36 +7,36 @@ expression: screen
 │no output yet                                                                                     │
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
-│    │  ▾ Provider and model                                                                 █│    │
-│    │      engine version: 0.1.0                                                            █│    │
-└────│      shell version: 0.0.0                                                             █│────┘
-┌ Tas│      research provider  ‹ claude ›                                                    █│────┐
-│○ T1│▶     research model  sonnet                                                           █│    │
-│    │      research extra agents  none · Enter to add                                       █│    │
-│    │      planner provider  ‹ claude ›                                                     █│    │
-│    │      planner model  opus                                                              ││    │
-│    │      planner extra agents  none · Enter to add                                        ││    │
-│    │      builder provider  ‹ claude ›                                                     ││    │
-│    │      builder model  opus                                                              ││    │
-│    │      builder ┌───────────────────── Model · claude ────────────── [ x ] ┐             ││    │
-│    │      reviewer│ Discovering models...                                    │             ││    │
-│    │      reviewer│  Provider default                                        │             ││    │
-│    │      reviewer│▶ sonnet            (current)                             │             ││    │
-│    │      discover│  Custom...                                               │             ││    │
-│    │      discover│ ↑↓/jk move              [ Enter ] Select  [ Esc ] Cancel │             ││    │
-│    │      discover└──────────────────────────────────────────────────────────┘             ││    │
-│    │  ▾ Pipeline                                                                           ││    │
-│    │      run mode  ‹ sprint ›                                                             ││    │
-│    │┌─────────────────────────────────── research model ───────────────────────────────────┐│    │
-│    ││The model the research role runs on; empty uses the provider's default.               ││    │
+│    │  ▾ Agents                                                                             █│    │
+│    │▶     Research   claude/sonnet                                                         █│    │
+└────│      Planner    claude/opus                                                           █│────┘
+┌ Tas│      Builder    claude/opus                                                           █│────┐
+│○ T1│      Reviewer   claude/sonnet                                                         █│    │
+│    │      Discovery  claude/opus                                                           █│    │
+│    │  ▾ Pipeline                                                                           █│    │
+│    │      run mode  ‹ sprint ›                                                             █│    │
+│    │      [ ] plan enabled                                                                 █│    │
+│    │      [ ] skip research for simple                                                     ││    │
+│    │      [ ] skip┌──────────────────── Research agents ────────────── [ x ] ┐             ││    │
+│    │      review c┌───────────────────── Model · claude ────────────── [ x ] ┐             ││    │
+│    │      review m│ Discovering models...                                    │             ││    │
+│    │      [ ] grou│  Provider default                                        │             ││    │
+│    │      [ ] grou│▶ sonnet            (current)                             │             ││    │
+│    │      [ ] grou│  Custom...                                               │             ││    │
+│    │      [ ] revi│ ↑↓/jk move              [ Enter ] Select  [ Esc ] Cancel │             ││    │
+│    │      review t└──────────────────────────────────────────────────────────┘             ││    │
+│    │      review f└──────────────────────────────────────────────────────────┘             ││    │
+│    │      confidence threshold  0.5                                                        ││    │
+│    │┌────────────────────────────────────── Research ──────────────────────────────────────┐│    │
+│    ││The provider the research role runs on. Applies at the next research session start.   ││    │
 │    ││                                                                                      ││    │
 │    ││                                                                                      ││    │
 │    ││                                                                                      ││    │
 │    ││                                                                                      ││    │
 │    ││                                                                                      ││    │
 │    │└──────────────────────────────────────────────────────────────────────────────────────┘│    │
-│    │                                                                                        │    │
-│    │ ↑↓ move · Enter/Space pick model · ←→ fold/cycle                         [ Esc ] Close │    │
+│    │engine 0.1.0 · shell 0.0.0                                                              │    │
+│    │ ↑↓ move · Enter/Space agents · ←→ fold/cycle                             [ Esc ] Close │    │
 │    └────────────────────────────────────────────────────────────────────────────────────────┘    │
 │                                                                                                  │
 │ a add · e edit · d delete · Enter start · ↑↓ select · HJKL move · Tab output                     │

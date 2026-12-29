@@ -1,18 +1,19 @@
 //! The settings overlay: key handling through `App::on_key` and screen snapshots of the
 //! overlay in its states (fresh, editing, validation error, drafted changes, the
-//! unsaved-changes dialog).
+//! unsaved-changes dialog), plus the Agents section's role dialog and the model
+//! picker stacked over it (SPEC section 8).
 
 mod support;
 
 use std::collections::BTreeMap;
 
-use crossterm::event::{KeyCode, KeyModifiers, MouseEventKind};
-use patok_config::{ApplyTiming, SettingValue};
+use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEventKind};
+use patok_config::{AgentEntry, ApplyTiming, SettingValue};
 use patok_core::event::{CatalogModel, EngineEvent, ModelCatalogStatus, ProviderCatalog};
 use patok_core::update::UpdateChannel;
 use patok_tui::{
     Action, App, Entry, FieldKind, Modal, SETTINGS_HELP_BESIDE_WIDTH, SETTINGS_HELP_PANEL_HEIGHT,
-    SETTINGS_HELP_PANEL_WIDTH, settings_area, settings_body_areas,
+    SETTINGS_HELP_PANEL_WIDTH, footer_button_rects, settings_area, settings_body_areas,
 };
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -65,6 +66,47 @@ fn open() -> App {
     assert_eq!(press(&mut app, KeyCode::Char('?')), Action::None);
     assert!(app.settings_open());
     app
+}
+
+/// An app whose engine readout is `settings`, with the overlay open.
+fn open_with(settings: BTreeMap<String, SettingValue>) -> App {
+    let mut app = support::app(TASKS, "claude", settings, None);
+    assert_eq!(press(&mut app, KeyCode::Char('?')), Action::None);
+    assert!(app.settings_open());
+    app
+}
+
+/// The readout with `extra` appended to `role`'s extra-agents list.
+fn with_extras(role: &str, extra: &[(&str, &str)]) -> BTreeMap<String, SettingValue> {
+    let mut settings = readout();
+    settings.insert(
+        format!("{role}_extra_agents"),
+        SettingValue::Agents(
+            extra
+                .iter()
+                .map(|(provider, model)| AgentEntry {
+                    provider: (*provider).into(),
+                    model: (*model).into(),
+                })
+                .collect(),
+        ),
+    );
+    settings
+}
+
+/// Opens the role dialog from the summary row whose key is `provider_key`.
+fn open_dialog(app: &mut App, provider_key: &str) {
+    focus_field(app, provider_key);
+    assert_eq!(press(app, KeyCode::Enter), Action::None);
+    assert!(
+        app.open_modals().contains(&Modal::RoleDialog),
+        "Enter on the role row opens the dialog"
+    );
+}
+
+/// A left click at (column, row).
+fn click(column: u16, row: u16) -> crossterm::event::MouseEvent {
+    mouse(MouseEventKind::Down(MouseButton::Left), column, row)
 }
 
 /// Puts the overlay's focus on the (visible) row of `field`.
@@ -185,16 +227,16 @@ fn the_help_box_sits_under_the_list_on_a_narrow_body() {
     // modal's inner width: the description starts at the modal's inner edge.
     let screen = draw(&app, W, H);
     assert!(screen.contains("Settings -- Patok"), "{screen}");
-    // The fresh overlay focuses the Provider and model header, so the box
-    // carries that group's description.
+    // The fresh overlay focuses the Agents header, so the box carries that
+    // group's description.
     assert!(
-        screen.contains("Which CLI provider and model the agent roles run on"),
+        screen.contains("Which CLI provider and model each agent role runs on"),
         "{screen}"
     );
     assert_eq!(
         description_column(
             &screen,
-            "Which CLI provider and model the agent roles run on"
+            "Which CLI provider and model each agent role runs on"
         ),
         7,
         "{screen}"
@@ -217,7 +259,7 @@ fn the_help_box_sits_beside_the_list_on_a_wide_body() {
         "{screen}"
     );
     // The list keeps its rows beside the box.
-    assert!(screen.contains("▾ Provider and model"), "{screen}");
+    assert!(screen.contains("▾ Agents"), "{screen}");
     assert!(screen.contains("‹ sprint ›"), "{screen}");
     insta::assert_snapshot!(screen);
 }
@@ -256,7 +298,7 @@ fn the_minimum_size_screen_still_shows_the_help_box() {
     let screen = draw(&app, 80, 24);
     assert!(screen.contains("Settings -- Patok"), "{screen}");
     assert!(
-        screen.contains("Which CLI provider and model the agent roles run on"),
+        screen.contains("Which CLI provider and model each agent role runs on"),
         "{screen}"
     );
     assert!(
@@ -268,23 +310,31 @@ fn the_minimum_size_screen_still_shows_the_help_box() {
 #[test]
 fn question_mark_opens_the_fresh_overlay() {
     let app = open();
-    // A 105-row terminal: the drift-driven row model outgrew the 40-row body
-    // of a 60-row screen and the 48-row list of a 75-row one, so the full walk
-    // needs the taller modal's 70-row list.
+    // A 105-row terminal: the full row model needs the taller modal's list to
+    // show every section at once.
     let screen = draw(&app, W, 105);
     assert!(screen.contains("Settings -- Patok"), "{screen}");
     assert!(screen.contains("[ x ]"), "{screen}");
     // Every section opens expanded, so all of them show their fold indicator.
-    assert!(screen.contains("▾ Provider and model"), "{screen}");
+    assert!(screen.contains("▾ Agents"), "{screen}");
     assert!(screen.contains("▾ Pipeline"), "{screen}");
     assert!(screen.contains("▾ Timeouts and pauses"), "{screen}");
     assert!(screen.contains("▾ Git"), "{screen}");
     assert!(screen.contains("▾ History"), "{screen}");
     assert!(screen.contains("▾ Display and theme"), "{screen}");
+    // The Agents section carries one summary row per role, in order, with the
+    // provider/model summaries; the versions left the section and render as a
+    // muted line in the status line while no status message shows.
+    for title in ["Research", "Planner", "Builder", "Reviewer", "Discovery"] {
+        assert!(screen.contains(title), "{title}: {screen}");
+    }
+    assert!(screen.contains("claude/sonnet"), "{screen}");
+    assert!(screen.contains("claude/opus"), "{screen}");
+    assert!(!screen.contains("engine version"), "{screen}");
+    assert!(!screen.contains("shell version"), "{screen}");
+    assert!(screen.contains("engine 0.1.0 · shell 0.0.0"), "{screen}");
     assert!(screen.contains("[ ] plan enabled"), "{screen}");
     assert!(screen.contains("‹ sprint ›"), "{screen}");
-    assert!(screen.contains("‹ claude ›"), "{screen}");
-    assert!(screen.contains("engine version: 0.1.0"), "{screen}");
     assert!(screen.contains("auto-push remote"), "{screen}");
     insta::assert_snapshot!(screen);
 }
@@ -295,8 +345,8 @@ fn question_mark_opens_the_fresh_overlay() {
 #[test]
 fn the_pipeline_section_shows_the_skip_research_row_and_no_folded_role_text() {
     let app = open();
-    // The pipeline rows sit below the 18-row provider section, so the taller
-    // screen's 36-row list reaches them.
+    // The pipeline rows sit below the 5-row Agents section, so the taller
+    // screen's list reaches them.
     let screen = draw(&app, W, 60);
     assert!(screen.contains("[ ] skip research for simple"), "{screen}");
     // The folded role's old name is gone from every rendered settings surface;
@@ -601,16 +651,16 @@ fn row_key_handling_is_untouched_with_a_section_folded() {
         Some(&SettingValue::Bool(false))
     );
     // Left/Right on an enum row still cycle (drafting) and fold nothing.
-    focus_field(&mut app, "builder_provider");
+    focus_field(&mut app, "update_channel");
     assert_eq!(press(&mut app, KeyCode::Right), Action::None);
     assert_eq!(
-        app.overlay.drafts.get("builder_provider"),
-        Some(&SettingValue::Str("codex".into()))
+        app.overlay.drafts.get("update_channel"),
+        Some(&SettingValue::Str("dev".into()))
     );
     assert_eq!(press(&mut app, KeyCode::Left), Action::None);
     assert_eq!(
-        app.overlay.drafts.get("builder_provider"),
-        Some(&SettingValue::Str("claude".into()))
+        app.overlay.drafts.get("update_channel"),
+        Some(&SettingValue::Str("stable".into()))
     );
     // Enter on a number row still opens the inline editor, and while it is open
     // Left and Right keep going to the editor instead of folding.
@@ -634,7 +684,7 @@ fn all_sections_folded_show_only_their_headers() {
     }
     let screen = draw(&app, W, H);
     for title in [
-        "Provider and model",
+        "Agents",
         "Pipeline",
         "Timeouts and pauses",
         "Git",
@@ -810,9 +860,9 @@ fn arrows_move_focus_and_pages_jump() {
     assert_eq!(app.overlay.focused(), Entry::Header(0));
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Down);
-    assert!(matches!(app.overlay.focused(), Entry::Row(row) if row.key == "shell_version"));
+    assert!(matches!(app.overlay.focused(), Entry::Row(row) if row.key == "planner_provider"));
     press(&mut app, KeyCode::Up);
-    assert!(matches!(app.overlay.focused(), Entry::Row(row) if row.key == "engine_version"));
+    assert!(matches!(app.overlay.focused(), Entry::Row(row) if row.key == "research_provider"));
     press(&mut app, KeyCode::PageDown);
     assert!(app.overlay.focus > 10);
     press(&mut app, KeyCode::PageUp);
@@ -846,21 +896,16 @@ fn entry_rows_indent_under_their_section_headers() {
             .skip(6)
             .collect()
     };
-    // Every entry row — read-only, boolean, enum, number and text — starts with the
+    // Every entry row — role, boolean, enum, number and text — starts with the
     // two-column focus marker plus the four-space indent, in every section.
+    // The role rows are matched by their full label-and-summary text so the
+    // pipeline rail's stage names cannot collide.
     for text in [
-        "engine version",
-        "shell version",
-        "research provider  ‹",
-        "research model",
-        "planner provider  ‹",
-        "planner model",
-        "builder provider  ‹",
-        "builder model",
-        "reviewer provider  ‹",
-        "reviewer model",
-        "discovery provider  ‹",
-        "discovery model",
+        "Research   claude/sonnet",
+        "Planner    claude/opus",
+        "Builder    claude/opus",
+        "Reviewer   claude/sonnet",
+        "Discovery  claude/opus",
         "run mode",
         "confidence threshold",
         "agent timeout",
@@ -889,7 +934,7 @@ fn entry_rows_indent_under_their_section_headers() {
     );
     // The six section headers keep the bare marker margin.
     for title in [
-        "Provider and model",
+        "Agents",
         "Pipeline",
         "Timeouts and pauses",
         "Git",
@@ -910,15 +955,16 @@ fn entry_rows_indent_under_their_section_headers() {
 #[test]
 fn a_narrow_terminal_clamps_the_editor_to_the_modal_body() {
     let mut app = open();
-    // A 50-column screen makes the modal full width; the model editor gets a buffer
-    // far longer than the row has room for.
-    focus_field(&mut app, "research_model");
+    // A 50-column screen makes the modal full width; the text editor gets a
+    // buffer far longer than the row has room for.
+    focus_field(&mut app, "auto_push_remote");
+    // Render at the narrow size first so the viewport follow runs against the
+    // short list, then nudge the focus down and back so the offset follows.
+    let _ = draw(&app, 50, 20);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Up);
     press(&mut app, KeyCode::Enter);
-    assert!(app.model_picker_open());
-    // Custom... is the last entry; it opens the editor prefilled with `sonnet`.
-    press(&mut app, KeyCode::End);
-    press(&mut app, KeyCode::Enter);
-    assert!(!app.model_picker_open());
+    assert!(app.overlay.editor.is_some());
     ctrl(&mut app, 'u');
     for c in "HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHTTTTTTTTTTTTTTTTTTTT".chars() {
         press(&mut app, KeyCode::Char(c));
@@ -926,9 +972,9 @@ fn a_narrow_terminal_clamps_the_editor_to_the_modal_body() {
     let screen = draw(&app, 50, 20);
     // The buffer's tail — where the block cursor sits — stays inside the body...
     assert!(screen.contains("TTTTTTTT"), "{screen}");
-    // ...while the head is clipped: the row holds the marker, indent, label and 20
-    // tail chars, so at most 14 of the 40 leading H's survive (a 15-H run means the
-    // row pushed past the modal's right edge).
+    // ...while the head is clipped: the row holds the marker, indent, label and
+    // the tail chars, so only a few of the 40 leading H's survive (a 15-H run
+    // means the row pushed past the modal's right edge).
     assert!(!screen.contains(&"H".repeat(15)), "{screen}");
 }
 
@@ -937,7 +983,7 @@ fn focused_text(app: &App) -> &'static str {
     match app.overlay.focused() {
         Entry::Row(row) => row.label,
         Entry::Header(index) => match index {
-            0 => "Provider and model",
+            0 => "Agents",
             1 => "Pipeline",
             2 => "Timeouts and pauses",
             3 => "Git",
@@ -972,9 +1018,9 @@ fn assert_cursor_visible(app: &App, screen: &str, height: usize) {
 fn down_scrolls_only_once_the_cursor_is_four_rows_above_the_bottom() {
     let mut app = open();
     // At W = 100, H = 40 the modal's body is 28 rows; the help box under the
-    // list (T85.1) leaves the list 20 rows, and the expanded row model is 49
-    // rows (including the five extra_agents rows), so the bottom edge of the viewport is viewport row 19 and the
-    // 4-row margin sits at row 15.
+    // list (T85.1) leaves the list 20 rows, and the expanded row model is 41
+    // rows (6 headers + 35 rows), so the bottom edge of the viewport is
+    // viewport row 19 and the 4-row margin sits at row 15.
     let screen = draw(&app, W, H);
     assert_eq!(app.overlay.scroll.get(), 0);
     assert_cursor_visible(&app, &screen, 20);
@@ -988,11 +1034,11 @@ fn down_scrolls_only_once_the_cursor_is_four_rows_above_the_bottom() {
     // The view never moved: the body still starts at the first section header and
     // the rows past the viewport are still hidden.
     let screen = draw(&app, W, H);
-    assert!(screen.contains("▾ Provider and model"), "{screen}");
+    assert!(screen.contains("▾ Agents"), "{screen}");
     assert!(!screen.contains("Close settings"), "{screen}");
     // From the margin on, each Down advances the offset by one, keeping the
     // cursor exactly 4 rows above the bottom edge (viewport row 15).
-    for (focus, scroll) in (16..=47).map(|focus| (focus, focus - 15)) {
+    for (focus, scroll) in (16..=36).map(|focus| (focus, focus - 15)) {
         press(&mut app, KeyCode::Down);
         let screen = draw(&app, W, H);
         assert_eq!(app.overlay.focus, focus);
@@ -1000,13 +1046,13 @@ fn down_scrolls_only_once_the_cursor_is_four_rows_above_the_bottom() {
         assert_eq!(focus - scroll, 15);
         assert_cursor_visible(&app, &screen, 20);
     }
-    // The list-end clamp: the offset stops at 33 and the cursor rides the last
+    // The list-end clamp: the offset stops at 21 and the cursor rides the last
     // rows down to the bottom edge.
-    for focus in 48..=51 {
+    for focus in 37..=40 {
         press(&mut app, KeyCode::Down);
         let screen = draw(&app, W, H);
         assert_eq!(app.overlay.focus, focus);
-        assert_eq!(app.overlay.scroll.get(), 33, "focus {focus}");
+        assert_eq!(app.overlay.scroll.get(), 21, "focus {focus}");
         assert_cursor_visible(&app, &screen, 20);
     }
     assert!(draw(&app, W, H).contains("update channel"));
@@ -1016,25 +1062,25 @@ fn down_scrolls_only_once_the_cursor_is_four_rows_above_the_bottom() {
 fn up_scrolls_only_once_the_cursor_is_four_rows_below_the_top() {
     let mut app = open();
     // Walk to the last row first, drawing every step; the offset ends at its
-    // maximum (33) with the last entry row in view.
-    for _ in 0..51 {
+    // maximum (21) with the last entry row in view.
+    for _ in 0..40 {
         press(&mut app, KeyCode::Down);
         draw(&app, W, H);
     }
-    assert_eq!(app.overlay.focus, 51);
-    assert_eq!(app.overlay.scroll.get(), 33);
+    assert_eq!(app.overlay.focus, 40);
+    assert_eq!(app.overlay.scroll.get(), 21);
     // Up from the bottom keeps the view stationary while the cursor has room:
     // it climbs from viewport row 19 down to 4 -- 4 rows below the top edge.
-    for focus in (38..=50).rev() {
+    for focus in (25..=39).rev() {
         press(&mut app, KeyCode::Up);
         let screen = draw(&app, W, H);
         assert_eq!(app.overlay.focus, focus);
-        assert_eq!(app.overlay.scroll.get(), 33, "focus {focus}");
+        assert_eq!(app.overlay.scroll.get(), 21, "focus {focus}");
         assert_cursor_visible(&app, &screen, 20);
     }
     // Past the margin the offset decreases one row per Up press, keeping the
     // cursor exactly 4 rows below the top edge (viewport row 4).
-    for (focus, scroll) in (4..=37).rev().map(|focus| (focus, focus - 4)) {
+    for (focus, scroll) in (4..=24).rev().map(|focus| (focus, focus - 4)) {
         press(&mut app, KeyCode::Up);
         let screen = draw(&app, W, H);
         assert_eq!(app.overlay.focus, focus);
@@ -1050,7 +1096,7 @@ fn up_scrolls_only_once_the_cursor_is_four_rows_below_the_top() {
         assert_eq!(app.overlay.scroll.get(), 0, "focus {focus}");
         assert_cursor_visible(&app, &screen, 20);
     }
-    assert!(draw(&app, W, H).contains("▾ Provider and model"));
+    assert!(draw(&app, W, H).contains("▾ Agents"));
 }
 
 /// Hovering the bottom viewport row scrolls the list exactly like the Down
@@ -1062,7 +1108,7 @@ fn hovering_the_bottom_row_scrolls_the_list_like_the_down_key() {
     let mut app = open();
     draw(&app, W, H);
     // At W = 100, H = 40 the help box under the list (T85.1) leaves the list
-    // 20 rows over the 49-row expanded model.
+    // 20 rows over the 41-row expanded model.
     let list = app.overlay.list.get();
     assert_eq!(list.height, 20);
     let len = app.overlay.visible().len();
@@ -1102,7 +1148,7 @@ fn hovering_the_bottom_row_scrolls_the_list_like_the_down_key() {
         assert!(app.overlay.focus - app.overlay.scroll.get() < usize::from(list.height));
     }
     assert_eq!(app.overlay.focus, len - 1);
-    assert_eq!(app.overlay.scroll.get(), 33);
+    assert_eq!(app.overlay.scroll.get(), 21);
 
     // The hovered row's selection marker is on screen at the walk's end.
     let screen = draw(&app, W, H);
@@ -1112,7 +1158,7 @@ fn hovering_the_bottom_row_scrolls_the_list_like_the_down_key() {
 #[test]
 fn the_margin_holds_with_sections_folded() {
     let mut app = open();
-    // Fold the Pipeline section: 40 visible rows in a 12-row list (the 20-row
+    // Fold the Pipeline section: 28 visible rows in a 12-row list (the 20-row
     // body of a full-screen modal at H = 24 minus the help box under it,
     // T85.1), so the margin band is viewport rows 4..=7.
     focus_header(&mut app, 1);
@@ -1129,13 +1175,10 @@ fn the_margin_holds_with_sections_folded() {
         assert_eq!(app.overlay.scroll.get(), 0, "focus {focus}");
         assert_cursor_visible(&app, &screen, 12);
     }
-    // The band ends on a Provider-section row: the folded Pipeline left the
-    // section longer than the band.
-    assert!(matches!(
-        app.overlay.focused(),
-        Entry::Row(row) if row.key == "planner_model"
-    ));
-    for (focus, scroll) in (8..=35).map(|focus| (focus, focus - 7)) {
+    // The band ends on the Timeouts header: the folded Pipeline left the
+    // Agents section longer than the band.
+    assert!(matches!(app.overlay.focused(), Entry::Header(2)));
+    for (focus, scroll) in (8..=23).map(|focus| (focus, focus - 7)) {
         press(&mut app, KeyCode::Down);
         let screen = draw(&app, W, 24);
         assert_eq!(app.overlay.focus, focus);
@@ -1143,30 +1186,24 @@ fn the_margin_holds_with_sections_folded() {
         assert_eq!(focus - scroll, 7);
         assert_cursor_visible(&app, &screen, 12);
         // Navigation still walks only visible rows: the folded Pipeline
-        // contributes its header alone, so the walk crosses straight from the
-        // Pipeline header to the Timeouts header without landing on a hidden
-        // row.
-        if focus == 18 {
-            assert_eq!(app.overlay.focused(), Entry::Header(1));
+        // contributes its header alone, so the walk crosses straight from
+        // section header to section header without landing on a hidden row.
+        if focus == 16 {
+            assert_eq!(app.overlay.focused(), Entry::Header(3));
         }
         if focus == 19 {
-            assert_eq!(app.overlay.focused(), Entry::Header(2));
+            assert_eq!(app.overlay.focused(), Entry::Header(4));
+        }
+        if focus == 23 {
+            assert_eq!(app.overlay.focused(), Entry::Header(5));
         }
     }
-    // Focus 36-37: scroll clamps to 28 (max) because 36 - 7 = 29 > 28
-    for focus in [36, 37] {
+    // The clamp: the offset stops at 16 and the cursor rides to the bottom edge.
+    for focus in 24..=27 {
         press(&mut app, KeyCode::Down);
         let screen = draw(&app, W, 24);
         assert_eq!(app.overlay.focus, focus);
-        assert_eq!(app.overlay.scroll.get(), 28, "focus {focus}");
-        assert_cursor_visible(&app, &screen, 12);
-    }
-    // The clamp: the offset stops at 28 and the cursor rides to the bottom edge.
-    for focus in 38..=39 {
-        press(&mut app, KeyCode::Down);
-        let screen = draw(&app, W, 24);
-        assert_eq!(app.overlay.focus, focus);
-        assert_eq!(app.overlay.scroll.get(), 28, "focus {focus}");
+        assert_eq!(app.overlay.scroll.get(), 16, "focus {focus}");
         assert_cursor_visible(&app, &screen, 12);
     }
     assert!(matches!(
@@ -1175,14 +1212,14 @@ fn the_margin_holds_with_sections_folded() {
     ));
     // And back up: stationary to viewport row 4, then decreasing with the same
     // 4-row margin below the top edge.
-    for focus in (33..=38).rev() {
+    for focus in (20..=26).rev() {
         press(&mut app, KeyCode::Up);
         let screen = draw(&app, W, 24);
         assert_eq!(app.overlay.focus, focus);
-        assert_eq!(app.overlay.scroll.get(), 28, "focus {focus}");
+        assert_eq!(app.overlay.scroll.get(), 16, "focus {focus}");
         assert_cursor_visible(&app, &screen, 12);
     }
-    for (focus, scroll) in (4..=32).rev().map(|focus| (focus, focus - 4)) {
+    for (focus, scroll) in (4..=19).rev().map(|focus| (focus, focus - 4)) {
         press(&mut app, KeyCode::Up);
         let screen = draw(&app, W, 24);
         assert_eq!(app.overlay.focus, focus);
@@ -1203,18 +1240,22 @@ fn the_margin_holds_with_sections_folded() {
 fn the_cursor_stays_visible_after_jumps_and_folds() {
     let mut app = open();
     // At H = 24 the list is 12 rows (a 20-row body minus the help box under it,
-    // T85.1) and the expanded row model 50 rows, so a PageDown jumps the cursor
+    // T85.1) and the expanded row model 41 rows, so a PageDown jumps the cursor
     // far past the stationary band; every draw must pull the stale offset along.
     let screen = draw(&app, W, 24);
     assert_cursor_visible(&app, &screen, 12);
-    for (focus, scroll) in [(10, 3), (20, 13), (30, 23), (40, 33), (50, 41)] {
+    for (focus, scroll) in [(10, 3), (20, 13), (30, 23), (40, 29)] {
         press(&mut app, KeyCode::PageDown);
         let screen = draw(&app, W, 24);
         assert_eq!(app.overlay.focus, focus);
         assert_eq!(app.overlay.scroll.get(), scroll, "focus {focus}");
         assert_cursor_visible(&app, &screen, 12);
     }
-    // Folding Pipeline while scrolled to the bottom shortens the list to 40
+    // A further PageDown clamps at the last row and the last offset.
+    press(&mut app, KeyCode::PageDown);
+    assert_eq!(app.overlay.focus, 40);
+    assert_eq!(app.overlay.scroll.get(), 29);
+    // Folding Pipeline while scrolled to the bottom shortens the list to 28
     // rows: walking the focus to the header and back down with the keys keeps
     // every step visible, and the offset clamps into the shortened range.
     let header = app
@@ -1231,9 +1272,9 @@ fn the_cursor_stays_visible_after_jumps_and_folds() {
         press(&mut app, KeyCode::Down);
     }
     let screen = draw(&app, W, 24);
-    assert_eq!(app.overlay.visible().len(), 40);
-    assert_eq!(app.overlay.focus, 39);
-    assert_eq!(app.overlay.scroll.get(), 28);
+    assert_eq!(app.overlay.visible().len(), 28);
+    assert_eq!(app.overlay.focus, 27);
+    assert_eq!(app.overlay.scroll.get(), 16);
     assert_cursor_visible(&app, &screen, 12);
     // Unfolding grows the list again; walking back down to the very bottom
     // keeps the cursor visible, back at the maximum offset.
@@ -1251,8 +1292,8 @@ fn the_cursor_stays_visible_after_jumps_and_folds() {
         press(&mut app, KeyCode::Down);
     }
     let screen = draw(&app, W, 24);
-    assert_eq!(app.overlay.visible().len(), 53);
-    assert_eq!(app.overlay.scroll.get(), 41);
+    assert_eq!(app.overlay.visible().len(), 41);
+    assert_eq!(app.overlay.scroll.get(), 29);
     assert_cursor_visible(&app, &screen, 12);
 }
 
@@ -1263,9 +1304,8 @@ fn j_and_k_move_focus_exactly_like_down_and_up() {
     // the scroll offset (the T22.1 margin behaviour) is recomputed identically.
     let mut hjkl = open();
     let mut arrows = open();
-    // The visible list now has 49 entries (6 headers + 43 rows, including the
-    // new extra_agents rows). Walk to the bottom.
-    for _ in 0..48 {
+    // The visible list has 41 entries (6 headers + 35 rows). Walk to the bottom.
+    for _ in 0..40 {
         press(&mut hjkl, KeyCode::Char('j'));
         press(&mut arrows, KeyCode::Down);
         let screen = draw(&hjkl, W, H);
@@ -1281,7 +1321,7 @@ fn j_and_k_move_focus_exactly_like_down_and_up() {
     }
     // The bottom of the list is reached with j alone and the last entry row shows.
     assert!(draw(&hjkl, W, H).contains("update channel"));
-    for _ in 0..48 {
+    for _ in 0..40 {
         press(&mut hjkl, KeyCode::Char('k'));
         press(&mut arrows, KeyCode::Up);
         let screen = draw(&hjkl, W, H);
@@ -1398,28 +1438,23 @@ fn hjkl_type_as_characters_in_the_open_editors() {
     // In the free-text editor the four letters append to the buffer, and nothing
     // folds or moves while the editor is open.
     let mut app = open();
-    focus_field(&mut app, "discovery_model");
-    // `open()` has no catalog, so the picker asks for discovery (T8.1).
-    assert_eq!(
-        press(&mut app, KeyCode::Enter),
-        Action::DiscoverModels("claude".into())
-    );
-    // The model picker opens first; Custom... leads to the inline editor.
-    assert_eq!(press(&mut app, KeyCode::End), Action::None);
+    focus_field(&mut app, "auto_push_remote");
+    // A plain text row opens the inline editor directly.
     assert_eq!(press(&mut app, KeyCode::Enter), Action::None);
-    assert_eq!(app.overlay.editor.as_ref().unwrap().buffer, "opus");
+    assert!(app.overlay.editor.is_some());
+    assert_eq!(app.overlay.editor.as_ref().unwrap().buffer, "");
     let before = app.overlay.visible();
     let focus = app.overlay.focus;
     for c in ['h', 'j', 'k', 'l'] {
         assert_eq!(press(&mut app, KeyCode::Char(c)), Action::None);
     }
     assert!(app.overlay.editor.is_some());
-    assert_eq!(app.overlay.editor.as_ref().unwrap().buffer, "opushjkl");
+    assert_eq!(app.overlay.editor.as_ref().unwrap().buffer, "hjkl");
     assert_eq!(app.overlay.focus, focus);
     assert_eq!(app.overlay.visible(), before);
     // A screen tall enough for the whole list, so both headers are in view.
     let screen = draw(&app, W, 105);
-    assert!(screen.contains("▾ Provider and model"), "{screen}");
+    assert!(screen.contains("▾ Agents"), "{screen}");
     assert!(screen.contains("▾ Pipeline"), "{screen}");
 
     // In the number editor letters are rejected, exactly as today.
@@ -1435,19 +1470,18 @@ fn hjkl_type_as_characters_in_the_open_editors() {
 #[test]
 fn the_list_ends_with_the_last_entry_and_no_enter_button() {
     // Expanded: the last row of the list is the last settings entry, and nothing
-    // renders after it but the modal's status line and footer. The 68-row
-    // model needs the 70-row list of a 105-row screen.
+    // renders after it but the modal's status line and footer. The 41-row
+    // model needs the taller list of a 105-row screen.
     let app = open();
     let screen = draw(&app, W, 105);
     assert!(screen.contains("update channel"), "{screen}");
     assert!(!screen.contains("Close settings"), "{screen}");
     // No line carries a stray Enter button: the only Enter hints are the status
-    // bar's "Enter start", the footer's "Enter/Space edit", and the extra_agents
-    // rows' "Enter to add".
+    // bar's "Enter start" and the footer's "Enter/Space" hint.
     for line in screen.split('\n') {
         if line.contains("Enter") {
             assert!(
-                line.contains("Enter/Space") || line.contains("start") || line.contains("to add"),
+                line.contains("Enter/Space") || line.contains("start"),
                 "an Enter button row rendered: {line:?}"
             );
         }
@@ -1474,7 +1508,7 @@ fn the_list_ends_with_the_last_entry_and_no_enter_button() {
     }
     let screen = draw(&app, W, 60);
     for title in [
-        "▸ Provider and model",
+        "▸ Agents",
         "▸ Pipeline",
         "▸ Timeouts and pauses",
         "▸ Git",
@@ -1870,7 +1904,8 @@ mod modal_footer {
 /// colour the validation error already wears, so the hint reads as the open
 /// editor's active prompt rather than a muted footnote -- an invalid Enter
 /// still swaps in the Error status with the editor kept open, and a
-/// status-free overlay leaves the row blank.
+/// status-free overlay shows the muted engine/shell version line there
+/// (SPEC section 8) instead of leaving the row blank.
 mod status_line {
     use super::*;
     use patok_config::{THEME_KEYS, Theme as ThemeKey};
@@ -1984,21 +2019,36 @@ mod status_line {
         assert_status_colour(&buffer, &text, app.theme().highlighted_text);
     }
 
-    /// A status-free overlay renders nothing on its status row.
+    /// A status-free overlay renders the muted version line on its status row;
+    /// a status message replaces it (SPEC section 8).
     #[test]
-    fn a_status_free_overlay_leaves_the_status_row_empty() {
+    fn a_status_free_overlay_shows_the_version_line() {
         let app = open();
         assert!(app.overlay.status.is_none());
-        let buffer = buffer(&app);
+        let buf = buffer(&app);
         let status = status_rect();
-        for x in status.x..status.right() {
-            assert_eq!(
-                buffer[(x, status.y)].symbol(),
-                " ",
-                "cell ({x}, {}) is blank",
-                status.y
-            );
-        }
+        let line: String = (status.x..status.right())
+            .map(|x| buf[(x, status.y)].symbol())
+            .collect();
+        assert!(
+            line.contains("engine 0.1.0 · shell 0.0.0"),
+            "the version line: {line:?}"
+        );
+        let at = line.find("engine").expect("the version line starts here");
+        assert_eq!(
+            buf[(status.x + at as u16, status.y)].style().fg,
+            Some(app.theme().muted_text),
+            "the version line wears the muted colour"
+        );
+        // A status message replaces the version line.
+        let mut app = open();
+        app.overlay.status = Some(("a note".to_string(), StatusLevel::Info));
+        let buf = buffer(&app);
+        let line: String = (status.x..status.right())
+            .map(|x| buf[(x, status.y)].symbol())
+            .collect();
+        assert!(line.contains("a note"), "{line:?}");
+        assert!(!line.contains("engine"), "{line:?}");
     }
 }
 
@@ -2143,19 +2193,32 @@ mod close_button {
         assert_eq!(app.overlay.confirm_selected, 0);
         assert!(app.overlay.dirty());
 
-        // Clicks on the title row outside the button change nothing; since
-        // T136.1 a click inside a list row selects it and runs its Enter --
-        // the enum row that spot lands on cycles and drafts its next choice.
+        // Clicks on the title row outside the button change nothing; a click
+        // inside a list row selects it and runs its Enter -- here the
+        // plan_enabled Bool row, whose click drafts its toggle.
         let mut app = open();
         buffer(&app);
         let close = app.overlay.close.get();
         assert_eq!(app.on_mouse(click(close.x - 1, close.y)), Action::None);
         assert!(app.settings_open());
-        assert_eq!(app.on_mouse(click(close.x + 3, close.y + 10)), Action::None);
+        assert!(!app.overlay.dirty());
+        let plan = app
+            .overlay
+            .visible()
+            .iter()
+            .position(|entry| matches!(entry, Entry::Row(row) if row.key == "plan_enabled"))
+            .unwrap();
+        let list = app.overlay.list.get();
+        let row = plan - app.overlay.scroll.get();
+        assert_eq!(
+            app.on_mouse(click(list.x + 2, list.y + row as u16)),
+            Action::None
+        );
         assert!(app.settings_open());
-        let clicked = app.overlay.focused();
-        assert!(matches!(clicked, Entry::Row(row) if matches!(row.kind, FieldKind::Enum(_))));
-        assert!(app.overlay.dirty());
+        assert_eq!(
+            app.overlay.drafts.get("plan_enabled"),
+            Some(&SettingValue::Bool(true))
+        );
     }
 
     #[test]
@@ -2279,8 +2342,8 @@ mod selected_row_colours {
         let mut app = open();
         assert!(matches!(app.overlay.focused(), Entry::Header(_)));
         assert_list_colours(&buffer(&app), &app);
-        // One Down moves the selection onto the first entry row, a read-only
-        // report whose muted colour switches to the highlight too.
+        // One Down moves the selection onto the first entry row, the Research
+        // role row, whose colour switches to the highlight too.
         assert_eq!(press(&mut app, KeyCode::Down), Action::None);
         assert!(matches!(app.overlay.focused(), Entry::Row(_)));
         assert_list_colours(&buffer(&app), &app);
@@ -2374,45 +2437,396 @@ mod selected_row_colours {
 fn open_with_provider(field: &str, provider: &str) -> App {
     let mut settings = readout();
     settings.insert(field.into(), SettingValue::Str(provider.into()));
-    let mut app = support::app(TASKS, "claude", settings, None);
-    assert_eq!(press(&mut app, KeyCode::Char('?')), Action::None);
-    app
+    open_with(settings)
 }
 
-fn model_row_visible(app: &App, field: &str) -> bool {
-    app.overlay
+fn draft(app: &App, field: &str) -> Option<SettingValue> {
+    app.overlay.drafts.get(field).cloned()
+}
+
+fn str_value(value: &str) -> SettingValue {
+    SettingValue::Str(value.into())
+}
+
+fn agents_value(entries: &[(&str, &str)]) -> SettingValue {
+    SettingValue::Agents(
+        entries
+            .iter()
+            .map(|(provider, model)| AgentEntry {
+                provider: (*provider).into(),
+                model: (*model).into(),
+            })
+            .collect(),
+    )
+}
+
+// --- The Agents section and the role dialog (SPEC section 8) ---
+
+#[test]
+fn the_agents_section_has_five_role_rows_in_order_and_no_version_rows() {
+    let app = open();
+    let rows: Vec<&str> = app
+        .overlay
         .visible()
         .iter()
-        .any(|entry| matches!(entry, Entry::Row(row) if row.key == field))
+        .filter_map(|entry| match entry {
+            Entry::Row(row) if matches!(row.kind, FieldKind::Role(_)) => Some(row.key),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "research_provider",
+            "planner_provider",
+            "builder_provider",
+            "reviewer_provider",
+            "discovery_provider",
+        ]
+    );
+    let screen = draw(&app, W, 105);
+    assert!(screen.contains("▾ Agents"), "{screen}");
+    assert!(!screen.contains("engine version"), "{screen}");
+    assert!(!screen.contains("shell version"), "{screen}");
 }
 
 #[test]
-fn a_vibe_role_hides_its_model_row() {
-    let app = open_with_provider("builder_provider", "vibe");
-    let screen = draw(&app, W, 105);
-    assert!(!screen.contains("builder model"), "{screen}");
-    assert!(screen.contains("builder provider  ‹ vibe ›"), "{screen}");
-    assert!(screen.contains("research model"), "{screen}");
-    assert!(screen.contains("reviewer model"), "{screen}");
+fn the_dialog_lists_each_agents_own_provider_and_model() {
+    let mut app = open_with(with_extras("reviewer", &[("codex", "gpt-5"), ("vibe", "")]));
+    open_dialog(&mut app, "reviewer_provider");
+    let screen = draw(&app, W, H);
+    // The title names the role; the rows number every agent with its own
+    // provider and model, agent 1 marked lead, and the extras read from the
+    // engine readout.
+    assert!(screen.contains("Reviewer agents"), "{screen}");
+    assert!(screen.contains("provider"), "{screen}");
+    assert!(screen.contains("model"), "{screen}");
+    assert!(screen.contains("lead"), "{screen}");
+    assert!(screen.contains("claude"), "{screen}");
+    assert!(screen.contains("sonnet"), "{screen}");
+    assert!(screen.contains("codex"), "{screen}");
+    assert!(screen.contains("gpt-5"), "{screen}");
+    // Vibe has no model selection: its model cell reads —.
+    assert!(screen.contains("—"), "{screen}");
+    // The explanation shows for a role with extras.
+    assert!(screen.contains("All agents run in parallel"), "{screen}");
+    insta::assert_snapshot!(screen);
+    // The builder's dialog omits the explanation.
+    let mut app = open();
+    open_dialog(&mut app, "builder_provider");
+    let screen = draw(&app, W, H);
+    assert!(screen.contains("Builder agents"), "{screen}");
+    assert!(!screen.contains("All agents run in parallel"), "{screen}");
     insta::assert_snapshot!(screen);
 }
 
 #[test]
-fn cycling_the_builder_provider_to_vibe_hides_and_restores_its_model_row() {
+fn editing_one_extra_agent_changes_only_that_entry() {
+    let mut app = open_with(with_extras(
+        "reviewer",
+        &[("codex", "gpt-5"), ("claude", "haiku")],
+    ));
+    open_dialog(&mut app, "reviewer_provider");
+    // Focus agent 2 and cycle its provider codex -> vibe (model reset).
+    press(&mut app, KeyCode::Down);
+    assert_eq!(press(&mut app, KeyCode::Right), Action::None);
+    assert_eq!(
+        draft(&app, "reviewer_extra_agents"),
+        Some(agents_value(&[("vibe", ""), ("claude", "haiku")]))
+    );
+    // Agent 1's keys are untouched.
+    assert_eq!(draft(&app, "reviewer_provider"), None);
+    assert_eq!(draft(&app, "reviewer_model"), None);
+    // Agent 3's edit changes only agent 3.
+    press(&mut app, KeyCode::Down);
+    assert_eq!(press(&mut app, KeyCode::Right), Action::None);
+    assert_eq!(
+        draft(&app, "reviewer_extra_agents"),
+        Some(agents_value(&[("vibe", ""), ("codex", "")]))
+    );
+}
+
+#[test]
+fn cycling_resets_only_the_focused_agents_model() {
+    let mut app = open_with(with_extras("reviewer", &[("codex", "gpt-5")]));
+    open_dialog(&mut app, "reviewer_provider");
+    // Agent 1: claude -> codex resets its model; the shown list is drafted too.
+    assert_eq!(press(&mut app, KeyCode::Right), Action::None);
+    assert_eq!(draft(&app, "reviewer_provider"), Some(str_value("codex")));
+    assert_eq!(draft(&app, "reviewer_model"), Some(str_value("")));
+    assert_eq!(
+        draft(&app, "reviewer_extra_agents"),
+        Some(agents_value(&[("codex", "gpt-5")]))
+    );
+    // Agent 2's cycle resets only agent 2's model.
+    press(&mut app, KeyCode::Down);
+    assert_eq!(press(&mut app, KeyCode::Right), Action::None);
+    assert_eq!(
+        draft(&app, "reviewer_extra_agents"),
+        Some(agents_value(&[("vibe", "")]))
+    );
+    assert_eq!(draft(&app, "reviewer_model"), Some(str_value("")));
+    // The summary row shows the drafted values.
+    press(&mut app, KeyCode::Esc);
+    let screen = draw(&app, W, H);
+    assert!(screen.contains("codex · vibe"), "{screen}");
+}
+
+#[test]
+fn the_picker_and_custom_draft_the_focused_agent() {
+    let mut app = open_with(with_extras("reviewer", &[("codex", "")]));
+    apply_catalog(
+        &mut app,
+        catalog(
+            "codex",
+            ModelCatalogStatus::Ready,
+            &[("gpt-5", Some("GPT-5"))],
+        ),
+    );
+    open_dialog(&mut app, "reviewer_provider");
+    // Agent 2's picker: Enter opens it for agent 2's provider (codex).
+    press(&mut app, KeyCode::Down);
+    assert_eq!(press(&mut app, KeyCode::Enter), Action::None);
+    assert!(app.model_picker_open());
+    let screen = draw(&app, W, H);
+    assert!(screen.contains("Model · codex"), "{screen}");
+    // Choose gpt-5: only agent 2's entry changes.
+    press(&mut app, KeyCode::Home);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    assert!(!app.model_picker_open());
+    assert_eq!(
+        draft(&app, "reviewer_extra_agents"),
+        Some(agents_value(&[("codex", "gpt-5")]))
+    );
+    assert_eq!(draft(&app, "reviewer_provider"), None);
+    assert_eq!(draft(&app, "reviewer_model"), None);
+    // Custom... opens the dialog's own buffer on the focused agent.
+    press(&mut app, KeyCode::Enter);
+    assert!(app.model_picker_open());
+    press(&mut app, KeyCode::End);
+    press(&mut app, KeyCode::Enter);
+    assert!(!app.model_picker_open());
+    assert_eq!(
+        app.overlay.role_dialog.as_ref().unwrap().custom.as_deref(),
+        Some("gpt-5")
+    );
+    for c in "-mini".chars() {
+        press(&mut app, KeyCode::Char(c));
+    }
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(
+        draft(&app, "reviewer_extra_agents"),
+        Some(agents_value(&[("codex", "gpt-5-mini")]))
+    );
+    assert!(app.overlay.role_dialog.as_ref().unwrap().custom.is_none());
+}
+
+#[test]
+fn the_summary_truncates_with_plus_n_and_names_the_override_source() {
+    // A long summary on a narrow screen keeps whole agents from the start and
+    // ends in +N.
+    let app = open_with(with_extras(
+        "research",
+        &[("codex", "gpt-5"), ("claude", "opus"), ("vibe", "")],
+    ));
+    let screen = draw(&app, 60, 40);
+    assert!(
+        screen.contains("claude/sonnet · codex/gpt-5 · +2"),
+        "{screen}"
+    );
+    // An overridden role names each distinct source once, and the suffix's
+    // width is reserved before the summary truncates.
+    let mut app = open_with(with_extras("research", &[("codex", "gpt-5")]));
+    app.daemon_overrides
+        .insert("research_provider".into(), "project".into());
+    app.daemon_overrides
+        .insert("research_model".into(), "project".into());
+    app.daemon_overrides
+        .insert("research_extra_agents".into(), "env".into());
+    let screen = draw(&app, W, H);
+    assert!(screen.contains("[set by project, env]"), "{screen}");
+    assert!(screen.contains("claude/sonnet · codex/gpt-5"), "{screen}");
+    // The dialog still opens on an overridden role; its rows name the source.
+    open_dialog(&mut app, "research_provider");
+    let screen = draw(&app, W, H);
+    assert!(screen.contains("[set by project]"), "{screen}");
+    assert!(screen.contains("[set by env]"), "{screen}");
+    insta::assert_snapshot!(screen);
+}
+
+#[test]
+fn overridden_agent_1_and_list_rows_cannot_be_edited() {
+    // Agent 1 is read-only when its provider key is overridden.
+    let mut app = open_with_provider("builder_provider", "claude");
+    app.daemon_overrides
+        .insert("builder_provider".into(), "project".into());
+    open_dialog(&mut app, "builder_provider");
+    assert_eq!(press(&mut app, KeyCode::Right), Action::None);
+    assert_eq!(press(&mut app, KeyCode::Enter), Action::None);
+    assert!(app.overlay.drafts.is_empty());
+    assert!(!app.model_picker_open());
+    // Agents 2 and up are read-only when the list key is overridden, while
+    // agent 1 stays editable.
+    let mut app = open_with(with_extras("reviewer", &[("codex", "gpt-5")]));
+    app.daemon_overrides
+        .insert("reviewer_extra_agents".into(), "project".into());
+    open_dialog(&mut app, "reviewer_provider");
+    press(&mut app, KeyCode::Down);
+    assert_eq!(press(&mut app, KeyCode::Right), Action::None);
+    assert_eq!(press(&mut app, KeyCode::Enter), Action::None);
+    assert!(app.overlay.drafts.is_empty());
+    press(&mut app, KeyCode::Up);
+    assert_eq!(press(&mut app, KeyCode::Right), Action::None);
+    assert_eq!(draft(&app, "reviewer_provider"), Some(str_value("codex")));
+    assert_eq!(draft(&app, "reviewer_extra_agents"), None);
+}
+
+#[test]
+fn done_esc_and_close_keep_the_drafts_discard_drops_them_save_emits_all_three() {
+    let mut app = open_with(with_extras("reviewer", &[("codex", "gpt-5")]));
+    open_dialog(&mut app, "reviewer_provider");
+    press(&mut app, KeyCode::Right);
+    assert!(app.overlay.dirty());
+    // The Done button runs Esc: the dialog closes, the drafts stay.
+    let _ = draw(&app, W, H);
+    let footer = app.overlay.role_dialog.as_ref().unwrap().footer.get();
+    let rects = footer_button_rects(footer, &[("Esc", "Done")]);
+    assert_eq!(
+        app.on_mouse(click(rects[0].x + 2, rects[0].y)),
+        Action::None
+    );
+    assert!(!app.open_modals().contains(&Modal::RoleDialog));
+    assert!(app.overlay.dirty());
+    // The title row's [x] does the same.
+    open_dialog(&mut app, "reviewer_provider");
+    let _ = draw(&app, W, H);
+    let close = app.overlay.role_dialog.as_ref().unwrap().close.get();
+    assert_eq!(app.on_mouse(click(close.x + 3, close.y)), Action::None);
+    assert!(!app.open_modals().contains(&Modal::RoleDialog));
+    assert!(app.overlay.dirty());
+    // Esc keeps them too, and the overlay's Discard drops them.
+    open_dialog(&mut app, "reviewer_provider");
+    assert_eq!(press(&mut app, KeyCode::Esc), Action::None);
+    assert!(app.overlay.dirty());
+    assert_eq!(press(&mut app, KeyCode::Esc), Action::None);
+    assert!(app.confirm_open());
+    press(&mut app, KeyCode::Down);
+    assert_eq!(press(&mut app, KeyCode::Enter), Action::CloseSettings);
+    assert!(app.overlay.drafts.is_empty());
+    // Save emits the provider, model and list changes through the role row.
+    let mut app = open_with(with_extras("reviewer", &[("codex", "gpt-5")]));
+    open_dialog(&mut app, "reviewer_provider");
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Esc);
+    let keys: Vec<String> = app
+        .overlay
+        .pending()
+        .into_iter()
+        .map(|(_, key, _)| key)
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "reviewer_provider",
+            "reviewer_model",
+            "reviewer_extra_agents",
+        ]
+    );
+}
+
+#[test]
+fn mouse_focus_done_and_close_work_in_the_dialog() {
+    let mut app = open_with(with_extras("reviewer", &[("codex", "gpt-5"), ("vibe", "")]));
+    // A click on the role row in the settings list opens the dialog.
+    let screen = draw(&app, W, H);
+    let (row, line) = screen
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains("Reviewer   claude"))
+        .unwrap();
+    let column = u16::try_from(line.find("Reviewer").unwrap()).unwrap();
+    assert_eq!(app.on_mouse(click(column, row as u16)), Action::None);
+    assert!(app.open_modals().contains(&Modal::RoleDialog));
+    // A hover and a click on an agent row focus it; a click does not open
+    // the picker. The rows are found below the dialog's title line, so the
+    // summary rows behind the dialog cannot collide.
+    let screen = draw(&app, W, H);
+    let title_row = screen
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains("Reviewer agents"))
+        .unwrap()
+        .0;
+    let (row, line) = screen
+        .lines()
+        .enumerate()
+        .skip(title_row)
+        .find(|(_, line)| line.contains("gpt-5"))
+        .unwrap();
+    let column = u16::try_from(line.find("codex").unwrap()).unwrap();
+    assert_eq!(
+        app.on_mouse(mouse(MouseEventKind::Moved, column, row as u16)),
+        Action::None
+    );
+    assert_eq!(app.overlay.role_dialog.as_ref().unwrap().focus, 1);
+    let screen = draw(&app, W, H);
+    let (row, line) = screen
+        .lines()
+        .enumerate()
+        .skip(title_row)
+        .find(|(_, line)| line.contains("—"))
+        .unwrap();
+    let column = u16::try_from(line.find("vibe").unwrap()).unwrap();
+    assert_eq!(app.on_mouse(click(column, row as u16)), Action::None);
+    assert_eq!(app.overlay.role_dialog.as_ref().unwrap().focus, 2);
+    assert!(!app.model_picker_open());
+    // Done closes the dialog with the drafts kept.
+    press(&mut app, KeyCode::Right);
+    assert!(app.overlay.dirty());
+    let _ = draw(&app, W, H);
+    let footer = app.overlay.role_dialog.as_ref().unwrap().footer.get();
+    let rects = footer_button_rects(footer, &[("Esc", "Done")]);
+    assert_eq!(
+        app.on_mouse(click(rects[0].x + 2, rects[0].y)),
+        Action::None
+    );
+    assert!(!app.open_modals().contains(&Modal::RoleDialog));
+    assert!(app.overlay.dirty());
+}
+
+#[test]
+fn a_vibe_role_shows_no_model_in_the_dialog() {
+    let mut app = open_with_provider("builder_provider", "vibe");
+    // The summary shows just the provider: vibe has no model selection.
+    let screen = draw(&app, W, 105);
+    assert!(screen.contains("vibe"), "{screen}");
+    assert!(!screen.contains("vibe/opus"), "{screen}");
+    open_dialog(&mut app, "builder_provider");
+    let screen = draw(&app, W, H);
+    assert!(screen.contains("—"), "{screen}");
+    // Enter does nothing: a provider without model selection has no picker.
+    assert_eq!(press(&mut app, KeyCode::Enter), Action::None);
+    assert!(!app.model_picker_open());
+    assert!(app.overlay.drafts.is_empty());
+    insta::assert_snapshot!(screen);
+}
+
+#[test]
+fn cycling_the_builder_provider_in_the_dialog_resets_the_model() {
     let mut app = open();
-    focus_field(&mut app, "builder_provider");
-    assert!(model_row_visible(&app, "builder_model"));
-    // claude -> codex -> vibe
+    open_dialog(&mut app, "builder_provider");
+    // claude -> codex -> vibe -> claude, each kind change resetting the model.
     press(&mut app, KeyCode::Right);
-    assert!(model_row_visible(&app, "builder_model"));
+    assert_eq!(draft(&app, "builder_provider"), Some(str_value("codex")));
+    assert_eq!(draft(&app, "builder_model"), Some(str_value("")));
     press(&mut app, KeyCode::Right);
-    assert!(!model_row_visible(&app, "builder_model"));
-    assert_eq!(app.overlay.focused_row().unwrap().key, "builder_provider");
+    assert_eq!(draft(&app, "builder_provider"), Some(str_value("vibe")));
+    press(&mut app, KeyCode::Right);
+    assert_eq!(draft(&app, "builder_provider"), Some(str_value("claude")));
+    // The focus stays on agent 1 throughout.
+    assert_eq!(app.overlay.role_dialog.as_ref().unwrap().focus, 0);
     insta::assert_snapshot!(draw(&app, W, H));
-    // vibe -> claude
-    press(&mut app, KeyCode::Right);
-    assert!(model_row_visible(&app, "builder_model"));
-    assert_eq!(app.overlay.focused_row().unwrap().key, "builder_provider");
 }
 
 #[test]
@@ -2431,15 +2845,12 @@ fn saving_a_vibe_builder_with_its_cleared_model_succeeds() {
         user_local: Some(local.clone()),
     };
 
-    focus_field(&mut app, "builder_provider");
+    open_dialog(&mut app, "builder_provider");
     press(&mut app, KeyCode::Right); // claude -> codex
     press(&mut app, KeyCode::Right); // codex -> vibe
-    assert!(!model_row_visible(&app, "builder_model"));
-    assert_eq!(
-        draft(&app, "builder_model"),
-        Some(SettingValue::Str(String::new()))
-    );
+    assert_eq!(draft(&app, "builder_model"), Some(str_value("")));
     press(&mut app, KeyCode::Esc);
+    assert_eq!(press(&mut app, KeyCode::Esc), Action::None);
     assert_eq!(press(&mut app, KeyCode::Enter), Action::SaveSettings);
 
     // Stand in for the driver and the daemon: the wire conversion, then the
@@ -2480,7 +2891,7 @@ fn saving_a_vibe_builder_with_its_cleared_model_succeeds() {
 }
 
 #[test]
-fn changing_a_provider_reverts_its_model_row_to_the_provider_default() {
+fn changing_a_provider_in_the_dialog_reverts_the_model_to_the_default() {
     let mut app = open();
     apply_catalog(&mut app, claude_ready());
     apply_catalog(
@@ -2491,26 +2902,22 @@ fn changing_a_provider_reverts_its_model_row_to_the_provider_default() {
             &[("gpt-5", Some("GPT-5"))],
         ),
     );
-    assert!(draw(&app, W, H).contains("builder model  opus"));
-    focus_field(&mut app, "builder_provider");
+    open_dialog(&mut app, "builder_provider");
     press(&mut app, KeyCode::Right); // claude -> codex
-    assert_eq!(
-        draft(&app, "builder_model"),
-        Some(SettingValue::Str(String::new()))
-    );
+    assert_eq!(draft(&app, "builder_model"), Some(str_value("")));
+    // The summary row shows the drafted provider with its default model.
+    press(&mut app, KeyCode::Esc);
     let screen = draw(&app, W, H);
-    assert!(
-        screen.contains("builder model  Provider default"),
-        "{screen}"
-    );
-    assert!(screen.contains("planner model  opus"), "{screen}");
+    assert!(screen.contains("codex"), "{screen}");
+    assert!(!screen.contains("codex/opus"), "{screen}");
+    assert!(screen.contains("claude/opus"), "{screen}"); // planner untouched
     insta::assert_snapshot!(screen);
     // What the driver sends to the daemon carries the empty model.
     assert!(app.overlay.pending().iter().any(|(_, key, value)| {
         key == "builder_model" && *value == SettingValue::Str(String::new())
     }));
-    // The picker opens for codex with Provider default as the current entry.
-    focus_field(&mut app, "builder_model");
+    // The picker opens for the drafted provider with Provider default current.
+    open_dialog(&mut app, "builder_provider");
     press(&mut app, KeyCode::Enter);
     let picker = draw(&app, W, H);
     assert!(picker.contains("Model · codex"), "{picker}");
@@ -2522,19 +2929,26 @@ fn changing_a_provider_reverts_its_model_row_to_the_provider_default() {
 }
 
 #[test]
-fn a_config_changed_provider_hides_the_model_row_in_the_open_overlay() {
+fn a_config_changed_provider_updates_the_open_dialog() {
     let mut app = open();
-    assert!(draw(&app, W, 105).contains("builder model"));
+    open_dialog(&mut app, "builder_provider");
+    assert!(draw(&app, W, H).contains("opus"));
     app.apply(EngineEvent::ConfigChanged {
         field: "builder_provider".into(),
         value: SettingValue::Str("vibe".into()),
         timing: ApplyTiming::NextUnitOfWork,
     });
-    assert!(!model_row_visible(&app, "builder_model"));
-    assert!(!draw(&app, W, 105).contains("builder model"));
+    let screen = draw(&app, W, H);
+    // The dialog's agent row follows the reported provider, with no model
+    // cell for a provider without model selection.
+    assert!(screen.contains("vibe"), "{screen}");
+    assert!(screen.contains("—"), "{screen}");
+    // The summary row behind the dialog shows just the provider.
+    assert!(screen.contains("Builder    vibe"), "{screen}");
+    assert!(!screen.contains("vibe/"), "{screen}");
 }
 
-// --- The model picker over the overlay (T4.4) ---
+// --- The model picker over the role dialog (SPEC section 8) ---
 
 fn catalog(
     provider: &str,
@@ -2572,24 +2986,24 @@ fn apply_catalog(app: &mut App, catalog: ProviderCatalog) {
     app.apply(EngineEvent::ModelCatalogChanged { catalog });
 }
 
-/// The overlay with a ready claude catalog and the picker open on `field`.
-fn picker_open(field: &str) -> App {
+/// The overlay with a ready claude catalog, the builder role dialog open and
+/// the picker open on agent 1.
+fn dialog_picker_open(provider_key: &str) -> App {
     let mut app = open();
     apply_catalog(&mut app, claude_ready());
-    focus_field(&mut app, field);
+    open_dialog(&mut app, provider_key);
     press(&mut app, KeyCode::Enter);
     assert!(app.model_picker_open());
     app
 }
 
-fn draft(app: &App, field: &str) -> Option<SettingValue> {
-    app.overlay.drafts.get(field).cloned()
-}
-
 #[test]
-fn enter_on_a_model_row_opens_the_picker_over_the_overlay() {
-    let app = picker_open("builder_model");
-    assert_eq!(app.open_modals(), vec![Modal::Overlay, Modal::ModelPicker]);
+fn enter_on_an_agent_row_opens_the_picker_over_the_dialog() {
+    let app = dialog_picker_open("builder_provider");
+    assert_eq!(
+        app.open_modals(),
+        vec![Modal::Overlay, Modal::RoleDialog, Modal::ModelPicker]
+    );
     let screen = draw(&app, W, H);
     for text in [
         "Model · claude",
@@ -2603,37 +3017,36 @@ fn enter_on_a_model_row_opens_the_picker_over_the_overlay() {
 }
 
 #[test]
-fn space_on_a_model_row_opens_the_picker_too() {
+fn space_on_a_role_row_opens_the_dialog_too() {
     let mut app = open();
-    focus_field(&mut app, "builder_model");
-    press(&mut app, KeyCode::Char(' '));
-    assert!(app.model_picker_open());
+    focus_field(&mut app, "builder_provider");
+    assert_eq!(press(&mut app, KeyCode::Char(' ')), Action::None);
+    assert!(app.open_modals().contains(&Modal::RoleDialog));
 }
 
 #[test]
-fn keys_go_to_the_picker_not_the_overlay() {
-    let mut app = picker_open("builder_model");
-    let focus = app.overlay.focus;
+fn keys_go_to_the_picker_not_the_dialog() {
+    let mut app = dialog_picker_open("builder_provider");
+    let focus = app.overlay.role_dialog.as_ref().unwrap().focus;
     press(&mut app, KeyCode::Char('q'));
     press(&mut app, KeyCode::Down);
     assert!(app.settings_open());
     assert!(app.model_picker_open());
-    assert_eq!(app.overlay.focus, focus);
+    assert_eq!(app.overlay.role_dialog.as_ref().unwrap().focus, focus);
 }
 
 #[test]
 fn choosing_a_listed_model_writes_the_draft() {
-    let mut app = picker_open("builder_model");
+    let mut app = dialog_picker_open("builder_provider");
     press(&mut app, KeyCode::Home);
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Enter);
     assert!(!app.model_picker_open());
     assert!(app.settings_open());
-    assert_eq!(
-        draft(&app, "builder_model"),
-        Some(SettingValue::Str("sonnet".into()))
-    );
+    assert_eq!(draft(&app, "builder_model"), Some(str_value("sonnet")));
+    // The shared list write drafts agent 1's pair together.
+    assert_eq!(draft(&app, "builder_provider"), Some(str_value("claude")));
     assert!(app.overlay.dirty());
     assert_eq!(
         app.settings["builder_model"],
@@ -2644,41 +3057,41 @@ fn choosing_a_listed_model_writes_the_draft() {
 
 #[test]
 fn provider_default_drafts_the_empty_value() {
-    let mut app = picker_open("builder_model");
+    let mut app = dialog_picker_open("builder_provider");
     press(&mut app, KeyCode::Home);
     press(&mut app, KeyCode::Enter);
-    assert_eq!(
-        draft(&app, "builder_model"),
-        Some(SettingValue::Str(String::new()))
-    );
+    assert_eq!(draft(&app, "builder_model"), Some(str_value("")));
 }
 
 #[test]
-fn custom_closes_the_picker_and_opens_the_inline_editor() {
-    let mut app = picker_open("builder_model");
+fn custom_opens_the_dialogs_own_buffer() {
+    let mut app = dialog_picker_open("builder_provider");
     press(&mut app, KeyCode::End);
     press(&mut app, KeyCode::Enter);
-    assert_eq!(app.open_modals(), vec![Modal::Overlay]);
-    let editor = app.overlay.editor.as_ref().unwrap();
-    assert_eq!(editor.field, "builder_model");
-    assert_eq!(editor.buffer, "opus");
+    assert_eq!(
+        app.open_modals(),
+        vec![Modal::Overlay, Modal::RoleDialog],
+        "the picker closes back to the dialog"
+    );
+    let dialog = app.overlay.role_dialog.as_ref().unwrap();
+    assert_eq!(dialog.custom.as_deref(), Some("opus"));
     insta::assert_snapshot!(draw(&app, W, H));
     for c in "-x".chars() {
         press(&mut app, KeyCode::Char(c));
     }
     press(&mut app, KeyCode::Enter);
-    assert_eq!(
-        draft(&app, "builder_model"),
-        Some(SettingValue::Str("opus-x".into()))
-    );
+    assert_eq!(draft(&app, "builder_model"), Some(str_value("opus-x")));
+    assert!(app.overlay.role_dialog.as_ref().unwrap().custom.is_none());
 }
 
 #[test]
 fn esc_cancels_the_picker_without_a_draft() {
-    let mut app = picker_open("builder_model");
+    let mut app = dialog_picker_open("builder_provider");
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.open_modals(), vec![Modal::Overlay, Modal::RoleDialog]);
+    assert!(app.overlay.drafts.is_empty());
     press(&mut app, KeyCode::Esc);
     assert_eq!(app.open_modals(), vec![Modal::Overlay]);
-    assert!(app.overlay.drafts.is_empty());
     press(&mut app, KeyCode::Esc);
     assert!(app.open_modals().is_empty());
 }
@@ -2695,9 +3108,8 @@ fn the_picker_lists_the_draft_provider() {
             &[("gpt-5", Some("GPT-5")), ("gpt-5-mini", None)],
         ),
     );
-    focus_field(&mut app, "builder_provider");
+    open_dialog(&mut app, "builder_provider");
     press(&mut app, KeyCode::Right);
-    focus_field(&mut app, "builder_model");
     press(&mut app, KeyCode::Enter);
     let screen = draw(&app, W, H);
     assert!(screen.contains("Model · codex"), "{screen}");
@@ -2709,8 +3121,11 @@ fn the_picker_lists_the_draft_provider() {
 #[test]
 fn a_catalog_event_updates_the_open_picker() {
     let mut app = open();
-    focus_field(&mut app, "research_model");
-    press(&mut app, KeyCode::Enter);
+    open_dialog(&mut app, "research_provider");
+    assert_eq!(
+        press(&mut app, KeyCode::Enter),
+        Action::DiscoverModels("claude".into())
+    );
     assert!(app.model_picker_open());
     let screen = draw(&app, W, H);
     assert!(screen.contains("Models not discovered yet"), "{screen}");
@@ -2729,71 +3144,36 @@ fn a_catalog_event_updates_the_open_picker() {
 }
 
 #[test]
-fn a_click_on_a_model_row_opens_the_picker_and_a_click_on_an_entry_chooses_it() {
+fn the_footer_names_the_dialog_on_a_role_row() {
     let mut app = open();
-    apply_catalog(&mut app, claude_ready());
+    focus_field(&mut app, "builder_provider");
     let screen = draw(&app, W, H);
-    let (row, line) = screen
-        .lines()
-        .enumerate()
-        .find(|(_, line)| line.contains("builder model"))
-        .unwrap();
-    let column = line.find("builder model").unwrap();
-    let column = u16::try_from(line[..column].chars().count()).unwrap();
-    let down = |app: &mut App, column: u16, row: usize| {
-        app.on_mouse(mouse(
-            MouseEventKind::Down(crossterm::event::MouseButton::Left),
-            column,
-            u16::try_from(row).unwrap(),
-        ))
-    };
-    down(&mut app, column, row);
-    assert!(app.model_picker_open());
-    let screen = draw(&app, W, H);
-    let (row, line) = screen
-        .lines()
-        .enumerate()
-        .find(|(_, line)| line.contains("Provider default"))
-        .unwrap();
-    let column = u16::try_from(line.find("Provider default").unwrap()).unwrap();
-    down(&mut app, column, row);
-    assert!(!app.model_picker_open());
-    assert_eq!(
-        draft(&app, "builder_model"),
-        Some(SettingValue::Str(String::new()))
-    );
-}
-
-#[test]
-fn the_footer_names_the_picker_on_a_model_row() {
-    let mut app = open();
-    focus_field(&mut app, "builder_model");
-    let screen = draw(&app, W, H);
-    assert!(screen.contains("Enter/Space pick model"), "{screen}");
+    assert!(screen.contains("Enter/Space agents"), "{screen}");
     insta::assert_snapshot!(screen);
     focus_field(&mut app, "run_mode");
     let screen = draw(&app, W, H);
     assert!(screen.contains("Enter/Space edit"), "{screen}");
-    assert!(!screen.contains("pick model"), "{screen}");
+    assert!(!screen.contains("Enter/Space agents"), "{screen}");
 }
 
 #[test]
-fn an_unknown_provider_keeps_the_inline_editor() {
+fn an_unknown_provider_has_no_picker_in_the_dialog() {
     let mut app = open_with_provider("builder_provider", "bogus");
-    focus_field(&mut app, "builder_model");
-    press(&mut app, KeyCode::Enter);
+    open_dialog(&mut app, "builder_provider");
+    assert_eq!(press(&mut app, KeyCode::Enter), Action::None);
     assert!(!app.model_picker_open());
-    assert!(app.overlay.editor.is_some());
+    assert!(app.overlay.editor.is_none());
+    assert!(app.overlay.drafts.is_empty());
 }
 
-/// The overlay with a claude catalog, builder_provider switched to codex in the draft
-/// (codex undiscovered) and Enter pressed on builder_model (T8.1).
+/// The overlay with a claude catalog, the builder dialog open with
+/// builder_provider switched to codex in the draft (codex undiscovered) and
+/// Enter pressed on agent 1.
 fn codex_draft_picker() -> (App, Action) {
     let mut app = open();
     apply_catalog(&mut app, claude_ready());
-    focus_field(&mut app, "builder_provider");
+    open_dialog(&mut app, "builder_provider");
     press(&mut app, KeyCode::Right);
-    focus_field(&mut app, "builder_model");
     let action = press(&mut app, KeyCode::Enter);
     (app, action)
 }
@@ -2817,14 +3197,14 @@ fn codex_failed() -> ProviderCatalog {
 fn opening_the_picker_for_an_undiscovered_draft_provider_asks_for_discovery() {
     let (app, action) = codex_draft_picker();
     assert_eq!(action, Action::DiscoverModels("codex".into()));
-    assert_eq!(app.open_modals(), vec![Modal::Overlay, Modal::ModelPicker]);
+    assert_eq!(
+        app.open_modals(),
+        vec![Modal::Overlay, Modal::RoleDialog, Modal::ModelPicker]
+    );
     let screen = draw(&app, W, H);
     assert!(screen.contains("Model · codex"), "{screen}");
     assert!(screen.contains("Models not discovered yet"), "{screen}");
-    assert_eq!(
-        draft(&app, "builder_provider"),
-        Some(SettingValue::Str("codex".into()))
-    );
+    assert_eq!(draft(&app, "builder_provider"), Some(str_value("codex")));
 }
 
 #[test]
@@ -2835,7 +3215,10 @@ fn the_open_picker_follows_discovery_of_the_draft_provider() {
     apply_catalog(&mut app, codex_pending());
     let screen = draw(&app, W, H);
     assert!(screen.contains("Discovering models..."), "{screen}");
-    assert_eq!(app.open_modals(), vec![Modal::Overlay, Modal::ModelPicker]);
+    assert_eq!(
+        app.open_modals(),
+        vec![Modal::Overlay, Modal::RoleDialog, Modal::ModelPicker]
+    );
     assert_eq!(app.overlay.drafts, drafts);
     insta::assert_snapshot!(screen);
 
@@ -2845,7 +3228,10 @@ fn the_open_picker_follows_discovery_of_the_draft_provider() {
     assert!(screen.contains("gpt-5-mini"), "{screen}");
     assert!(screen.contains("Custom..."), "{screen}");
     assert!(!screen.contains("Discovering"), "{screen}");
-    assert_eq!(app.open_modals(), vec![Modal::Overlay, Modal::ModelPicker]);
+    assert_eq!(
+        app.open_modals(),
+        vec![Modal::Overlay, Modal::RoleDialog, Modal::ModelPicker]
+    );
     assert_eq!(app.overlay.drafts, drafts);
     insta::assert_snapshot!(screen);
 
@@ -2858,14 +3244,8 @@ fn the_open_picker_follows_discovery_of_the_draft_provider() {
     apply_catalog(&mut app, codex_ready(&longer));
     press(&mut app, KeyCode::Enter);
     assert!(!app.model_picker_open());
-    assert_eq!(
-        draft(&app, "builder_model"),
-        Some(SettingValue::Str("gpt-5-mini".into()))
-    );
-    assert_eq!(
-        draft(&app, "builder_provider"),
-        Some(SettingValue::Str("codex".into()))
-    );
+    assert_eq!(draft(&app, "builder_model"), Some(str_value("gpt-5-mini")));
+    assert_eq!(draft(&app, "builder_provider"), Some(str_value("codex")));
 }
 
 #[test]
@@ -2879,14 +3259,17 @@ fn a_failed_discovery_shows_in_the_open_picker_and_custom_stays_usable() {
         screen.contains("Model discovery failed: codex is not logged in"),
         "{screen}"
     );
-    assert_eq!(app.open_modals(), vec![Modal::Overlay, Modal::ModelPicker]);
+    assert_eq!(
+        app.open_modals(),
+        vec![Modal::Overlay, Modal::RoleDialog, Modal::ModelPicker]
+    );
     assert_eq!(app.overlay.drafts, drafts);
     insta::assert_snapshot!(screen);
 
     press(&mut app, KeyCode::End);
     press(&mut app, KeyCode::Enter);
-    assert_eq!(app.open_modals(), vec![Modal::Overlay]);
-    assert_eq!(app.overlay.editor.as_ref().unwrap().field, "builder_model");
+    assert_eq!(app.open_modals(), vec![Modal::Overlay, Modal::RoleDialog]);
+    assert!(app.overlay.role_dialog.as_ref().unwrap().custom.is_some());
 }
 
 #[test]
@@ -2899,7 +3282,7 @@ fn reopening_the_picker_retries_only_a_failed_catalog() {
     ] {
         apply_catalog(&mut app, catalog);
         press(&mut app, KeyCode::Esc);
-        assert_eq!(app.open_modals(), vec![Modal::Overlay]);
+        assert_eq!(app.open_modals(), vec![Modal::Overlay, Modal::RoleDialog]);
         assert_eq!(press(&mut app, KeyCode::Enter), expected);
         assert!(app.model_picker_open());
     }

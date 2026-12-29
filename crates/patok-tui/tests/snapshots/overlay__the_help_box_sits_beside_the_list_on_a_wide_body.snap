@@ -7,35 +7,35 @@ expression: screen
 │no output yet                                                                                                                             │
 │                                                                                                                                          │
 │      ┌──────────────────────────────────────────────────── Settings -- Patok ────────────────────────────────────────────── [ x ] ┐      │
-│      │▶ ▾ Provider and model                                                             █┌───────── Provider and model ─────────┐│      │
-│      │      engine version: 0.1.0                                                        █│Which CLI provider and model the agent││      │
-└──────│      shell version: 0.0.0                                                         █│roles run on. A change applies at the ││──────┘
-┌ Tasks│      research provider  ‹ claude ›                                                █│next task or agent start; whatever is ││──────┐
-│○ T1.1│      research model  sonnet                                                       █│already running keeps the value it    ││      │
-│      │      research extra agents  none · Enter to add                                   █│started with.                         ││      │
-│      │      planner provider  ‹ claude ›                                                 █│                                      ││      │
-│      │      planner model  opus                                                          █│                                      ││      │
-│      │      planner extra agents  none · Enter to add                                    █│                                      ││      │
-│      │      builder provider  ‹ claude ›                                                 █│                                      ││      │
-│      │      builder model  opus                                                          █│                                      ││      │
-│      │      builder extra agents  none · Enter to add                                    █│                                      ││      │
-│      │      reviewer provider  ‹ claude ›                                                █│                                      ││      │
-│      │      reviewer model  sonnet                                                       █│                                      ││      │
-│      │      reviewer extra agents  none · Enter to add                                   ││                                      ││      │
-│      │      discovery provider  ‹ claude ›                                               ││                                      ││      │
-│      │      discovery model  opus                                                        ││                                      ││      │
-│      │      discovery extra agents  none · Enter to add                                  ││                                      ││      │
-│      │  ▾ Pipeline                                                                       ││                                      ││      │
-│      │      run mode  ‹ sprint ›                                                         ││                                      ││      │
-│      │      [ ] plan enabled                                                             ││                                      ││      │
-│      │      [ ] skip research for simple                                                 ││                                      ││      │
-│      │      [ ] skip review for simple                                                   ││                                      ││      │
-│      │      review confidence threshold  5                                               ││                                      ││      │
-│      │      review multipass threshold  8                                                ││                                      ││      │
-│      │      [ ] groupwise research                                                       ││                                      ││      │
-│      │      [ ] groupwise plan                                                           ││                                      ││      │
-│      │      [ ] groupwise review                                                         │└──────────────────────────────────────┘│      │
-│      │                                                                                                                            │      │
+│      │▶ ▾ Agents                                                                         █┌─────────────── Agents ───────────────┐│      │
+│      │      Research   claude/sonnet                                                     █│Which CLI provider and model each     ││      │
+└──────│      Planner    claude/opus                                                       █│agent role runs on, and the role's    ││──────┘
+┌ Tasks│      Builder    claude/opus                                                       █│extra agents. Enter opens the role's  ││──────┐
+│○ T1.1│      Reviewer   claude/sonnet                                                     █│dialog; a change applies at the next  ││      │
+│      │      Discovery  claude/opus                                                       █│task or agent start, and whatever is  ││      │
+│      │  ▾ Pipeline                                                                       █│already running keeps the value it    ││      │
+│      │      run mode  ‹ sprint ›                                                         █│started with.                         ││      │
+│      │      [ ] plan enabled                                                             █│                                      ││      │
+│      │      [ ] skip research for simple                                                 █│                                      ││      │
+│      │      [ ] skip review for simple                                                   █│                                      ││      │
+│      │      review confidence threshold  5                                               █│                                      ││      │
+│      │      review multipass threshold  8                                                █│                                      ││      │
+│      │      [ ] groupwise research                                                       █│                                      ││      │
+│      │      [ ] groupwise plan                                                           █│                                      ││      │
+│      │      [ ] groupwise review                                                         █│                                      ││      │
+│      │      [ ] review in loop                                                           █│                                      ││      │
+│      │      review task severity  ‹ high ›                                               █│                                      ││      │
+│      │      review fix rounds  (not set)                                                 █│                                      ││      │
+│      │      confidence threshold  0.5                                                    ││                                      ││      │
+│      │  ▾ Timeouts and pauses                                                            ││                                      ││      │
+│      │      agent timeout  600                                                           ││                                      ││      │
+│      │      pause between tasks  10                                                      ││                                      ││      │
+│      │      pause between agents  3                                                      ││                                      ││      │
+│      │      pause between cycles  30                                                     ││                                      ││      │
+│      │      engine idle timeout  1800                                                    ││                                      ││      │
+│      │      [x] adaptive pauses                                                          ││                                      ││      │
+│      │      discovery cooldown  300                                                      │└──────────────────────────────────────┘│      │
+│      │engine 0.1.0 · shell 0.0.0                                                                                                  │      │
 │      │ ↑↓ move · Enter/Space edit · ←→ fold/cycle                                                                   [ Esc ] Close │      │
 │      └────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘      │
 │                                                                                                                                          │
