@@ -334,7 +334,11 @@ The default is off.
 The saved plan lives in `<data_dir>/group-plan-<number>.json`, holding the plan
 text and the covered (task ID, description hash) pairs. It is reused when the
 task's ID and description hash match; otherwise a new session runs for the
-changed group. A plan rejected twice fails the current task and saves nothing.
+changed group. The plan gate also requires every task ID of the group to start
+at least one entry in the File Operations section and one in the Verification
+section (leading list markers are allowed); a plan that leaves an ID out is
+rejected with the missing IDs named in the retry prompt. A plan rejected twice
+fails the current task and saves nothing.
 
 Enable either option in the settings overlay: add `groupwise_research = true` or
 `groupwise_plan = true` under `[daemon]` in your config, or toggle them in the

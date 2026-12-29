@@ -5132,17 +5132,21 @@ async fn groupwise_plan_one_plan_per_group() {
     );
 }
 
-/// Helper: a planner session for groupwise planning.
+/// Helper: a planner session for groupwise planning. Emits one `<id>: ...` entry
+/// per task under both required headings, so the plan passes the ID gate (T11.6).
 fn planner_group(tasks: Vec<(&str, &str)>) -> Vec<Step> {
-    let tasks_list: String = tasks
+    let file_ops: String = tasks
         .iter()
         .map(|(id, desc)| format!("{id}: {desc}"))
         .collect::<Vec<_>>()
         .join("\n");
+    let verification: String = tasks
+        .iter()
+        .map(|(id, _)| format!("{id}: run the checks"))
+        .collect::<Vec<_>>()
+        .join("\n");
     vec![Step::Event(AgentEvent::Text {
-        text: format!(
-            "## File Operations\nT1.1: create\nT1.2: create\n\n## Verification\ntest\n\nTasks:\n{tasks_list}"
-        ),
+        text: format!("## File Operations\n{file_ops}\n\n## Verification\n{verification}"),
     })]
 }
 
@@ -5245,6 +5249,51 @@ async fn groupwise_plan_rejected_twice() {
     // No record file
     let group_plan_path = fixture.data.path().join("group-plan-1.json");
     assert!(!group_plan_path.exists());
+}
+
+/// T11.6: a group plan that leaves a task ID out of a required section is
+/// rejected with the missing ID named, retried once, and the fixed plan accepted.
+#[tokio::test]
+async fn groupwise_plan_missing_an_id_is_retried_with_the_id_named() {
+    let tasks = "- [ ] T1.1: add the first file\n- [ ] T1.2: add the second file\n";
+    let fixture = Fixture::new(tasks);
+    let provider = MockProvider::per_session(vec![
+        // First plan attempt: T1.2 has no Verification entry
+        vec![Step::Event(AgentEvent::Text {
+            text: "## File Operations\nT1.1: create first.txt\nT1.2: create second.txt\n\n## Verification\nT1.1: run the checks".into(),
+        })],
+        // The retry: a plan covering both IDs in both sections
+        planner_group(vec![
+            ("T1.1", "add the first file"),
+            ("T1.2", "add the second file"),
+        ]),
+        // T1.1 build
+        builder_with_claims("first.txt", "first\n", "none"),
+        // T1.2 build (group plan reused)
+        builder_with_claims_group_vec(),
+    ]);
+    let engine = fixture.engine_groupwise_plan(provider.clone());
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    let events = collect_until(&mut attachment.events, is_phase_startup).await;
+
+    assert!(events.iter().all(|e| !matches!(
+        e,
+        EngineEvent::TaskFinished {
+            outcome: TaskOutcome::Failed | TaskOutcome::Cancelled,
+            ..
+        }
+    )));
+    let sessions = provider.sessions();
+    let labels: Vec<_> = sessions.iter().map(|s| s.label.as_str()).collect();
+    assert_eq!(labels, ["plan", "plan", "T1.1", "T1.2"]);
+    // The retry prompt names the missing ID in the rejection reason
+    let retry_prompt = &sessions[1].prompt;
+    assert!(
+        retry_prompt.contains("the Verification section has no entry starting with: T1.2"),
+        "{retry_prompt}"
+    );
 }
 
 /// With groupwise research and groupwise plan both enabled.
