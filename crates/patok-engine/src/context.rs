@@ -690,9 +690,12 @@ impl SessionContext {
     /// [`DaemonSettings::apply_profile_settings`] -- `run_mode` and the other
     /// non-profile settings stay as snapshotted -- the builder provider is
     /// re-resolved from the updated snapshot (a resolver failure keeps the
-    /// old provider and emits a warning notice), and under the state lock the
-    /// held `build_profile` is updated and the discovery schedule takes the
-    /// new profile's cooldown limits through `apply_profile`.
+    /// old builder provider and model together, so one provider's model name
+    /// never reaches another, and emits a warning notice; the pair stays
+    /// until a later profile switch -- the snapshot already holds the new
+    /// profile name, so no later boundary retries), and under the state lock
+    /// the held `build_profile` is updated and the discovery schedule takes
+    /// the new profile's cooldown limits through `apply_profile`.
     pub(crate) fn apply_profile_switch(&mut self, next: Option<&Task>) {
         // Clone the central settings and release the lock before any state
         // access: the state lock is never taken while holding the central
@@ -719,25 +722,37 @@ impl SessionContext {
             return;
         }
 
+        // Capture the old builder pair before the new profile's role settings
+        // overwrite it: a resolver failure below restores both, so the old
+        // provider never receives the new provider's model name.
+        let old_builder_provider = self.settings.builder_provider;
+        let old_builder_model = self.settings.builder_model.clone();
+
         // Apply the new profile's role settings; run_mode and the other
         // non-profile settings stay as snapshotted.
         self.settings.apply_profile_settings(&central_settings);
 
         // Re-resolve the builder provider from the updated snapshot. A
-        // resolver failure keeps the old provider and warns.
+        // resolver failure keeps the old provider and model together and
+        // warns; the pair stays until a later profile switch (the snapshot
+        // already holds the new profile name, so no later boundary retries).
         if let Some(resolver) = self.inner.resolver.as_ref() {
             match crate::engine::resolve_or_reject(resolver, &self.settings.builder_provider) {
                 Ok(provider) => {
                     self.provider = provider;
                 }
                 Err(error) => {
+                    // The notice names the unavailable new provider, so emit
+                    // it before restoring the old pair.
                     self.notice(
                         NoticeLevel::Warning,
                         format!(
-                            "the {} provider is unavailable after the profile switch ({error}); keeping the old provider",
+                            "the {} provider is unavailable after the profile switch ({error}); keeping the old provider and model",
                             self.settings.builder_provider
                         ),
                     );
+                    self.settings.builder_provider = old_builder_provider;
+                    self.settings.builder_model = old_builder_model;
                 }
             }
         }
@@ -856,6 +871,7 @@ mod tests {
     use patok_config::DaemonEnv;
     use patok_core::settings::ProfileAction;
     use patok_providers::mock::MockProvider;
+    use patok_providers::{ProviderError, ProviderKind};
 
     fn settings(adaptive_pauses: bool) -> DaemonSettings {
         DaemonSettings {
@@ -921,19 +937,18 @@ mod tests {
         }
     }
 
-    /// An engine whose central settings come from a two-profile config: the
-    /// selected `old` profile holds the cooldown limits (100, 1000) and the
-    /// `new` profile (200, 2000). Returns the temp directory together with the
-    /// engine -- the caller keeps it alive, because a profile selection writes
-    /// to the config files under it (T15.2).
-    fn two_profile_engine() -> (tempfile::TempDir, Engine) {
+    /// An engine whose central settings come from `config_toml`, written as
+    /// the user-global config file, and whose provider resolver is `resolve`.
+    /// Returns the temp directory together with the engine -- the caller
+    /// keeps it alive, because a profile selection writes to the config files
+    /// under it (T15.2).
+    fn engine_from<F>(config_toml: &str, resolve: F) -> (tempfile::TempDir, Engine)
+    where
+        F: Fn(ProviderKind) -> Result<Arc<dyn Provider>, ProviderError> + Send + Sync + 'static,
+    {
         let tmp = tempfile::tempdir().expect("temp dir");
         let global = tmp.path().join("config.toml");
-        std::fs::write(
-            &global,
-            "[daemon]\nprofile = \"old\"\n\n[daemon.profiles.old]\ndiscovery_cooldown_secs = 100\ndiscovery_cooldown_cap_secs = 1000\n\n[daemon.profiles.new]\ndiscovery_cooldown_secs = 200\ndiscovery_cooldown_cap_secs = 2000\n",
-        )
-        .expect("write config.toml");
+        std::fs::write(&global, config_toml).expect("write config.toml");
         let config = EngineConfig {
             project_dir: tmp.path().join("project"),
             runtime_dir: tmp.path().join("runtime"),
@@ -956,11 +971,19 @@ mod tests {
                 user_local: Some(tmp.path().join("config.local.toml")),
             },
         };
-        let provider = Arc::new(MockProvider::new(vec![]));
-        let engine = Engine::configured_with_env(config, &DaemonEnv::default(), move |_kind| {
-            Ok(provider.clone())
-        });
+        let engine = Engine::configured_with_env(config, &DaemonEnv::default(), resolve);
         (tmp, engine)
+    }
+
+    /// An engine whose central settings come from a two-profile config: the
+    /// selected `old` profile holds the cooldown limits (100, 1000) and the
+    /// `new` profile (200, 2000).
+    fn two_profile_engine() -> (tempfile::TempDir, Engine) {
+        let provider = Arc::new(MockProvider::new(vec![]));
+        engine_from(
+            "[daemon]\nprofile = \"old\"\n\n[daemon.profiles.old]\ndiscovery_cooldown_secs = 100\ndiscovery_cooldown_cap_secs = 1000\n\n[daemon.profiles.new]\ndiscovery_cooldown_secs = 200\ndiscovery_cooldown_cap_secs = 2000\n",
+            move |_kind| Ok(provider.clone()),
+        )
     }
 
     /// The discovery schedule's configured default and cap, in seconds.
@@ -1022,6 +1045,38 @@ mod tests {
         ctx.apply_profile_switch(None);
         assert_eq!(limits(&engine), (200, 2000));
         assert_eq!(engine.state().build_profile, Some(Some("new".into())));
+    }
+
+    /// T15.2: when the new profile's builder provider fails to resolve,
+    /// `apply_profile_switch` keeps the old builder provider and model
+    /// together in the snapshot, so `for_role(Builder)` falls back to the old
+    /// provider with the old model -- the new provider's model name never
+    /// reaches the old provider. The switch itself still applies: the
+    /// snapshot holds the new profile name.
+    #[test]
+    fn an_unresolvable_builder_provider_keeps_the_old_provider_and_model() {
+        let (_tmp, engine) = engine_from(
+            "[daemon]\nprofile = \"old\"\n\n[daemon.profiles.old]\nbuilder_provider = \"claude\"\nbuilder_model = \"old-model\"\n\n[daemon.profiles.new]\nbuilder_provider = \"codex\"\nbuilder_model = \"new-model\"\n",
+            |kind: ProviderKind| -> Result<Arc<dyn Provider>, ProviderError> {
+                match kind {
+                    ProviderKind::Codex => Err(ProviderError::CliNotFound {
+                        cli: "codex".into(),
+                    }),
+                    _ => Ok(Arc::new(
+                        MockProvider::new(vec![])
+                            .with_model_selection(true)
+                            .with_slug("claude"),
+                    )),
+                }
+            },
+        );
+        let mut ctx = start_held_build(&engine);
+        select_new(&engine);
+        ctx.apply_profile_switch(None);
+        let (provider, model) = ctx.for_role(AgentRole::Builder);
+        assert_eq!(provider.slug(), "claude");
+        assert_eq!(model.as_deref(), Some("old-model"));
+        assert_eq!(ctx.settings.profile, Some("new".into()));
     }
 
     /// T15.2: the deferred switch also applies when the build session ends:
