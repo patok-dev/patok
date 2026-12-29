@@ -24,6 +24,9 @@ pub struct ProviderInfo {
     pub provider_name: &'static str,
     /// The agent harness patok drives, e.g. `Claude Code`.
     pub harness_name: &'static str,
+    /// The provider's short name for tight spaces, e.g. `Claude` (T13.1:
+    /// the minimized interactive window's line title).
+    pub short_name: &'static str,
     /// Short provider identifier, equal to the kind's config spelling, e.g. `claude`.
     pub slug: &'static str,
     /// Name of the CLI binary looked up on `PATH`.
@@ -41,6 +44,7 @@ pub(crate) const CLAUDE: ProviderInfo = ProviderInfo {
     kind: ProviderKind::Claude,
     provider_name: "Anthropic",
     harness_name: "Claude Code",
+    short_name: "Claude",
     slug: "claude",
     binary: "claude",
     supports_model_selection: true,
@@ -51,6 +55,7 @@ pub(crate) const CODEX: ProviderInfo = ProviderInfo {
     kind: ProviderKind::Codex,
     provider_name: "OpenAI",
     harness_name: "Codex",
+    short_name: "Codex",
     slug: "codex",
     binary: "codex",
     supports_model_selection: true,
@@ -66,6 +71,7 @@ pub(crate) const VIBE: ProviderInfo = ProviderInfo {
     kind: ProviderKind::Vibe,
     provider_name: "Mistral",
     harness_name: "Vibe",
+    short_name: "Vibe",
     slug: "vibe",
     binary: "vibe",
     supports_model_selection: true,
@@ -129,6 +135,15 @@ mod tests {
         );
         assert_eq!(<codex::Codex as CliSpec>::INFO, &CODEX);
         assert_eq!(<vibe::Vibe as CliSpec>::INFO, &VIBE);
+    }
+
+    #[test]
+    fn short_names_are_the_providers_short_forms() {
+        assert_eq!(CLAUDE.short_name, "Claude");
+        assert_eq!(CODEX.short_name, "Codex");
+        assert_eq!(VIBE.short_name, "Vibe");
+        // The short name is never the harness name's long form (T13.1).
+        assert_ne!(CLAUDE.short_name, CLAUDE.harness_name);
     }
 
     #[test]

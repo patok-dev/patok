@@ -1,8 +1,12 @@
-//! The embedded provider terminal (T2.3, T2.4): the state behind
+//! The embedded provider terminal (T2.3, T2.4, T13.1): the state behind
 //! `Modal::Terminal` and the `App` methods that open it, feed it keys, mouse
-//! and paste, keep its size in step with the screen and close it. An exited
-//! child keeps its final screen until the user closes. The PTY runtime itself
-//! lives in `interactive`.
+//! and paste, keep its size in step with the screen, minimize and restore it
+//! and close it. An exited child keeps its final screen until the user closes.
+//! A session is minimized when it exists but `Modal::Terminal` is off the
+//! modal stack: the window hides into a one-line bar, the child keeps running
+//! and its output keeps being processed, and the input dispatch treats the
+//! app as if no interactive window were open. The PTY runtime itself lives in
+//! `interactive`.
 
 use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
@@ -14,7 +18,7 @@ use ratatui::layout::Rect;
 use tokio::sync::mpsc::Receiver;
 
 use crate::app::{Action, App};
-use crate::hit::{close_clicked, footer_button_rects};
+use crate::hit::{close_clicked, footer_button_rects, left_click_in, minimize_button_rect};
 use crate::interactive::{
     InputModes, KeyInput, PtyEvent, PtySession, encode_key, encode_mouse, encode_paste,
 };
@@ -39,6 +43,8 @@ pub(crate) struct TerminalState {
     pub(crate) body: Cell<Rect>,
     /// The close button's rect at the last render.
     pub(crate) close: Cell<Rect>,
+    /// The minimized line's maximize button rect at the last render (T13.1).
+    pub(crate) maximize: Cell<Rect>,
     /// The footer's rect at the last render.
     pub(crate) footer: Cell<Rect>,
 }
@@ -109,6 +115,7 @@ impl App {
                         exit_code: None,
                         body: Cell::new(Rect::default()),
                         close: Cell::new(Rect::default()),
+                        maximize: Cell::new(Rect::default()),
                         footer: Cell::new(Rect::default()),
                     });
                 }
@@ -142,6 +149,35 @@ impl App {
     pub(crate) fn close_terminal(&mut self) {
         self.modals.pop(Modal::Terminal);
         self.terminal = None;
+    }
+
+    /// Whether a session exists but its window is minimized (T13.1): the
+    /// terminal state is alive while `Modal::Terminal` is off the modal
+    /// stack. The PTY reader and the event loop's receiver do not depend on
+    /// the modal, so the child's output and exit keep being processed.
+    pub(crate) fn terminal_minimized(&self) -> bool {
+        self.terminal.is_some() && !self.modals.contains(Modal::Terminal)
+    }
+
+    /// Hides the window into the minimized line (T13.1): the modal comes off
+    /// the stack, the session stays alive. The key, paste and mouse dispatch
+    /// read the same stack, so everything outside the line now goes to the
+    /// main view as if no interactive window were open.
+    pub(crate) fn minimize_terminal(&mut self) {
+        self.modals.pop(Modal::Terminal);
+    }
+
+    /// Brings a minimized session back (T13.1): the modal returns to the
+    /// stack and the PTY is refit to the current screen, so the same session
+    /// reappears with its screen contents at the current terminal size. A
+    /// refused push (another modal is open) leaves the session minimized.
+    pub(crate) fn restore_terminal(&mut self) {
+        if !self.terminal_minimized() {
+            return;
+        }
+        if self.modals.push(Modal::Terminal) {
+            self.fit_terminal(self.layout.screen.get());
+        }
     }
 
     /// The child exited: the final screen stays up. A stale event after the
@@ -184,10 +220,19 @@ impl App {
         Action::None
     }
 
-    /// One mouse event for the terminal: the close button and the footer's
-    /// button close it, anything else goes to the child when it tracks the
-    /// mouse.
+    /// One mouse event for the terminal: the minimize button hides the window
+    /// into the minimized line, the close button and the footer's button
+    /// close it, anything else goes to the child when it tracks the mouse.
     pub(crate) fn terminal_mouse(&mut self, mouse: MouseEvent) -> Action {
+        // The minimize button's rect is computed live from the screen, like
+        // the renderer draws it (T13.1).
+        if self.terminal.is_some() {
+            let area = Modal::Terminal.area(self, self.layout.screen.get());
+            if left_click_in(&mouse, minimize_button_rect(area)) {
+                self.minimize_terminal();
+                return Action::None;
+            }
+        }
         let Some(terminal) = self.terminal.as_ref() else {
             return Action::None;
         };
@@ -218,7 +263,7 @@ impl App {
         }
     }
 
-    /// Whether the terminal modal is open.
+    /// Whether a terminal session exists, maximized or minimized (T13.1).
     #[cfg(any(test, feature = "test-support"))]
     pub fn terminal_open(&self) -> bool {
         self.terminal.is_some()

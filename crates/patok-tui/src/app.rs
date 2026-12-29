@@ -631,7 +631,8 @@ pub struct App {
     pub menu: MenuState,
     /// The interactive provider picker's state.
     pub interactive: InteractivePickerState,
-    /// The embedded provider terminal, while its modal is open.
+    /// The embedded provider terminal, while a session exists -- maximized or
+    /// minimized (T13.1).
     pub(crate) terminal: Option<TerminalState>,
     /// The add-task / edit-task dialog's state.
     pub dialog: DialogState,
@@ -999,11 +1000,17 @@ impl App {
     }
 
     /// Opens interactive mode: the `I` key, the m menu's Interactive entry
-    /// and the status bar's `I` chip all call it. It opens the provider
+    /// and the status bar's `I` chip all call it. While a session is
+    /// minimized (T13.1) it restores that session instead of opening the
+    /// picker, so no second session starts; otherwise it opens the provider
     /// picker, reading each provider's availability from the search path
     /// once; a refused push (another modal already open) is a no-op. Choosing
     /// a provider opens its terminal.
     pub(crate) fn open_interactive(&mut self) {
+        if self.terminal_minimized() {
+            self.restore_terminal();
+            return;
+        }
         if !self.modals.push(Modal::InteractivePicker) {
             return;
         }

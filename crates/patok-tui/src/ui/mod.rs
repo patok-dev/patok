@@ -12,7 +12,7 @@ mod status;
 mod tasks;
 
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::widgets::Block;
 
 use crate::app::App;
@@ -49,20 +49,39 @@ pub fn render(frame: &mut Frame, app: &App) {
     // inherits the base foreground. For the default theme both colours are
     // `Reset`, so this is a no-op.
     frame.render_widget(Block::new().style(base_style(app.theme())), frame.area());
-    // The pipeline rail: one line above the frames, drawn in every engine
-    // state. It carries the app status, the run mode, the pipeline and the
-    // session timer, and picks its detail from the terminal width alone.
-    let [rail, frames, status] = Layout::vertical([
-        Constraint::Length(RAIL_HEIGHT),
-        Constraint::Min(3),
-        Constraint::Length(1),
-    ])
-    .areas(frame.area());
+    // While the interactive session is minimized (T13.1) its window is one
+    // line directly above the status bar, and the rail and the two frames
+    // share the height that remains. The rows are carved by hand instead of
+    // trusting the constraint solver, which can squeeze a Length(1) row on
+    // tiny terminals; the line is always exactly one row at every size.
+    let (rail, frames, status, line) = if app.terminal_minimized() {
+        let a = frame.area();
+        let status_h = u16::from(a.height >= 2);
+        let line_h = u16::from(a.height >= 1);
+        let status = Rect::new(a.x, a.bottom() - status_h, a.width, status_h);
+        let line = Rect::new(a.x, status.y - line_h, a.width, line_h);
+        let above = Rect::new(a.x, a.y, a.width, line.y - a.y);
+        let [rail, frames] =
+            Layout::vertical([Constraint::Length(RAIL_HEIGHT), Constraint::Min(0)]).areas(above);
+        (rail, frames, status, Some(line))
+    } else {
+        // The pipeline rail: one line above the frames, drawn in every engine
+        // state. It carries the app status, the run mode, the pipeline and the
+        // session timer, and picks its detail from the terminal width alone.
+        let [rail, frames, status] = Layout::vertical([
+            Constraint::Length(RAIL_HEIGHT),
+            Constraint::Min(3),
+            Constraint::Length(1),
+        ])
+        .areas(frame.area());
+        (rail, frames, status, None)
+    };
     render_rail(frame, app, rail);
     // One merged view (T30.1): the agent output frame stacked above the task list
     // frame, sized by the frame focus — the focused frame takes all the free space,
     // the other shrinks to 5 content lines, or to a single line on a short
-    // terminal.
+    // terminal. The shrink or collapse follows the height that remains, so a
+    // minimized session's line is never grown into a frame.
     let [output, tasks] =
         Layout::vertical(frame_constraints(app.focus, frames.height)).areas(frames);
     app.layout.output_area.set(output);
@@ -81,6 +100,12 @@ pub fn render(frame: &mut Frame, app: &App) {
         line_only && app.focus == FrameFocus::Output,
     );
     frame.render_widget(status_widget(app, status), status);
+    // The minimized session's line after the frames and the status, so
+    // nothing from a zero-height frame overwrites it, and before the modals
+    // loop, so the other dialogs draw on top of it.
+    if let Some(line) = line {
+        dialogs::render_terminal_line(frame, app, line);
+    }
     // The open modals on top, the modal stack's order bottom first (finding
     // 20): the bottom layer is drawn first and the top modal -- the one that
     // wins keys and mouse -- ends on top. The key and mouse dispatch read

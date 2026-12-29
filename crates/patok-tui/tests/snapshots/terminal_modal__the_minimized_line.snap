@@ -1,0 +1,5 @@
+---
+source: crates/patok-tui/tests/terminal_modal.rs
+expression: line
+---
+─ Interactive | Claude ───────────────────────────────────────────────────────────────────── [ ↑ ] ─

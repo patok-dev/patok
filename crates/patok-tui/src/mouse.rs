@@ -9,7 +9,7 @@ use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use patok_core::event::Phase;
 
 use crate::app::{Action, App};
-use crate::hit::{chip_clicked, frame_at};
+use crate::hit::{chip_clicked, frame_at, left_click_in};
 use crate::modal::ModalLayer;
 use crate::view::FrameFocus;
 
@@ -60,8 +60,11 @@ impl App {
     /// or runs a discovery round,
     /// and the running Esc stop chip opens the stop dialog (T134.1) -- and a
     /// wheel step scrolls the frame the pointer is over, one line per step,
-    /// without moving the focus. Events outside both frames and open modals
-    /// change nothing. Every open modal handles its own mouse events and
+    /// without moving the focus. A minimized interactive session (T13.1)
+    /// shows as one line above the status bar: only its maximize button
+    /// reacts, restoring the same session, and every other event on the line
+    /// changes nothing. Events outside both frames and open modals change
+    /// nothing. Every open modal handles its own mouse events and
     /// swallows the rest, so nothing underneath reacts while it is open: the
     /// theme picker keeps its row hover and click behaviour (T43.1) and every
     /// modal's bottom-line buttons respond to a click on their rectangle with
@@ -76,6 +79,20 @@ impl App {
         // the render order read the same stack (finding 20).
         if let Some(modal) = self.modals.top() {
             return modal.on_mouse(self, mouse);
+        }
+        // A minimized session's line (T13.1): only its maximize button
+        // reacts, restoring the same session; every other event on the line
+        // does nothing, since `frame_at` returns `None` there and the status
+        // bar's chips sit on the row below. The `terminal_minimized` guard
+        // keeps a stale rect from a previous render from matching.
+        if self.terminal_minimized()
+            && self
+                .terminal
+                .as_ref()
+                .is_some_and(|terminal| left_click_in(&mouse, terminal.maximize.get()))
+        {
+            self.restore_terminal();
+            return Action::None;
         }
         let position = ratatui::layout::Position::new(mouse.column, mouse.row);
         let frame = frame_at(

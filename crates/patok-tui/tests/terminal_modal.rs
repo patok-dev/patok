@@ -1,8 +1,12 @@
-//! T2.3, T2.4, T4.1: the embedded terminal -- the picker's Enter opens a PTY-backed
+//! T2.3, T2.4, T4.1, T13.1: the embedded terminal -- the picker's Enter opens a PTY-backed
 //! modal in the project dir, keys, paste and mouse reach the child, the modal
 //! spans the full width, the size follows the screen, and Ctrl+] closes it. An exited child keeps its screen
 //! with a close hint, the running footer hints that Esc reaches the child, and closing or dropping the app kills the child's whole
-//! process group. The children are `sh` stubs
+//! process group. T13.1 adds the minimizable window: the title row's `[ ↓ ]`
+//! button hides it into a one-line `Interactive | <provider>` bar above the
+//! status bar without ending the session, the line's `[ ↑ ]` button (or `I`,
+//! or the menu entry) restores the same session, and while minimized every
+//! input goes to the main view. The children are `sh` stubs
 //! on a tempdir search path, so no result depends on the host.
 
 mod support;
@@ -12,7 +16,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
-use patok_tui::{Action, App, Modal, PtyEvent, terminal_area};
+use patok_tui::{Action, App, FrameFocus, Modal, PtyEvent, close_button_rect, terminal_area};
 use ratatui::layout::Rect;
 use tempfile::TempDir;
 use tokio::sync::mpsc::Receiver;
@@ -370,4 +374,351 @@ async fn dropping_the_app_kills_the_process_group() {
     drop(app);
     assert!(gone(&leader).await, "leader {leader} survived");
     assert!(gone(&bg).await, "background {bg} survived");
+}
+
+/// Minimizes the open terminal through its title-row `[ ↓ ]` button (T13.1):
+/// draws so the screen rect is recorded, then clicks the seven columns
+/// immediately left of the close button.
+fn minimize(app: &mut App, width: u16, height: u16) {
+    draw(app, width, height);
+    let close = close_button_rect(terminal_area(Rect::new(0, 0, width, height)));
+    app.on_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        close.x.saturating_sub(7),
+        close.y,
+    ));
+}
+
+/// Restores a minimized terminal through its line's `[ ↑ ]` button (T13.1):
+/// draws so the button's rect is recorded, then clicks it. The line sits on
+/// row `height - 2` and the button at the line's right end.
+fn maximize(app: &mut App, width: u16, height: u16) {
+    draw(app, width, height);
+    app.on_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        width.saturating_sub(6),
+        height.saturating_sub(2),
+    ));
+}
+
+/// The pid a stub printed after `tag=` on its own line.
+fn printed_pid(app: &App, tag: &str) -> String {
+    let contents = app.terminal_contents().unwrap();
+    let line = contents
+        .lines()
+        .find(|l| l.starts_with(tag))
+        .unwrap_or_else(|| panic!("no {tag} line in {contents:?}"));
+    value(line, tag)
+}
+
+#[tokio::test]
+async fn minimize_and_maximize_keep_the_same_session() {
+    let mut f = open(r#"echo "pid=$$"; exec cat"#);
+    wait_for(&f.app, &mut f.rx, |c| c.contains("pid=")).await;
+    let pid = printed_pid(&f.app, "pid=");
+    assert!(alive(&pid));
+
+    minimize(&mut f.app, 100, 30);
+    assert!(f.app.open_modals().is_empty(), "the window is not a modal");
+    assert!(f.app.terminal_open(), "the session survives");
+    assert!(alive(&pid), "the child is not killed by the minimize");
+
+    maximize(&mut f.app, 100, 30);
+    assert_eq!(f.app.open_modals(), vec![Modal::Terminal]);
+    let contents = f.app.terminal_contents().unwrap();
+    assert!(
+        contents.contains(&format!("pid={pid}")),
+        "the same session comes back: {contents:?}"
+    );
+    assert!(alive(&pid));
+}
+
+#[tokio::test]
+async fn output_keeps_arriving_while_minimized_and_restore_resizes() {
+    let mut f = open("sleep 0.3; echo late; exec cat");
+    minimize(&mut f.app, 100, 30);
+    // Printed after the minimize: the hidden session's output is still
+    // processed.
+    wait_for(&f.app, &mut f.rx, |c| c.contains("late")).await;
+    assert!(f.app.open_modals().is_empty());
+
+    draw(&f.app, 80, 24);
+    maximize(&mut f.app, 80, 24);
+    assert_eq!(f.app.open_modals(), vec![Modal::Terminal]);
+    // Resized to the current terminal size on the restore.
+    assert_eq!(f.app.terminal_size(), Some((19, 78)));
+}
+
+#[tokio::test]
+async fn the_minimized_line_is_exactly_one_row_at_every_size() {
+    let mut f = open("exec cat");
+    minimize(&mut f.app, 100, 30);
+    for height in 1..=40u16 {
+        for width in [1u16, 6, 9, 20, 100] {
+            for focus in [FrameFocus::Output, FrameFocus::Tasks] {
+                f.app.focus = focus;
+                // No panic at any size is itself the assertion for the
+                // narrow widths.
+                let screen = draw(&f.app, width, height);
+                let rows: Vec<&str> = screen.split('\n').collect();
+                assert_eq!(rows.len(), usize::from(height));
+                if width != 100 {
+                    continue;
+                }
+                let titled: Vec<usize> = rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, row)| row.contains("Interactive | Claude"))
+                    .map(|(index, _)| index)
+                    .collect();
+                assert_eq!(titled.len(), 1, "h={height} {focus:?}: {screen}");
+                let line_row = if height == 1 { 0 } else { height - 2 };
+                assert_eq!(
+                    titled[0],
+                    usize::from(line_row),
+                    "h={height} {focus:?}: {screen}"
+                );
+                let line = rows[usize::from(line_row)];
+                assert!(line.contains("[ ↑ ]"), "h={height}: {line:?}");
+                // The short name, never the harness name.
+                assert!(!line.contains("Claude Code"), "h={height}: {line:?}");
+                if height >= 3 {
+                    // The rail, the line and the status bar take three rows;
+                    // the two frames share what remains.
+                    assert_eq!(
+                        f.app.layout.output_area.get().height
+                            + f.app.layout.tasks_area.get().height,
+                        height - 3,
+                        "h={height} {focus:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_unfocused_frame_collapses_from_the_height_left_beside_the_line() {
+    // No session at 80x21: the frames keep the full height and the unfocused
+    // one shrinks to its 7 rows.
+    let mut plain = app_in("/home/user/demo");
+    plain.focus = FrameFocus::Output;
+    draw(&plain, 80, 21);
+    assert_eq!(plain.layout.tasks_area.get().height, 7);
+
+    // Minimized, the line takes one more row and the remaining height
+    // collapses the unfocused frame to a single line.
+    let mut f = open("exec cat");
+    minimize(&mut f.app, 100, 30);
+    f.app.focus = FrameFocus::Output;
+    draw(&f.app, 80, 21);
+    assert_eq!(f.app.layout.tasks_area.get().height, 1);
+    assert!(f.app.open_modals().is_empty());
+    assert!(f.app.terminal_open());
+}
+
+#[tokio::test]
+async fn input_goes_to_the_main_view_while_minimized() {
+    let mut f = open(r"printf '\033[?1000h\033[?1006h'; exec cat");
+    // Wait for the mouse-tracking mode switch to be parsed, then draw to
+    // record the rects.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    while f.rx.try_recv().is_ok() {}
+    minimize(&mut f.app, 100, 30);
+    draw(&f.app, 100, 30);
+
+    // Tab switches only between the two frames and never focuses or
+    // restores the line.
+    let before = f.app.focus;
+    press(&mut f.app, KeyCode::Tab);
+    assert_ne!(f.app.focus, before);
+    press(&mut f.app, KeyCode::Tab);
+    assert_eq!(f.app.focus, before);
+    assert!(f.app.open_modals().is_empty());
+    assert!(f.app.terminal_open());
+
+    // Typed keys, paste, clicks and wheel steps outside the line reach the
+    // main view, never the child -- even with the child tracking the mouse.
+    type_str(&mut f.app, "ping");
+    f.app.on_paste("pasted");
+    f.app
+        .on_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 10, 5));
+    f.app.on_mouse(mouse(MouseEventKind::ScrollDown, 10, 5));
+    f.app.on_mouse(mouse(MouseEventKind::ScrollUp, 10, 5));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    while f.rx.try_recv().is_ok() {}
+    let contents = f.app.terminal_contents().unwrap_or_default();
+    assert!(!contents.contains("ping"), "{contents:?}");
+    assert!(!contents.contains("pasted"), "{contents:?}");
+    assert!(!contents.contains("[<"), "{contents:?}");
+    assert!(f.app.terminal_open());
+
+    // The other dialogs open and work as usual over the minimized line.
+    press(&mut f.app, KeyCode::Char('m'));
+    assert!(f.app.menu_open());
+    press(&mut f.app, KeyCode::Esc);
+    assert!(!f.app.menu_open());
+    assert!(f.app.open_modals().is_empty());
+    assert!(f.app.terminal_open());
+
+    // A click on the line away from the button changes nothing.
+    let focus = f.app.focus;
+    f.app
+        .on_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 10, 28));
+    assert_eq!(f.app.focus, focus);
+    assert!(f.app.open_modals().is_empty());
+    assert!(f.app.terminal_open());
+}
+
+#[tokio::test]
+async fn reopening_interactive_restores_the_minimized_session() {
+    let mut f = open(r#"echo "pid=$$"; exec cat"#);
+    wait_for(&f.app, &mut f.rx, |c| c.contains("pid=")).await;
+    let pid = printed_pid(&f.app, "pid=");
+
+    // The I key.
+    minimize(&mut f.app, 100, 30);
+    press(&mut f.app, KeyCode::Char('I'));
+    assert_eq!(f.app.open_modals(), vec![Modal::Terminal]);
+    assert!(!f.app.picker_open(), "no second picker");
+    assert!(
+        f.app
+            .terminal_contents()
+            .unwrap()
+            .contains(&format!("pid={pid}")),
+        "the same session"
+    );
+    assert!(
+        f.app.take_terminal_events().is_none(),
+        "no second session was spawned"
+    );
+
+    // The m menu's Interactive entry.
+    minimize(&mut f.app, 100, 30);
+    press(&mut f.app, KeyCode::Char('m'));
+    press(&mut f.app, KeyCode::Enter);
+    assert_eq!(f.app.open_modals(), vec![Modal::Terminal]);
+    assert!(!f.app.picker_open(), "no second picker");
+    assert!(
+        f.app
+            .terminal_contents()
+            .unwrap()
+            .contains(&format!("pid={pid}")),
+        "the same session"
+    );
+    assert!(
+        f.app.take_terminal_events().is_none(),
+        "no second session was spawned"
+    );
+    assert!(alive(&pid));
+}
+
+#[tokio::test]
+async fn a_child_that_exits_while_minimized_keeps_its_final_screen() {
+    let mut f = open("sleep 0.3; echo done; exit 3");
+    minimize(&mut f.app, 100, 30);
+    wait_exited(&mut f.app, &mut f.rx).await;
+    // `Exited` can arrive before the reader thread has parsed the last
+    // output, so poll the screen like the existing exited-child test does.
+    let mut contents = f.app.terminal_contents().unwrap_or_default();
+    for _ in 0..100 {
+        if contents.contains("done") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        contents = f.app.terminal_contents().unwrap_or_default();
+    }
+    assert!(contents.contains("done"), "{contents:?}");
+    assert!(f.app.terminal_exited());
+    assert!(f.app.open_modals().is_empty());
+
+    maximize(&mut f.app, 100, 30);
+    assert_eq!(f.app.open_modals(), vec![Modal::Terminal]);
+    let screen = draw(&f.app, 100, 30);
+    assert!(screen.contains("done"), "{screen}");
+    assert!(
+        screen.contains("[process exited (code 3)] — Ctrl+] to close"),
+        "{screen}"
+    );
+}
+
+#[tokio::test]
+async fn the_close_paths_still_end_the_session() {
+    // Ctrl+] in the maximized window, as before.
+    let mut f = open("exec cat");
+    minimize(&mut f.app, 100, 30);
+    maximize(&mut f.app, 100, 30);
+    assert_eq!(f.app.on_key(ctrl_bracket()), Action::None);
+    assert!(!f.app.terminal_open());
+    assert!(f.app.open_modals().is_empty());
+
+    // The close button in the maximized window, as before.
+    let mut f = open("exec cat");
+    minimize(&mut f.app, 100, 30);
+    maximize(&mut f.app, 100, 30);
+    draw(&f.app, 100, 30);
+    let close = close_button_rect(terminal_area(Rect::new(0, 0, 100, 30)));
+    f.app.on_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        close.x,
+        close.y,
+    ));
+    assert!(!f.app.terminal_open());
+    assert!(f.app.open_modals().is_empty());
+
+    // Ctrl+C while minimized detaches, exactly as from the main view; the
+    // driver ends the child, not the key handler.
+    let mut f = open("exec cat");
+    minimize(&mut f.app, 100, 30);
+    assert_eq!(support::ctrl(&mut f.app, 'c'), Action::Detach);
+    assert!(f.app.terminal_open());
+    assert!(f.app.open_modals().is_empty());
+}
+
+#[tokio::test]
+async fn dropping_the_app_with_a_minimized_session_kills_the_process_group() {
+    let mut f = open(GROUP_STUB);
+    let (leader, bg) = group_pids(&mut f).await;
+    minimize(&mut f.app, 100, 30);
+    assert!(alive(&bg));
+    assert!(f.app.open_modals().is_empty());
+    let Fixture { app, rx: _rx, .. } = f;
+    drop(app);
+    assert!(gone(&leader).await, "leader {leader} survived");
+    assert!(gone(&bg).await, "background {bg} survived");
+}
+
+#[tokio::test]
+async fn the_title_row_shows_both_buttons_on_a_narrow_terminal() {
+    let mut f = open("exec cat");
+    f.app.fit_terminal(Rect::new(0, 0, 30, 20));
+    let screen = draw(&f.app, 30, 20);
+    let title_row = screen.split('\n').nth(1).expect("the title row");
+    assert!(title_row.contains("[ ↓ ]"), "{title_row:?}");
+    assert!(title_row.contains("[ x ]"), "{title_row:?}");
+}
+
+#[tokio::test]
+async fn the_title_row_and_the_minimized_line_render_their_buttons() {
+    let mut f = open("exec cat");
+    // The maximized window's title row: the harness name between the
+    // minimize and close buttons. Only the row is snapshotted, so temp paths
+    // and timers stay out.
+    let screen = draw(&f.app, 100, 30);
+    let title_row = screen
+        .split('\n')
+        .nth(1)
+        .expect("the title row")
+        .to_string();
+    insta::assert_snapshot!("the_maximized_title_row", title_row);
+
+    // The minimized line: the short-named title and the maximize button.
+    minimize(&mut f.app, 100, 30);
+    let screen = draw(&f.app, 100, 30);
+    let line = screen
+        .split('\n')
+        .nth(28)
+        .expect("the minimized line row")
+        .to_string();
+    insta::assert_snapshot!("the_minimized_line", line);
 }
