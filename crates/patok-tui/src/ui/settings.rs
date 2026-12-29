@@ -16,7 +16,10 @@ use super::modal::{ModalTitle, render_modal_frame};
 use crate::agents::{ROLES, role_agents};
 use crate::app::App;
 use crate::modal::{Modal, ModalLayer};
-use crate::overlay::{Entry, FieldKind, Row, SECTIONS, SETTINGS_CHOICES, StatusLevel};
+use crate::overlay::{
+    Entry, FieldKind, PROFILE_DELETE_CHOICES, ProfileNameKind, Row, SECTIONS, SETTINGS_CHOICES,
+    StatusLevel,
+};
 use crate::theme::Theme;
 
 /// The settings overlay rect: Large --
@@ -139,20 +142,35 @@ pub(crate) fn render_settings_overlay(frame: &mut Frame, app: &App) {
     // the Close button on the right, in the shared footer renderer.
     app.overlay.footer.set(footer);
     // A role row opens its dialog; overridden rows are read-only; the
-    // Profile row switches the selected profile with Left/Right (T8.3).
+    // Profile row switches the selected profile with Left/Right (T8.3) and
+    // creates, renames and deletes profiles with n/r/d (T8.4).
+    let profile_hint;
     let edit = match app.overlay.focused() {
         Entry::Row(row) if matches!(row.kind, FieldKind::Role(_)) => "Enter/Space agents",
         Entry::Row(row) if app.override_source(row.schema, row.key).is_some() => "read-only",
-        Entry::Row(row) if matches!(row.kind, FieldKind::Profile) => "←→ switch profile",
+        Entry::Row(row) if matches!(row.kind, FieldKind::Profile) => {
+            // `r` and `d` act on the selected profile, so they are offered
+            // only while one is selected; `default` is fixed (T8.4).
+            profile_hint = if app.profile.is_some() {
+                "←→ switch profile · n new · r rename · d delete"
+            } else {
+                "←→ switch profile · n new"
+            };
+            profile_hint
+        }
         _ => "Enter/Space edit",
     };
-    render_modal_footer(
-        frame,
-        footer,
-        &["↑↓ move", edit, "←→ fold/cycle"],
-        &Modal::Overlay.buttons(app),
-        theme,
-    );
+    // Hints that do not fit the zone left of the buttons are dropped whole
+    // (the shared tail-drop), never clipped mid-word -- the same fitting the
+    // role dialog's footer applies.
+    let buttons = Modal::Overlay.buttons(app);
+    let used: u16 = crate::hit::footer_button_rects(footer, &buttons)
+        .iter()
+        .map(|rect| rect.width)
+        .sum();
+    let hint_width = usize::from(footer.width.saturating_sub(used + 2));
+    let hints = super::common::fitted_hints(&["↑↓ move", edit, "←→ fold/cycle"], hint_width);
+    render_modal_footer(frame, footer, &hints, &buttons, theme);
 }
 
 /// The settings overlay's help box (T85.1): a bordered box titled with the
@@ -203,6 +221,96 @@ pub(crate) fn render_settings_confirm(frame: &mut Frame, app: &App) {
     app.overlay.confirm_close.set(rects.close);
     app.overlay.confirm_body.set(rects.body);
     app.overlay.confirm_footer.set(rects.footer);
+}
+
+/// The profile name dialog's rect (T8.4): a small centered modal, at least 54
+/// columns wide and 7 rows tall (the border, the Name label, the input line,
+/// the status line and the footer), clamped to the screen.
+pub(crate) fn profile_name_area(screen: Rect) -> Rect {
+    let width = (screen.width * 3 / 5).max(54).min(screen.width);
+    let height = 7.min(screen.height);
+    crate::geom::centered(screen, width, height)
+}
+
+/// The profile name dialog (T8.4): a centered modal titled "New profile" or
+/// "Rename profile <name>", a Name label, the text buffer with the block
+/// cursor (its head clipped on a narrow modal so the cursor stays inside),
+/// the dialog's status line (a validation error) and the bottom line's
+/// Confirm and Cancel buttons. Records the rects its mouse hit-testing reads.
+pub(crate) fn render_profile_name(frame: &mut Frame, app: &App) {
+    let Some(dialog) = app.overlay.profile_name.as_ref() else {
+        return;
+    };
+    let theme = app.theme();
+    let area = Modal::ProfileName.area(app, frame.area());
+    let title = match &dialog.kind {
+        ProfileNameKind::Add => " New profile ".to_string(),
+        ProfileNameKind::Rename { from } => format!(" Rename profile {from} "),
+    };
+    let chrome = render_modal_frame(frame, theme, area, ModalTitle::Centered(&title));
+    dialog.close.set(chrome.close);
+    let inner = chrome.inner;
+    let [label, input, status, footer] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(1),
+    ])
+    .areas(inner);
+    frame.render_widget(
+        Paragraph::new(Line::styled("Name", Style::new().fg(theme.muted_text))),
+        label,
+    );
+    // The buffer with the block cursor at its end, the overlay editor's
+    // cursor style (T138.1); a narrow modal clips the buffer's head so the
+    // cursor stays inside the right edge.
+    let avail = usize::from(input.width).saturating_sub(2).max(1);
+    let skip = dialog.buffer.chars().count().saturating_sub(avail);
+    let shown: String = dialog.buffer.chars().skip(skip).collect();
+    let spans = vec![
+        Span::raw("› "),
+        Span::raw(shown),
+        Span::styled(
+            " ",
+            Style::new()
+                .fg(theme.highlighted_text)
+                .add_modifier(Modifier::REVERSED),
+        ),
+    ];
+    frame.render_widget(Paragraph::new(Line::from(spans)), input);
+    if let Some(text) = &dialog.status {
+        frame.render_widget(
+            Paragraph::new(Line::styled(
+                text.clone(),
+                Style::new().fg(theme.highlighted_text),
+            )),
+            status,
+        );
+    }
+    dialog.footer.set(footer);
+    render_modal_footer(frame, footer, &[], &Modal::ProfileName.buttons(app), theme);
+}
+
+/// The profile delete confirmation (T8.4): a centered "Delete profile <name>"
+/// choice dialog over the shared renderer, like the delete-task dialog;
+/// records the rects its mouse hit-testing reads.
+pub(crate) fn render_profile_delete(frame: &mut Frame, app: &App) {
+    let Some(dialog) = app.overlay.profile_delete.as_ref() else {
+        return;
+    };
+    let title = format!(" Delete profile {} ", dialog.name);
+    let rects = super::choice::render_choice_dialog(
+        frame,
+        app.theme(),
+        &title,
+        &PROFILE_DELETE_CHOICES,
+        dialog.selected,
+        Modal::ProfileDelete.area(app, frame.area()),
+        &Modal::ProfileDelete.buttons(app),
+    );
+    dialog.close.set(rects.close);
+    dialog.body.set(rects.body);
+    dialog.footer.set(rects.footer);
 }
 
 /// One overlay row as a rendered line: section headers carry the collapse marker,

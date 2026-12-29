@@ -101,9 +101,15 @@ The Agents section's first row is **Profile**, showing the selected profile as `
 (`‹ default ›` when unset). Left/Right (or h/l) cycle `default` followed by every defined
 profile, wrapping, and switch at once through the engine's profile command -- not as a
 draft, so with unsaved changes the switch is refused with "Save or discard the drafted
-changes first", and an overridden `profile` key makes the row read-only. After a switch the
-role rows show the newly effective values, and edits made while a non-default profile is
-selected are saved into that profile.
+changes first", and an overridden `profile` key makes the row read-only. `n` opens a name
+entry to add a profile, `r` renames the selected one (the entry is pre-filled and confirmed
+with Enter) and `d` deletes it after a confirmation dialog; all three act at once through
+the same engine command and are refused the same way, with engine rejections shown on the
+status line. `default` is fixed: it cannot be renamed or deleted. A new profile copies the
+current effective settings and becomes selected, and deleting the selected profile returns
+to `default`. A profile defined in a file patok does not write cannot be renamed or
+deleted; the refusal names the file. After a switch the role rows show the newly effective
+values, and edits made while a non-default profile is selected are saved into that profile.
 
 | Harness     | Model selection | Discovery                |
 | ----------- | --------------- | ------------------------ |

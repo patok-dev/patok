@@ -414,6 +414,103 @@ pub const SETTINGS_CHOICES: [SettingsChoice; 3] = [
     SettingsChoice::Cancel,
 ];
 
+/// What the profile name dialog confirms (T8.4): adding a new profile, or
+/// renaming the profile captured when the dialog opened -- the target name is
+/// captured at open time, not read at confirm time, because the selected
+/// profile can change while the dialog is open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProfileNameKind {
+    /// Add a new profile with the buffer's name.
+    Add,
+    /// Rename the profile `from` to the buffer's name.
+    Rename { from: String },
+}
+
+/// The profile name dialog's state (T8.4): what confirming does, the name
+/// buffer (a rename pre-fills the current name), a one-line error message and
+/// the rects its mouse hit-testing reads. Whether it is open lives on the
+/// modal stack (`Modal::ProfileName`); the overlay owns this state, like the
+/// role dialog's.
+pub struct ProfileNameDialog {
+    /// What Enter confirms.
+    pub kind: ProfileNameKind,
+    /// The name buffer being edited.
+    pub buffer: String,
+    /// A one-line message inside the dialog (a validation error); the dialog
+    /// stays open while it shows.
+    pub status: Option<String>,
+    /// The dialog's close button rect at the last render; a click on it runs
+    /// the dialog's Esc key.
+    pub close: Cell<Rect>,
+    /// The dialog's bottom line rect at the last render; its buttons' mouse
+    /// hit-testing reads it.
+    pub footer: Cell<Rect>,
+}
+
+/// The profile delete confirmation's choices (T8.4), in render order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProfileDeleteChoice {
+    /// Delete the captured profile through the engine's profile command.
+    Delete,
+    /// Close the dialog; the profile stays.
+    Cancel,
+}
+
+impl ProfileDeleteChoice {
+    pub fn label(self) -> &'static str {
+        match self {
+            ProfileDeleteChoice::Delete => "Delete",
+            ProfileDeleteChoice::Cancel => "Cancel",
+        }
+    }
+
+    /// The one-line explanation rendered after the label.
+    pub fn detail(self) -> &'static str {
+        match self {
+            ProfileDeleteChoice::Delete => "remove the profile from the config file",
+            ProfileDeleteChoice::Cancel => "keep the profile",
+        }
+    }
+}
+
+/// The dialog's rows through the shared choice-dialog component; the trait
+/// only forwards to the inherent methods above.
+impl Choice for ProfileDeleteChoice {
+    fn label(&self) -> &'static str {
+        (*self).label()
+    }
+
+    fn detail(&self) -> &'static str {
+        (*self).detail()
+    }
+}
+
+/// The dialog's rows, top to bottom; the delete dialog's `selected` indexes
+/// this list. The default selection is the first row, Delete, like the
+/// delete-task dialog's.
+pub const PROFILE_DELETE_CHOICES: [ProfileDeleteChoice; 2] =
+    [ProfileDeleteChoice::Delete, ProfileDeleteChoice::Cancel];
+
+/// The profile delete confirmation's state (T8.4): the profile name captured
+/// when the dialog opened, the selected row and the rects its mouse
+/// hit-testing reads. Whether it is open lives on the modal stack
+/// (`Modal::ProfileDelete`); the overlay owns this state.
+pub struct ProfileDeleteDialog {
+    /// The profile Enter on Delete deletes, captured when the dialog opened.
+    pub name: String,
+    /// The selected row; indexes [`PROFILE_DELETE_CHOICES`].
+    pub selected: usize,
+    /// The dialog's close button rect at the last render; a click on it runs
+    /// the dialog's Esc key.
+    pub close: Cell<Rect>,
+    /// The dialog's choice rows' area rect at the last render; the row
+    /// hit-test splits it by row.
+    pub body: Cell<Rect>,
+    /// The dialog's bottom line rect at the last render; its buttons' mouse
+    /// hit-testing reads it.
+    pub footer: Cell<Rect>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatusLevel {
     Info,
@@ -474,6 +571,12 @@ pub struct SettingsOverlay {
     /// The open role dialog's state (SPEC section 8); whether it is open lives
     /// on the modal stack (`Modal::RoleDialog`).
     pub role_dialog: Option<RoleDialog>,
+    /// The open profile name dialog's state (T8.4); whether it is open lives
+    /// on the modal stack (`Modal::ProfileName`).
+    pub profile_name: Option<ProfileNameDialog>,
+    /// The open profile delete confirmation's state (T8.4); whether it is open
+    /// lives on the modal stack (`Modal::ProfileDelete`).
+    pub profile_delete: Option<ProfileDeleteDialog>,
     /// The dialog's selected row; indexes [`SETTINGS_CHOICES`].
     pub confirm_selected: usize,
     pub status: Option<(String, StatusLevel)>,
@@ -513,6 +616,8 @@ impl SettingsOverlay {
         self.editor = None;
         self.drafts.clear();
         self.role_dialog = None;
+        self.profile_name = None;
+        self.profile_delete = None;
         self.confirm_selected = 0;
         self.status = None;
         self.scroll.set(0);
@@ -525,6 +630,8 @@ impl SettingsOverlay {
         self.editor = None;
         self.drafts.clear();
         self.role_dialog = None;
+        self.profile_name = None;
+        self.profile_delete = None;
         self.confirm_selected = 0;
         self.status = None;
     }

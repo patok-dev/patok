@@ -1,6 +1,5 @@
 ---
 source: crates/patok-tui/tests/overlay.rs
-assertion_line: 2715
 expression: screen
 ---
 ─ Stopped ─ sprint ─ beta ─── [ R ] > [ P ] > [ B ] > [ R ]   [ D ] ────────────────────────────────
@@ -37,7 +36,7 @@ expression: screen
 │    ││                                                                                      ││    │
 │    │└──────────────────────────────────────────────────────────────────────────────────────┘│    │
 │    │engine 0.1.0 · shell 0.0.0                                                              │    │
-│    │ ↑↓ move · ←→ switch profile · ←→ fold/cycle                              [ Esc ] Close │    │
+│    │ ↑↓ move · ←→ switch profile · n new · r rename · d delete                [ Esc ] Close │    │
 │    └────────────────────────────────────────────────────────────────────────────────────────┘    │
 │                                                                                                  │
 │ a add · e edit · d delete · Enter start · ↑↓ select · HJKL move · Tab output                     │

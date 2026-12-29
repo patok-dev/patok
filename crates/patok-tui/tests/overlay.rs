@@ -2750,6 +2750,307 @@ fn a_config_changed_after_a_profile_switch_updates_the_role_rows() {
 }
 
 #[test]
+fn n_opens_the_name_dialog_and_enter_sends_the_add_command() {
+    let mut app = profile_app(&["alpha"], None);
+    focus_field(&mut app, "profile");
+    assert_eq!(press(&mut app, KeyCode::Char('n')), Action::None);
+    assert_eq!(app.open_modals(), vec![Modal::Overlay, Modal::ProfileName]);
+    // The dialog renders its title, the Name label and the empty buffer.
+    let screen = draw(&app, W, H);
+    assert!(screen.contains("New profile"), "{screen}");
+    assert!(screen.contains("Name"), "{screen}");
+    // Typing edits the buffer; Enter sends the add command and closes.
+    for c in ['b', 'e', 't', 'a'] {
+        assert_eq!(press(&mut app, KeyCode::Char(c)), Action::None);
+    }
+    assert_eq!(app.overlay.profile_name.as_ref().unwrap().buffer, "beta");
+    assert_eq!(
+        press(&mut app, KeyCode::Enter),
+        Action::Profile(ProfileAction::Add("beta".into()))
+    );
+    assert_eq!(app.open_modals(), vec![Modal::Overlay]);
+    assert!(app.overlay.profile_name.is_none());
+    // The engine accepts and broadcasts the new state; the app follows.
+    app.apply(EngineEvent::ProfilesChanged {
+        profiles: vec!["alpha".into(), "beta".into()],
+        active: Some("beta".into()),
+    });
+    assert_eq!(app.profile.as_deref(), Some("beta"));
+    assert_eq!(app.profiles, vec!["alpha".to_string(), "beta".to_string()]);
+}
+
+#[test]
+fn invalid_names_keep_the_name_dialog_open_with_the_error() {
+    let mut app = profile_app(&["alpha"], None);
+    focus_field(&mut app, "profile");
+    press(&mut app, KeyCode::Char('n'));
+    // An empty name is refused inside the dialog, which stays open.
+    assert_eq!(press(&mut app, KeyCode::Enter), Action::None);
+    assert!(app.open_modals().contains(&Modal::ProfileName));
+    assert_eq!(
+        app.overlay.profile_name.as_ref().unwrap().status.as_deref(),
+        Some("profile name cannot be empty")
+    );
+    // 'default' in any case is refused.
+    for c in "default".chars() {
+        press(&mut app, KeyCode::Char(c));
+    }
+    assert_eq!(press(&mut app, KeyCode::Enter), Action::None);
+    assert_eq!(
+        app.overlay.profile_name.as_ref().unwrap().status.as_deref(),
+        Some("profile name cannot be 'default'")
+    );
+    // An existing name is refused.
+    assert_eq!(ctrl(&mut app, 'u'), Action::None);
+    for c in "alpha".chars() {
+        press(&mut app, KeyCode::Char(c));
+    }
+    assert_eq!(press(&mut app, KeyCode::Enter), Action::None);
+    assert_eq!(
+        app.overlay.profile_name.as_ref().unwrap().status.as_deref(),
+        Some("profile name 'alpha' already exists")
+    );
+    assert!(app.open_modals().contains(&Modal::ProfileName));
+    // Esc cancels: the dialog closes and nothing was ever sent.
+    assert_eq!(press(&mut app, KeyCode::Esc), Action::None);
+    assert_eq!(app.open_modals(), vec![Modal::Overlay]);
+    assert!(app.overlay.profile_name.is_none());
+}
+
+#[test]
+fn r_prefills_the_name_and_rename_sends_the_command() {
+    let mut app = profile_app(&["alpha"], Some("alpha"));
+    focus_field(&mut app, "profile");
+    assert_eq!(press(&mut app, KeyCode::Char('r')), Action::None);
+    assert_eq!(app.open_modals(), vec![Modal::Overlay, Modal::ProfileName]);
+    // The buffer is pre-filled with the current name.
+    assert_eq!(app.overlay.profile_name.as_ref().unwrap().buffer, "alpha");
+    let screen = draw(&app, W, H);
+    assert!(screen.contains("Rename profile alpha"), "{screen}");
+    // Renaming to the unchanged name just closes and sends nothing.
+    assert_eq!(press(&mut app, KeyCode::Enter), Action::None);
+    assert_eq!(app.open_modals(), vec![Modal::Overlay]);
+    // A changed name sends the rename command for the captured target.
+    press(&mut app, KeyCode::Char('r'));
+    assert_eq!(ctrl(&mut app, 'u'), Action::None);
+    for c in "beta".chars() {
+        press(&mut app, KeyCode::Char(c));
+    }
+    assert_eq!(
+        press(&mut app, KeyCode::Enter),
+        Action::Profile(ProfileAction::Rename {
+            from: "alpha".into(),
+            to: "beta".into(),
+        })
+    );
+    assert_eq!(app.open_modals(), vec![Modal::Overlay]);
+}
+
+#[test]
+fn d_asks_for_confirmation_and_only_delete_sends_the_command() {
+    let mut app = profile_app(&["alpha"], Some("alpha"));
+    focus_field(&mut app, "profile");
+    assert_eq!(press(&mut app, KeyCode::Char('d')), Action::None);
+    assert_eq!(
+        app.open_modals(),
+        vec![Modal::Overlay, Modal::ProfileDelete]
+    );
+    // The dialog names the profile in its title.
+    let screen = draw(&app, W, H);
+    assert!(screen.contains("Delete profile alpha"), "{screen}");
+    // Esc and Cancel send nothing.
+    assert_eq!(press(&mut app, KeyCode::Esc), Action::None);
+    assert_eq!(app.open_modals(), vec![Modal::Overlay]);
+    press(&mut app, KeyCode::Char('d'));
+    press(&mut app, KeyCode::Down);
+    assert_eq!(press(&mut app, KeyCode::Enter), Action::None);
+    assert_eq!(app.open_modals(), vec![Modal::Overlay]);
+    // Enter on the default selection (Delete) sends the delete command for
+    // the captured name.
+    press(&mut app, KeyCode::Char('d'));
+    assert_eq!(
+        press(&mut app, KeyCode::Enter),
+        Action::Profile(ProfileAction::Delete("alpha".into()))
+    );
+    assert_eq!(app.open_modals(), vec![Modal::Overlay]);
+    assert!(app.overlay.profile_delete.is_none());
+}
+
+#[test]
+fn the_delete_confirmation_mouse_works_like_the_delete_task_dialog() {
+    let mut app = profile_app(&["alpha"], Some("alpha"));
+    focus_field(&mut app, "profile");
+    press(&mut app, KeyCode::Char('d'));
+    let _ = draw(&app, W, H);
+    let dialog = app.overlay.profile_delete.as_ref().unwrap();
+    let body = dialog.body.get();
+    // A click on the Cancel row selects it and runs its Enter: nothing sent.
+    assert_eq!(app.on_mouse(click(body.x + 2, body.y + 1)), Action::None);
+    assert_eq!(app.open_modals(), vec![Modal::Overlay]);
+    // A click on the Delete row sends the delete command.
+    press(&mut app, KeyCode::Char('d'));
+    let _ = draw(&app, W, H);
+    let body = app.overlay.profile_delete.as_ref().unwrap().body.get();
+    assert_eq!(
+        app.on_mouse(click(body.x + 2, body.y)),
+        Action::Profile(ProfileAction::Delete("alpha".into()))
+    );
+    // The title row's [x] cancels too.
+    press(&mut app, KeyCode::Char('d'));
+    let _ = draw(&app, W, H);
+    let close = app.overlay.profile_delete.as_ref().unwrap().close.get();
+    assert_eq!(app.on_mouse(click(close.x + 3, close.y)), Action::None);
+    assert_eq!(app.open_modals(), vec![Modal::Overlay]);
+}
+
+#[test]
+fn default_refuses_rename_and_delete_with_a_message() {
+    let mut app = profile_app(&["alpha"], None);
+    focus_field(&mut app, "profile");
+    assert_eq!(press(&mut app, KeyCode::Char('r')), Action::None);
+    assert_eq!(
+        app.overlay
+            .status
+            .as_ref()
+            .map(|(text, level)| (text.as_str(), *level)),
+        Some((
+            "The default profile cannot be renamed",
+            patok_tui::StatusLevel::Info
+        ))
+    );
+    assert!(!app.open_modals().contains(&Modal::ProfileName));
+    assert_eq!(press(&mut app, KeyCode::Char('d')), Action::None);
+    assert_eq!(
+        app.overlay
+            .status
+            .as_ref()
+            .map(|(text, level)| (text.as_str(), *level)),
+        Some((
+            "The default profile cannot be deleted",
+            patok_tui::StatusLevel::Info
+        ))
+    );
+    assert!(!app.open_modals().contains(&Modal::ProfileDelete));
+    // `n` still opens the name dialog on `default`.
+    assert_eq!(press(&mut app, KeyCode::Char('n')), Action::None);
+    assert!(app.open_modals().contains(&Modal::ProfileName));
+    press(&mut app, KeyCode::Esc);
+}
+
+#[test]
+fn drafts_refuse_all_three_profile_keys() {
+    let mut app = profile_app(&["alpha"], Some("alpha"));
+    // Draft a change on another row first.
+    focus_field(&mut app, "plan_enabled");
+    press(&mut app, KeyCode::Enter);
+    assert!(app.overlay.dirty());
+    focus_field(&mut app, "profile");
+    for c in ['n', 'r', 'd'] {
+        assert_eq!(press(&mut app, KeyCode::Char(c)), Action::None, "{c}");
+        assert_eq!(
+            app.overlay
+                .status
+                .as_ref()
+                .map(|(text, level)| (text.as_str(), *level)),
+            Some((
+                "Save or discard the drafted changes first",
+                patok_tui::StatusLevel::Info
+            )),
+            "{c}"
+        );
+        assert_eq!(app.open_modals(), vec![Modal::Overlay], "{c}");
+    }
+}
+
+#[test]
+fn an_overridden_profile_row_refuses_all_three_keys() {
+    let mut app = App::new(
+        support::snapshot(TASKS)
+            .provider("claude")
+            .settings(readout())
+            .profiles(&["alpha"])
+            .profile(Some("alpha"))
+            .overrides(BTreeMap::from([(
+                "profile".to_string(),
+                "patok.config.toml".to_string(),
+            )]))
+            .build(),
+        "0.1.0".into(),
+    );
+    assert_eq!(press(&mut app, KeyCode::Char('?')), Action::None);
+    focus_field(&mut app, "profile");
+    for c in ['n', 'r', 'd'] {
+        assert_eq!(press(&mut app, KeyCode::Char(c)), Action::None, "{c}");
+        assert_eq!(app.open_modals(), vec![Modal::Overlay], "{c}");
+    }
+    assert_eq!(app.overlay.status, None);
+}
+
+#[test]
+fn an_override_arriving_while_a_dialog_is_open_refuses_the_confirm() {
+    let override_event = || EngineEvent::OverridesChanged {
+        overrides: BTreeMap::from([("profile".to_string(), "patok.config.toml".to_string())]),
+    };
+    // The name dialog: confirming sends nothing, closes and shows the message.
+    let mut app = profile_app(&["alpha"], None);
+    focus_field(&mut app, "profile");
+    press(&mut app, KeyCode::Char('n'));
+    for c in "beta".chars() {
+        press(&mut app, KeyCode::Char(c));
+    }
+    app.apply(override_event());
+    assert_eq!(press(&mut app, KeyCode::Enter), Action::None);
+    assert_eq!(app.open_modals(), vec![Modal::Overlay]);
+    assert_eq!(
+        app.overlay
+            .status
+            .as_ref()
+            .map(|(text, level)| (text.as_str(), *level)),
+        Some((
+            "profile is set by an override and cannot be changed",
+            patok_tui::StatusLevel::Error
+        ))
+    );
+    // The delete confirmation behaves the same.
+    let mut app = profile_app(&["alpha"], Some("alpha"));
+    focus_field(&mut app, "profile");
+    press(&mut app, KeyCode::Char('d'));
+    app.apply(override_event());
+    assert_eq!(press(&mut app, KeyCode::Enter), Action::None);
+    assert_eq!(app.open_modals(), vec![Modal::Overlay]);
+    assert_eq!(
+        app.overlay
+            .status
+            .as_ref()
+            .map(|(text, level)| (text.as_str(), *level)),
+        Some((
+            "profile is set by an override and cannot be changed",
+            patok_tui::StatusLevel::Error
+        ))
+    );
+}
+
+#[test]
+fn the_profile_dialogs_render() {
+    let mut app = profile_app(&["alpha"], Some("alpha"));
+    focus_field(&mut app, "profile");
+    press(&mut app, KeyCode::Char('n'));
+    for c in "bet".chars() {
+        press(&mut app, KeyCode::Char(c));
+    }
+    let screen = draw(&app, W, H);
+    insta::assert_snapshot!(screen);
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char('r'));
+    let screen = draw(&app, W, H);
+    insta::assert_snapshot!(screen);
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char('d'));
+    let screen = draw(&app, W, H);
+    insta::assert_snapshot!(screen);
+}
+
+#[test]
 fn the_dialog_lists_each_agents_own_provider_and_model() {
     let mut app = open_with(with_extras("reviewer", &[("codex", "gpt-5"), ("vibe", "")]));
     open_dialog(&mut app, "reviewer_provider");
