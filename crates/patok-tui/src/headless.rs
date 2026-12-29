@@ -7,7 +7,7 @@ use std::io::Write;
 use crossterm::style::Stylize;
 use patok_core::event::{EngineEvent, Phase, TaskOutcome};
 use patok_core::output::{LineKind, OutLine};
-use patok_core::rejection::{BUILD_ALREADY_RUNNING, NO_PENDING_TASKS};
+use patok_core::rejection::{BUILD_ALREADY_RUNNING, NO_PENDING_TASKS, NO_TASK_FILE};
 use patok_proto::engine_client::EngineClient;
 use patok_proto::{StartBuild, command_request};
 use tokio_util::sync::CancellationToken;
@@ -200,8 +200,10 @@ pub async fn run_until<W: Write>(
 ///
 /// With a `profile`, the StartBuild goes out even when the store is already all
 /// done: the engine validates the profile name before it looks for a pending
-/// task, so an unknown name is still refused, and the "no pending tasks"
-/// rejection of a valid name reads as [`HeadlessOutcome::Completed`].
+/// task, so an unknown name is still refused. A valid name reads as
+/// [`HeadlessOutcome::Completed`] when there is no task file, or when there is
+/// nothing pending and every entry is done; an unfinished entry such as a
+/// malformed line reads as [`HeadlessOutcome::Failed`].
 async fn advance(
     client: &mut EngineClient<Channel>,
     app: &App,
@@ -260,13 +262,17 @@ async fn advance(
             if profile.is_none() {
                 // Without the option the behaviour is unchanged.
                 Some(HeadlessOutcome::Failed(error))
-            } else if error.starts_with(NO_PENDING_TASKS) {
-                // The engine validated the profile name and then found
-                // nothing to run. Its answer comes from the task file as
-                // it is now, so it is the one to trust even when the
-                // attached snapshot still lists pending tasks (a deleted
-                // file leaves the in-memory queue stale).
+            } else if error.starts_with(NO_TASK_FILE) {
+                // Nothing to run, whatever the (possibly stale) queue still lists.
                 Some(HeadlessOutcome::Completed)
+            } else if error.starts_with(NO_PENDING_TASKS) {
+                // The file was read, so the attach reconciled the queue with it:
+                // anything unfinished is a line the engine cannot run.
+                if all_done(app, done) {
+                    Some(HeadlessOutcome::Completed)
+                } else {
+                    Some(HeadlessOutcome::Failed(error))
+                }
             } else if error == BUILD_ALREADY_RUNNING {
                 let name = profile.as_deref().unwrap_or_default();
                 Some(HeadlessOutcome::Busy(format!(

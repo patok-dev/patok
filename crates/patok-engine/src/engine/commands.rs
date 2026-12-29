@@ -1,6 +1,6 @@
 use patok_config::daemon_readout;
 use patok_core::event::{AgentRole, AgentSlot, EngineEvent, Snapshot};
-use patok_core::rejection::{BUILD_ALREADY_RUNNING, NO_PENDING_TASKS};
+use patok_core::rejection::{BUILD_ALREADY_RUNNING, NO_PENDING_TASKS, NO_TASK_FILE};
 use patok_providers::ProviderKind;
 use tokio_util::sync::CancellationToken;
 
@@ -155,16 +155,23 @@ impl Engine {
         cancel: CancellationToken,
     ) -> Result<(), String> {
         let path = self.inner.task_list.path();
+        // The rejection is decided here but only returned after
+        // `check_start`, so a busy engine still wins over it.
         let pending = match self.inner.task_list.next_pending() {
+            Ok(task) => task.ok_or_else(|| format!("{NO_PENDING_TASKS} in {TASK_FILE}")),
             // A headless --profile run: the profile name is already
-            // validated, and a missing task file is simply nothing
-            // pending. Every other read error still fails the start.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && ctx.profile_pinned() => None,
-            other => other.map_err(|e| format!("cannot read {}: {e}", path.display()))?,
+            // validated, and a missing task file gets its own rejection so
+            // the driver can tell it apart from a file that was read and
+            // holds nothing runnable. Every other read error still fails
+            // the start.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && ctx.profile_pinned() => {
+                Err(format!("{NO_TASK_FILE}: {TASK_FILE} does not exist"))
+            }
+            Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
         };
         let mut state = self.state();
         Self::check_start(&state, StartCommand::Build)?;
-        let task = pending.ok_or_else(|| format!("{NO_PENDING_TASKS} in {TASK_FILE}"))?;
+        let task = pending?;
 
         // Create both directories before any state changes, so a filesystem
         // failure rejects the start without leaving a half-started session.

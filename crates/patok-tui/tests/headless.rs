@@ -620,26 +620,75 @@ async fn a_valid_or_default_profile_with_no_task_file_completes() {
     finish(server, &engine).await;
 }
 
-/// R16.2: with the task file deleted under a live engine, the snapshot a
-/// run attaches to still lists the stale pending task, but the engine
-/// answers from the file as it is now: a profile run completes with no
-/// session.
+/// R16.3: an existing TASKS.md whose only unchecked line is malformed (no
+/// task ID) holds nothing the engine can run, but the line is still an
+/// unfinished entry in the attached snapshot: a profile run must fail
+/// exactly like the run without the option, not read as Completed. No
+/// session runs and the file is left byte-identical.
 #[tokio::test]
-async fn a_profile_run_completes_when_the_task_file_was_deleted() {
+async fn a_profile_run_with_only_a_malformed_line_fails_like_without_one() {
     let setup = setup();
     let tasks_path = setup.config.project_dir.join("TASKS.md");
-    std::fs::write(&tasks_path, "- [ ] T1.1: add hello\n").unwrap();
+    let contents = "- [x] T1.1: add hello\n- [ ] add feature\n";
+    std::fs::write(&tasks_path, contents).unwrap();
     project_config(&setup, PROFILE_PROJECT_CONFIG);
     let socket = setup.config.socket_path();
     let provider = MockProvider::new(vec![Step::Event(AgentEvent::Result { text: "ok".into() })]);
     let (engine, recorded) = configured_engine(&setup, provider);
     let server = tokio::spawn(patok_engine::serve(engine.clone()));
 
-    // The queue loads the pending task, then the file is removed: the
-    // attach keeps the stale queue when the file cannot be read.
+    // Without the option and with a valid profile name alike: the engine
+    // read the file and found nothing runnable, and the unfinished
+    // malformed line in the snapshot keeps the run from reading as
+    // Completed. run_headless does not stop the engine, so one server
+    // serves all three runs.
+    for profile in [None, Some("cheap"), Some("default")] {
+        let client = connect_retrying(&socket).await;
+        let (outcome, _buffer) = run_headless(client, false, profile).await;
+        assert_eq!(
+            outcome,
+            patok_tui::HeadlessOutcome::Failed("no pending tasks in TASKS.md".into()),
+            "profile {profile:?} on a file whose only unchecked line is malformed"
+        );
+    }
+    assert!(
+        recorded.sessions().is_empty(),
+        "no session may run: {:?}",
+        recorded.sessions()
+    );
+    assert_eq!(
+        std::fs::read_to_string(&tasks_path).unwrap(),
+        contents,
+        "the run must not rewrite the task file"
+    );
+
+    finish(server, &engine).await;
+}
+
+/// R16.2: with the task file deleted under a live engine, the snapshot a
+/// run attaches to still lists the stale pending task, but the engine
+/// answers from the file as it is now: a profile run completes with no
+/// session. The stale queue here also holds a malformed entry (an
+/// unchecked line with no task ID), which must not turn the run into a
+/// failure: the missing file is its own rejection, distinct from a file
+/// that was read and holds nothing runnable (R16.3).
+#[tokio::test]
+async fn a_profile_run_completes_when_the_task_file_was_deleted() {
+    let setup = setup();
+    let tasks_path = setup.config.project_dir.join("TASKS.md");
+    std::fs::write(&tasks_path, "- [ ] T1.1: add hello\n- [ ] add feature\n").unwrap();
+    project_config(&setup, PROFILE_PROJECT_CONFIG);
+    let socket = setup.config.socket_path();
+    let provider = MockProvider::new(vec![Step::Event(AgentEvent::Result { text: "ok".into() })]);
+    let (engine, recorded) = configured_engine(&setup, provider);
+    let server = tokio::spawn(patok_engine::serve(engine.clone()));
+
+    // The queue loads the pending task and the malformed line, then the
+    // file is removed: the attach keeps the stale queue when the file
+    // cannot be read.
     {
         let attachment = engine.attach().unwrap();
-        assert_eq!(attachment.snapshot.tasks.len(), 1);
+        assert_eq!(attachment.snapshot.tasks.len(), 2);
     }
     std::fs::remove_file(&tasks_path).unwrap();
 
