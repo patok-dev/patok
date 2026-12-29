@@ -97,6 +97,14 @@ another agent uses, and a duplicate picker or custom model choice is refused wit
 leaving the value unchanged. Saving goes to `config.local.toml`; a row whose value is
 overridden by the project file is read-only and names its source.
 
+The Agents section's first row is **Profile**, showing the selected profile as `‹ name ›`
+(`‹ default ›` when unset). Left/Right (or h/l) cycle `default` followed by every defined
+profile, wrapping, and switch at once through the engine's profile command -- not as a
+draft, so with unsaved changes the switch is refused with "Save or discard the drafted
+changes first", and an overridden `profile` key makes the row read-only. After a switch the
+role rows show the newly effective values, and edits made while a non-default profile is
+selected are saved into that profile.
+
 | Harness     | Model selection | Discovery                |
 | ----------- | --------------- | ------------------------ |
 | Claude Code | yes (`--model`) | the `initialize` request |

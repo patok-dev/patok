@@ -99,6 +99,12 @@ impl SnapshotBuilder {
         self
     }
 
+    /// The profile names defined across the config files (T8.3).
+    pub fn profiles(mut self, profiles: &[&str]) -> Self {
+        self.snapshot.profiles = profiles.iter().map(|s| s.to_string()).collect();
+        self
+    }
+
     pub fn build(self) -> Snapshot {
         self.snapshot
     }

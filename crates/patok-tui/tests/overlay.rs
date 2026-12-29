@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEventKind};
 use patok_config::{AgentEntry, ApplyTiming, SettingValue};
 use patok_core::event::{CatalogModel, EngineEvent, ModelCatalogStatus, ProviderCatalog};
+use patok_core::settings::ProfileAction;
 use patok_core::update::UpdateChannel;
 use patok_tui::{
     Action, App, Entry, FieldKind, Modal, SETTINGS_HELP_BESIDE_WIDTH, SETTINGS_HELP_PANEL_HEIGHT,
@@ -873,7 +874,11 @@ fn overlay_keys_do_not_leak_and_ctrl_c_detaches() {
 fn arrows_move_focus_and_pages_jump() {
     let mut app = open();
     assert_eq!(app.overlay.focused(), Entry::Header(0));
+    // Down once lands on the Profile row, twice on the first role row.
     press(&mut app, KeyCode::Down);
+    assert!(matches!(app.overlay.focused(), Entry::Row(row) if row.key == "profile"));
+    press(&mut app, KeyCode::Down);
+    assert!(matches!(app.overlay.focused(), Entry::Row(row) if row.key == "research_provider"));
     press(&mut app, KeyCode::Down);
     assert!(matches!(app.overlay.focused(), Entry::Row(row) if row.key == "planner_provider"));
     press(&mut app, KeyCode::Up);
@@ -1033,18 +1038,20 @@ fn assert_cursor_visible(app: &App, screen: &str, height: usize) {
 fn down_scrolls_only_once_the_cursor_is_four_rows_above_the_bottom() {
     let mut app = open();
     // At W = 100, H = 40 the modal's body is 28 rows; the help box under the
-    // list (T85.1) leaves the list 20 rows, and the expanded row model is 41
-    // rows (6 headers + 35 rows), so the bottom edge of the viewport is
-    // viewport row 19 and the 4-row margin sits at row 15.
+    // list (T85.1) leaves the list 20 rows, so the bottom edge of the viewport
+    // is viewport row 19 and the 4-row margin sits at row 15.
+    let height = 20usize;
+    let len = app.overlay.visible().len();
+    let max_scroll = len - height;
     let screen = draw(&app, W, H);
     assert_eq!(app.overlay.scroll.get(), 0);
-    assert_cursor_visible(&app, &screen, 20);
-    for focus in 1..=15 {
+    assert_cursor_visible(&app, &screen, height);
+    for focus in 1..=(height - 5) {
         press(&mut app, KeyCode::Down);
         let screen = draw(&app, W, H);
         assert_eq!(app.overlay.focus, focus);
         assert_eq!(app.overlay.scroll.get(), 0, "focus {focus}");
-        assert_cursor_visible(&app, &screen, 20);
+        assert_cursor_visible(&app, &screen, height);
     }
     // The view never moved: the body still starts at the first section header and
     // the rows past the viewport are still hidden.
@@ -1053,22 +1060,24 @@ fn down_scrolls_only_once_the_cursor_is_four_rows_above_the_bottom() {
     assert!(!screen.contains("Close settings"), "{screen}");
     // From the margin on, each Down advances the offset by one, keeping the
     // cursor exactly 4 rows above the bottom edge (viewport row 15).
-    for (focus, scroll) in (16..=36).map(|focus| (focus, focus - 15)) {
+    for (focus, scroll) in
+        ((height - 4)..=(max_scroll + height - 5)).map(|focus| (focus, focus - (height - 5)))
+    {
         press(&mut app, KeyCode::Down);
         let screen = draw(&app, W, H);
         assert_eq!(app.overlay.focus, focus);
         assert_eq!(app.overlay.scroll.get(), scroll, "focus {focus}");
-        assert_eq!(focus - scroll, 15);
-        assert_cursor_visible(&app, &screen, 20);
+        assert_eq!(focus - scroll, height - 5);
+        assert_cursor_visible(&app, &screen, height);
     }
-    // The list-end clamp: the offset stops at 21 and the cursor rides the last
-    // rows down to the bottom edge.
-    for focus in 37..=40 {
+    // The list-end clamp: the offset stops at its maximum and the cursor rides
+    // the last rows down to the bottom edge.
+    for focus in (max_scroll + height - 4)..len {
         press(&mut app, KeyCode::Down);
         let screen = draw(&app, W, H);
         assert_eq!(app.overlay.focus, focus);
-        assert_eq!(app.overlay.scroll.get(), 21, "focus {focus}");
-        assert_cursor_visible(&app, &screen, 20);
+        assert_eq!(app.overlay.scroll.get(), max_scroll, "focus {focus}");
+        assert_cursor_visible(&app, &screen, height);
     }
     assert!(draw(&app, W, H).contains("update channel"));
 }
@@ -1077,31 +1086,34 @@ fn down_scrolls_only_once_the_cursor_is_four_rows_above_the_bottom() {
 fn up_scrolls_only_once_the_cursor_is_four_rows_below_the_top() {
     let mut app = open();
     // Walk to the last row first, drawing every step; the offset ends at its
-    // maximum (21) with the last entry row in view.
-    for _ in 0..40 {
+    // maximum with the last entry row in view.
+    let height = 20usize;
+    let len = app.overlay.visible().len();
+    let max_scroll = len - height;
+    while app.overlay.focus < len - 1 {
         press(&mut app, KeyCode::Down);
         draw(&app, W, H);
     }
-    assert_eq!(app.overlay.focus, 40);
-    assert_eq!(app.overlay.scroll.get(), 21);
+    assert_eq!(app.overlay.focus, len - 1);
+    assert_eq!(app.overlay.scroll.get(), max_scroll);
     // Up from the bottom keeps the view stationary while the cursor has room:
     // it climbs from viewport row 19 down to 4 -- 4 rows below the top edge.
-    for focus in (25..=39).rev() {
+    for focus in (max_scroll + 4..len - 1).rev() {
         press(&mut app, KeyCode::Up);
         let screen = draw(&app, W, H);
         assert_eq!(app.overlay.focus, focus);
-        assert_eq!(app.overlay.scroll.get(), 21, "focus {focus}");
-        assert_cursor_visible(&app, &screen, 20);
+        assert_eq!(app.overlay.scroll.get(), max_scroll, "focus {focus}");
+        assert_cursor_visible(&app, &screen, height);
     }
     // Past the margin the offset decreases one row per Up press, keeping the
     // cursor exactly 4 rows below the top edge (viewport row 4).
-    for (focus, scroll) in (4..=24).rev().map(|focus| (focus, focus - 4)) {
+    for (focus, scroll) in (4..max_scroll + 4).rev().map(|focus| (focus, focus - 4)) {
         press(&mut app, KeyCode::Up);
         let screen = draw(&app, W, H);
         assert_eq!(app.overlay.focus, focus);
         assert_eq!(app.overlay.scroll.get(), scroll, "focus {focus}");
         assert_eq!(focus - scroll, 4);
-        assert_cursor_visible(&app, &screen, 20);
+        assert_cursor_visible(&app, &screen, height);
     }
     // The rest of the way up the offset is already 0 and the view stays put.
     for focus in (0..4).rev() {
@@ -1109,7 +1121,7 @@ fn up_scrolls_only_once_the_cursor_is_four_rows_below_the_top() {
         let screen = draw(&app, W, H);
         assert_eq!(app.overlay.focus, focus);
         assert_eq!(app.overlay.scroll.get(), 0, "focus {focus}");
-        assert_cursor_visible(&app, &screen, 20);
+        assert_cursor_visible(&app, &screen, height);
     }
     assert!(draw(&app, W, H).contains("▾ Agents"));
 }
@@ -1123,7 +1135,7 @@ fn hovering_the_bottom_row_scrolls_the_list_like_the_down_key() {
     let mut app = open();
     draw(&app, W, H);
     // At W = 100, H = 40 the help box under the list (T85.1) leaves the list
-    // 20 rows over the 41-row expanded model.
+    // 20 rows over the expanded model.
     let list = app.overlay.list.get();
     assert_eq!(list.height, 20);
     let len = app.overlay.visible().len();
@@ -1163,7 +1175,7 @@ fn hovering_the_bottom_row_scrolls_the_list_like_the_down_key() {
         assert!(app.overlay.focus - app.overlay.scroll.get() < usize::from(list.height));
     }
     assert_eq!(app.overlay.focus, len - 1);
-    assert_eq!(app.overlay.scroll.get(), 21);
+    assert_eq!(app.overlay.scroll.get(), len - usize::from(list.height));
 
     // The hovered row's selection marker is on screen at the walk's end.
     let screen = draw(&app, W, H);
@@ -1173,53 +1185,64 @@ fn hovering_the_bottom_row_scrolls_the_list_like_the_down_key() {
 #[test]
 fn the_margin_holds_with_sections_folded() {
     let mut app = open();
-    // Fold the Pipeline section: 28 visible rows in a 12-row list (the 20-row
-    // body of a full-screen modal at H = 24 minus the help box under it,
-    // T85.1), so the margin band is viewport rows 4..=7.
+    // Fold the Pipeline section: the visible rows fit a 12-row list (the
+    // 20-row body of a full-screen modal at H = 24 minus the help box under
+    // it, T85.1) with room to scroll, so the margin band is viewport rows
+    // 4..=7.
     focus_header(&mut app, 1);
     press(&mut app, KeyCode::Left);
     app.overlay.focus = 0;
     app.overlay.scroll.set(0);
+    let height = 12usize;
+    let len = app.overlay.visible().len();
+    let max_scroll = len - height;
+    // The visible index of a section header.
+    let header_at = |app: &App, index: usize| {
+        app.overlay
+            .visible()
+            .iter()
+            .position(|entry| *entry == Entry::Header(index))
+            .unwrap()
+    };
     let screen = draw(&app, W, 24);
     assert_eq!(app.overlay.scroll.get(), 0);
-    assert_cursor_visible(&app, &screen, 12);
-    for focus in 1..=7 {
+    assert_cursor_visible(&app, &screen, height);
+    for focus in 1..=(height - 5) {
         press(&mut app, KeyCode::Down);
         let screen = draw(&app, W, 24);
         assert_eq!(app.overlay.focus, focus);
         assert_eq!(app.overlay.scroll.get(), 0, "focus {focus}");
-        assert_cursor_visible(&app, &screen, 12);
+        assert_cursor_visible(&app, &screen, height);
     }
-    // The band ends on the Timeouts header: the folded Pipeline left the
-    // Agents section longer than the band.
-    assert!(matches!(app.overlay.focused(), Entry::Header(2)));
-    for (focus, scroll) in (8..=23).map(|focus| (focus, focus - 7)) {
+    // The band ends on the folded Pipeline's header: the Agents section grew
+    // by the Profile row, so it alone fills the band.
+    assert!(matches!(app.overlay.focused(), Entry::Header(1)));
+    for (focus, scroll) in
+        ((height - 4)..=(max_scroll + height - 5)).map(|focus| (focus, focus - (height - 5)))
+    {
         press(&mut app, KeyCode::Down);
         let screen = draw(&app, W, 24);
         assert_eq!(app.overlay.focus, focus);
         assert_eq!(app.overlay.scroll.get(), scroll, "focus {focus}");
-        assert_eq!(focus - scroll, 7);
-        assert_cursor_visible(&app, &screen, 12);
+        assert_eq!(focus - scroll, height - 5);
+        assert_cursor_visible(&app, &screen, height);
         // Navigation still walks only visible rows: the folded Pipeline
         // contributes its header alone, so the walk crosses straight from
         // section header to section header without landing on a hidden row.
-        if focus == 16 {
-            assert_eq!(app.overlay.focused(), Entry::Header(3));
-        }
-        if focus == 19 {
-            assert_eq!(app.overlay.focused(), Entry::Header(4));
-        }
-        if focus == 23 {
-            assert_eq!(app.overlay.focused(), Entry::Header(5));
+        for header in 2..=5 {
+            if focus == header_at(&app, header) {
+                assert_eq!(app.overlay.focused(), Entry::Header(header));
+            }
         }
     }
-    // The clamp: the offset stops at 16 and the cursor rides to the bottom edge.
-    for focus in 24..=27 {
+    // The clamp: the offset stops at its maximum and the cursor rides to the
+    // bottom edge.
+    for focus in (max_scroll + height - 4)..len {
         press(&mut app, KeyCode::Down);
         let screen = draw(&app, W, 24);
         assert_eq!(app.overlay.focus, focus);
-        assert_eq!(app.overlay.scroll.get(), 16, "focus {focus}");
-        assert_cursor_visible(&app, &screen, 12);
+        assert_eq!(app.overlay.scroll.get(), max_scroll, "focus {focus}");
+        assert_cursor_visible(&app, &screen, height);
     }
     assert!(matches!(
         app.overlay.focused(),
@@ -1227,27 +1250,27 @@ fn the_margin_holds_with_sections_folded() {
     ));
     // And back up: stationary to viewport row 4, then decreasing with the same
     // 4-row margin below the top edge.
-    for focus in (20..=26).rev() {
+    for focus in (max_scroll + 4..len - 1).rev() {
         press(&mut app, KeyCode::Up);
         let screen = draw(&app, W, 24);
         assert_eq!(app.overlay.focus, focus);
-        assert_eq!(app.overlay.scroll.get(), 16, "focus {focus}");
-        assert_cursor_visible(&app, &screen, 12);
+        assert_eq!(app.overlay.scroll.get(), max_scroll, "focus {focus}");
+        assert_cursor_visible(&app, &screen, height);
     }
-    for (focus, scroll) in (4..=19).rev().map(|focus| (focus, focus - 4)) {
+    for (focus, scroll) in (4..max_scroll + 4).rev().map(|focus| (focus, focus - 4)) {
         press(&mut app, KeyCode::Up);
         let screen = draw(&app, W, 24);
         assert_eq!(app.overlay.focus, focus);
         assert_eq!(app.overlay.scroll.get(), scroll, "focus {focus}");
         assert_eq!(focus - scroll, 4);
-        assert_cursor_visible(&app, &screen, 12);
+        assert_cursor_visible(&app, &screen, height);
     }
     for focus in (0..4).rev() {
         press(&mut app, KeyCode::Up);
         let screen = draw(&app, W, 24);
         assert_eq!(app.overlay.focus, focus);
         assert_eq!(app.overlay.scroll.get(), 0, "focus {focus}");
-        assert_cursor_visible(&app, &screen, 12);
+        assert_cursor_visible(&app, &screen, height);
     }
 }
 
@@ -1255,22 +1278,31 @@ fn the_margin_holds_with_sections_folded() {
 fn the_cursor_stays_visible_after_jumps_and_folds() {
     let mut app = open();
     // At H = 24 the list is 12 rows (a 20-row body minus the help box under it,
-    // T85.1) and the expanded row model 41 rows, so a PageDown jumps the cursor
-    // far past the stationary band; every draw must pull the stale offset along.
+    // T85.1), so a PageDown jumps the cursor far past the stationary band;
+    // every draw must pull the stale offset along.
+    let height = 12usize;
+    let len = app.overlay.visible().len();
+    let max_scroll = len - height;
     let screen = draw(&app, W, 24);
-    assert_cursor_visible(&app, &screen, 12);
-    for (focus, scroll) in [(10, 3), (20, 13), (30, 23), (40, 29)] {
+    assert_cursor_visible(&app, &screen, height);
+    // Each PageDown jumps ten rows; the offset follows to keep the cursor 4
+    // rows below the top edge, clamped at the maximum offset.
+    for focus in [10, 20, 30, 40] {
         press(&mut app, KeyCode::PageDown);
         let screen = draw(&app, W, 24);
         assert_eq!(app.overlay.focus, focus);
-        assert_eq!(app.overlay.scroll.get(), scroll, "focus {focus}");
-        assert_cursor_visible(&app, &screen, 12);
+        assert_eq!(
+            app.overlay.scroll.get(),
+            (focus - (height - 5)).min(max_scroll),
+            "focus {focus}"
+        );
+        assert_cursor_visible(&app, &screen, height);
     }
     // A further PageDown clamps at the last row and the last offset.
     press(&mut app, KeyCode::PageDown);
-    assert_eq!(app.overlay.focus, 40);
-    assert_eq!(app.overlay.scroll.get(), 29);
-    // Folding Pipeline while scrolled to the bottom shortens the list to 28
+    assert_eq!(app.overlay.focus, len - 1);
+    assert_eq!(app.overlay.scroll.get(), max_scroll);
+    // Folding Pipeline while scrolled to the bottom shortens the list by its
     // rows: walking the focus to the header and back down with the keys keeps
     // every step visible, and the offset clamps into the shortened range.
     let header = app
@@ -1286,11 +1318,12 @@ fn the_cursor_stays_visible_after_jumps_and_folds() {
     while app.overlay.focus < app.overlay.visible().len() - 1 {
         press(&mut app, KeyCode::Down);
     }
+    let folded_len = app.overlay.visible().len();
     let screen = draw(&app, W, 24);
-    assert_eq!(app.overlay.visible().len(), 28);
-    assert_eq!(app.overlay.focus, 27);
-    assert_eq!(app.overlay.scroll.get(), 16);
-    assert_cursor_visible(&app, &screen, 12);
+    assert_eq!(folded_len, len - 13, "the Pipeline section has 13 rows");
+    assert_eq!(app.overlay.focus, folded_len - 1);
+    assert_eq!(app.overlay.scroll.get(), folded_len - height);
+    assert_cursor_visible(&app, &screen, height);
     // Unfolding grows the list again; walking back down to the very bottom
     // keeps the cursor visible, back at the maximum offset.
     let header = app
@@ -1307,9 +1340,9 @@ fn the_cursor_stays_visible_after_jumps_and_folds() {
         press(&mut app, KeyCode::Down);
     }
     let screen = draw(&app, W, 24);
-    assert_eq!(app.overlay.visible().len(), 41);
-    assert_eq!(app.overlay.scroll.get(), 29);
-    assert_cursor_visible(&app, &screen, 12);
+    assert_eq!(app.overlay.visible().len(), len);
+    assert_eq!(app.overlay.scroll.get(), max_scroll);
+    assert_cursor_visible(&app, &screen, height);
 }
 
 #[test]
@@ -1319,8 +1352,9 @@ fn j_and_k_move_focus_exactly_like_down_and_up() {
     // the scroll offset (the T22.1 margin behaviour) is recomputed identically.
     let mut hjkl = open();
     let mut arrows = open();
-    // The visible list has 41 entries (6 headers + 35 rows). Walk to the bottom.
-    for _ in 0..40 {
+    // Walk to the bottom of the visible list.
+    let len = hjkl.overlay.visible().len();
+    for _ in 0..len - 1 {
         press(&mut hjkl, KeyCode::Char('j'));
         press(&mut arrows, KeyCode::Down);
         let screen = draw(&hjkl, W, H);
@@ -1336,7 +1370,7 @@ fn j_and_k_move_focus_exactly_like_down_and_up() {
     }
     // The bottom of the list is reached with j alone and the last entry row shows.
     assert!(draw(&hjkl, W, H).contains("update channel"));
-    for _ in 0..40 {
+    for _ in 0..len - 1 {
         press(&mut hjkl, KeyCode::Char('k'));
         press(&mut arrows, KeyCode::Up);
         let screen = draw(&hjkl, W, H);
@@ -2503,6 +2537,216 @@ fn the_agents_section_has_five_role_rows_in_order_and_no_version_rows() {
     assert!(screen.contains("▾ Agents"), "{screen}");
     assert!(!screen.contains("engine version"), "{screen}");
     assert!(!screen.contains("shell version"), "{screen}");
+}
+
+/// An app with the given profiles and selected profile, the overlay open.
+fn profile_app(profiles: &[&str], selected: Option<&str>) -> App {
+    let mut app = App::new(
+        support::snapshot(TASKS)
+            .provider("claude")
+            .settings(readout())
+            .profiles(profiles)
+            .profile(selected)
+            .build(),
+        "0.1.0".into(),
+    );
+    assert_eq!(press(&mut app, KeyCode::Char('?')), Action::None);
+    assert!(app.settings_open());
+    app
+}
+
+#[test]
+fn the_profile_row_precedes_the_role_rows() {
+    let app = open();
+    let entries = app.overlay.visible();
+    // The Agents header, then the Profile row, then the five role rows (T8.3).
+    assert!(
+        matches!(entries[1], Entry::Row(row) if row.key == "profile" && matches!(row.kind, FieldKind::Profile))
+    );
+    assert!(matches!(entries[2], Entry::Row(row) if row.key == "research_provider"));
+    // The row shows `default` while no profile is selected, in cycle markers.
+    let screen = draw(&app, W, H);
+    let line = screen
+        .split('\n')
+        .find(|line| line.contains("Profile"))
+        .unwrap_or_else(|| panic!("no Profile row\n{screen}"));
+    assert!(line.contains("‹ default ›"), "{line}");
+}
+
+#[test]
+fn left_and_right_cycle_the_profile_through_the_engine_command() {
+    let mut app = profile_app(&["alpha", "beta"], None);
+    focus_field(&mut app, "profile");
+    // Right from `default` selects the first profile. The switch is an action
+    // for the driver, not a draft: nothing is drafted and the overlay stays
+    // open (T8.3).
+    assert_eq!(
+        press(&mut app, KeyCode::Right),
+        Action::Profile(ProfileAction::Select(Some("alpha".into())))
+    );
+    assert!(app.overlay.drafts.is_empty());
+    assert!(app.settings_open());
+    // The engine accepts and broadcasts the new state; the app follows.
+    app.apply(EngineEvent::ProfilesChanged {
+        profiles: vec!["alpha".into(), "beta".into()],
+        active: Some("alpha".into()),
+    });
+    assert_eq!(app.profile.as_deref(), Some("alpha"));
+    assert_eq!(app.profiles, vec!["alpha".to_string(), "beta".to_string()]);
+    // A quick second keypress starts from the new value.
+    assert_eq!(
+        press(&mut app, KeyCode::Right),
+        Action::Profile(ProfileAction::Select(Some("beta".into())))
+    );
+    app.apply(EngineEvent::ProfilesChanged {
+        profiles: vec!["alpha".into(), "beta".into()],
+        active: Some("beta".into()),
+    });
+    // Past the last profile the cycle wraps to `default`, which is Select(None).
+    assert_eq!(
+        press(&mut app, KeyCode::Right),
+        Action::Profile(ProfileAction::Select(None))
+    );
+    app.apply(EngineEvent::ProfilesChanged {
+        profiles: vec!["alpha".into(), "beta".into()],
+        active: None,
+    });
+    // Left from `default` wraps backwards to the last profile.
+    assert_eq!(
+        press(&mut app, KeyCode::Left),
+        Action::Profile(ProfileAction::Select(Some("beta".into())))
+    );
+    app.apply(EngineEvent::ProfilesChanged {
+        profiles: vec!["alpha".into(), "beta".into()],
+        active: Some("beta".into()),
+    });
+    // h and l alias the arrows on this row too.
+    assert_eq!(
+        press(&mut app, KeyCode::Char('l')),
+        Action::Profile(ProfileAction::Select(None))
+    );
+    app.apply(EngineEvent::ProfilesChanged {
+        profiles: vec!["alpha".into(), "beta".into()],
+        active: None,
+    });
+    assert_eq!(
+        press(&mut app, KeyCode::Char('h')),
+        Action::Profile(ProfileAction::Select(Some("beta".into())))
+    );
+    assert!(app.overlay.drafts.is_empty());
+}
+
+#[test]
+fn the_profile_row_refuses_to_switch_with_unsaved_drafts() {
+    let mut app = profile_app(&["alpha"], None);
+    // Draft a change on another row first.
+    focus_field(&mut app, "plan_enabled");
+    press(&mut app, KeyCode::Enter);
+    assert!(app.overlay.dirty());
+    focus_field(&mut app, "profile");
+    for code in [
+        KeyCode::Right,
+        KeyCode::Left,
+        KeyCode::Char('h'),
+        KeyCode::Char('l'),
+    ] {
+        assert_eq!(press(&mut app, code), Action::None, "{code:?}");
+    }
+    assert_eq!(
+        app.overlay
+            .status
+            .as_ref()
+            .map(|(text, level)| (text.as_str(), *level)),
+        Some((
+            "Save or discard the drafted changes first",
+            patok_tui::StatusLevel::Info
+        ))
+    );
+}
+
+#[test]
+fn the_profile_row_is_read_only_when_the_profile_key_is_overridden() {
+    let mut app = App::new(
+        support::snapshot(TASKS)
+            .provider("claude")
+            .settings(readout())
+            .profiles(&["alpha"])
+            .overrides(BTreeMap::from([(
+                "profile".to_string(),
+                "patok.config.toml".to_string(),
+            )]))
+            .build(),
+        "0.1.0".into(),
+    );
+    assert_eq!(press(&mut app, KeyCode::Char('?')), Action::None);
+    focus_field(&mut app, "profile");
+    // Every switching key sends nothing on the read-only row.
+    for code in [
+        KeyCode::Right,
+        KeyCode::Left,
+        KeyCode::Char('h'),
+        KeyCode::Char('l'),
+        KeyCode::Enter,
+        KeyCode::Char(' '),
+    ] {
+        assert_eq!(press(&mut app, code), Action::None, "{code:?}");
+    }
+    // The row names its source and drops the cycle markers.
+    let screen = draw(&app, W, H);
+    let line = screen
+        .split('\n')
+        .find(|line| line.contains("Profile"))
+        .unwrap_or_else(|| panic!("no Profile row\n{screen}"));
+    assert!(line.contains("[set by patok.config.toml]"), "{line}");
+    assert!(!line.contains('‹'), "{line}");
+}
+
+#[test]
+fn the_profile_row_does_nothing_when_no_other_profile_exists() {
+    let mut app = profile_app(&[], None);
+    focus_field(&mut app, "profile");
+    assert_eq!(press(&mut app, KeyCode::Right), Action::None);
+    assert_eq!(press(&mut app, KeyCode::Left), Action::None);
+    assert_eq!(app.overlay.status, None);
+}
+
+#[test]
+fn the_profile_row_shows_the_selected_profile_and_its_switch_hint() {
+    let mut app = profile_app(&["alpha", "beta"], Some("beta"));
+    focus_field(&mut app, "profile");
+    let screen = draw(&app, W, H);
+    assert!(screen.contains("‹ beta ›"), "{screen}");
+    assert!(screen.contains("←→ switch profile"), "{screen}");
+    insta::assert_snapshot!(screen);
+}
+
+#[test]
+fn a_config_changed_after_a_profile_switch_updates_the_role_rows() {
+    let mut app = profile_app(&["cheap"], None);
+    focus_field(&mut app, "profile");
+    assert_eq!(
+        press(&mut app, KeyCode::Right),
+        Action::Profile(ProfileAction::Select(Some("cheap".into())))
+    );
+    // The engine applies the switch and broadcasts the newly effective values;
+    // the role rows follow through the existing ConfigChanged path (T8.3).
+    app.apply(EngineEvent::ProfilesChanged {
+        profiles: vec!["cheap".into()],
+        active: Some("cheap".into()),
+    });
+    app.apply(EngineEvent::ConfigChanged {
+        field: "research_provider".into(),
+        value: SettingValue::Str("codex".into()),
+        timing: ApplyTiming::NextUnitOfWork,
+    });
+    app.apply(EngineEvent::ConfigChanged {
+        field: "research_model".into(),
+        value: SettingValue::Str("gpt-5".into()),
+        timing: ApplyTiming::NextUnitOfWork,
+    });
+    let screen = draw(&app, W, H);
+    assert!(screen.contains("‹ cheap ›"), "{screen}");
+    assert!(screen.contains("codex/gpt-5"), "{screen}");
 }
 
 #[test]

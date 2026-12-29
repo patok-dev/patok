@@ -8,13 +8,14 @@ expression: screen
 │                                                                                                                                          │
 │      ┌──────────────────────────────────────────────────── Settings -- Patok ────────────────────────────────────────────── [ x ] ┐      │
 │      │▶ ▾ Agents                                                                         █┌─────────────── Agents ───────────────┐│      │
-│      │      Research   claude/sonnet                                                     █│Which CLI provider and model each     ││      │
-└──────│      Planner    claude/opus                                                       █│agent role runs on, and the role's    ││──────┘
-┌ Tasks│      Builder    claude/opus                                                       █│extra agents. Enter opens the role's  ││──────┐
-│○ T1.1│      Reviewer   claude/sonnet                                                     █│dialog; a change applies at the next  ││      │
-│      │      Discovery  claude/opus                                                       █│task or agent start, and whatever is  ││      │
-│      │  ▾ Pipeline                                                                       █│already running keeps the value it    ││      │
-│      │      run mode  ‹ sprint ›                                                         █│started with.                         ││      │
+│      │      Profile    ‹ default ›                                                       █│Which CLI provider and model each     ││      │
+└──────│      Research   claude/sonnet                                                     █│agent role runs on, and the role's    ││──────┘
+┌ Tasks│      Planner    claude/opus                                                       █│extra agents. Enter opens the role's  ││──────┐
+│○ T1.1│      Builder    claude/opus                                                       █│dialog; a change applies at the next  ││      │
+│      │      Reviewer   claude/sonnet                                                     █│task or agent start, and whatever is  ││      │
+│      │      Discovery  claude/opus                                                       █│already running keeps the value it    ││      │
+│      │  ▾ Pipeline                                                                       █│started with.                         ││      │
+│      │      run mode  ‹ sprint ›                                                         █│                                      ││      │
 │      │      [ ] plan enabled                                                             █│                                      ││      │
 │      │      [ ] skip research for simple                                                 █│                                      ││      │
 │      │      [ ] skip review for simple                                                   █│                                      ││      │
@@ -24,8 +25,8 @@ expression: screen
 │      │      [ ] groupwise plan                                                           █│                                      ││      │
 │      │      [ ] groupwise review                                                         █│                                      ││      │
 │      │      [ ] review in loop                                                           █│                                      ││      │
-│      │      review task severity  ‹ high ›                                               █│                                      ││      │
-│      │      review fix rounds  (not set)                                                 █│                                      ││      │
+│      │      review task severity  ‹ high ›                                               ││                                      ││      │
+│      │      review fix rounds  (not set)                                                 ││                                      ││      │
 │      │      confidence threshold  0.5                                                    ││                                      ││      │
 │      │  ▾ Timeouts and pauses                                                            ││                                      ││      │
 │      │      agent timeout  600                                                           ││                                      ││      │
@@ -33,8 +34,7 @@ expression: screen
 │      │      pause between agents  3                                                      ││                                      ││      │
 │      │      pause between cycles  30                                                     ││                                      ││      │
 │      │      engine idle timeout  1800                                                    ││                                      ││      │
-│      │      [x] adaptive pauses                                                          ││                                      ││      │
-│      │      discovery cooldown  300                                                      │└──────────────────────────────────────┘│      │
+│      │      [x] adaptive pauses                                                          │└──────────────────────────────────────┘│      │
 │      │engine 0.1.0 · shell 0.0.0                                                                                                  │      │
 │      │ ↑↓ move · Enter/Space edit · ←→ fold/cycle                                                                   [ Esc ] Close │      │
 │      └────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘      │

@@ -8,25 +8,25 @@ expression: screen
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
 │    │  ▾ Agents                                                                             █│    │
-│    │      Research   claude/sonnet                                                         █│    │
-└────│      Planner    claude/opus                                                           █│────┘
-┌ Tas│▶     Builder    claude/opus                                                           █│────┐
-│○ T1│      Reviewer   claude/sonnet                                                         █│    │
+│    │      Profile    ‹ default ›                                                           █│    │
+└────│      Research   claude/sonnet                                                         █│────┘
+┌ Tas│      Planner    claude/opus                                                           █│────┐
+│○ T1│▶     Builder    claude/opus                                                           █│    │
+│    │      Reviewer   claude/sonnet                                                         █│    │
 │    │      Discovery  claude/opus                                                           █│    │
 │    │  ▾ Pipeline                                                                           █│    │
 │    │      run mode  ‹ sprint ›                                                             █│    │
-│    │      [ ] plan enabled                                                                 █│    │
+│    │      [ ] plan enabled                                                                 ││    │
 │    │      [ ] skip research for simple                                                     ││    │
-│    │      [ ] skip review for simple                                                       ││    │
-│    │      review c┌───────────────────── Model · claude ────────────── [ x ] ┐             ││    │
-│    │      review m│  Provider default                                        │             ││    │
-│    │      [ ] grou│▶ opus              Opus  (current)                       │             ││    │
+│    │      [ ] skip┌───────────────────── Model · claude ────────────── [ x ] ┐             ││    │
+│    │      review c│  Provider default                                        │             ││    │
+│    │      review m│▶ opus              Opus  (current)                       │             ││    │
 │    │      [ ] grou│  sonnet            Sonnet                                │             ││    │
 │    │      [ ] grou│  haiku                                                   │             ││    │
-│    │      [ ] revi│  Custom...                                               │             ││    │
-│    │      review t│ ↑↓/jk move              [ Enter ] Select  [ Esc ] Cancel │             ││    │
-│    │      review f└──────────────────────────────────────────────────────────┘             ││    │
-│    │      confidence threshold  0.5                                                        ││    │
+│    │      [ ] grou│  Custom...                                               │             ││    │
+│    │      [ ] revi│ ↑↓/jk move              [ Enter ] Select  [ Esc ] Cancel │             ││    │
+│    │      review t└──────────────────────────────────────────────────────────┘             ││    │
+│    │      review fix rounds  (not set)                                                     ││    │
 │    │┌────────────────────────────────────── Builder ───────────────────────────────────────┐│    │
 │    ││The provider the builder role runs on. Applies at the next builder session start.     ││    │
 │    ││                                                                                      ││    │

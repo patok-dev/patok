@@ -8,25 +8,25 @@ expression: screen
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
 │    │  ▾ Agents                                                                             █│    │
-│    │▶     Research   claude/sonnet                                                         █│    │
-└────│      Planner    claude/opus                                                           █│────┘
-┌ Tas│      Builder    claude/opus                                                           █│────┐
-│○ T1│      Reviewer   claude/sonnet                                                         █│    │
+│    │      Profile    ‹ default ›                                                           █│    │
+└────│▶     Research   claude/sonnet                                                         █│────┘
+┌ Tas│      Planner    claude/opus                                                           █│────┐
+│○ T1│      Builder    claude/opus                                                           █│    │
+│    │      Reviewer   claude/sonnet                                                         █│    │
 │    │      Discovery  claude/opus                                                           █│    │
 │    │  ▾ Pipeline                                                                           █│    │
 │    │      run mode  ‹ sprint ›                                                             █│    │
-│    │      [ ] plan enabled                                                                 █│    │
-│    │      [ ] skip research for simple                                                     ││    │
+│    │      [ ] plan enabled                                                                 ││    │
 │    │      [ ] skip┌──────────────────── Research agents ────────────── [ x ] ┐             ││    │
-│    │      review c┌───────────────────── Model · claude ────────────── [ x ] ┐             ││    │
-│    │      review m│  Provider default                                        │             ││    │
-│    │      [ ] grou│  opus              Opus                                  │             ││    │
+│    │      [ ] skip┌───────────────────── Model · claude ────────────── [ x ] ┐             ││    │
+│    │      review c│  Provider default                                        │             ││    │
+│    │      review m│  opus              Opus                                  │             ││    │
 │    │      [ ] grou│▶ sonnet            Sonnet  (current)                     │             ││    │
 │    │      [ ] grou│  haiku                                                   │             ││    │
-│    │      [ ] revi│  Custom...                                               │             ││    │
-│    │      review t│ ↑↓/jk move              [ Enter ] Select  [ Esc ] Cancel │             ││    │
+│    │      [ ] grou│  Custom...                                               │             ││    │
+│    │      [ ] revi│ ↑↓/jk move              [ Enter ] Select  [ Esc ] Cancel │             ││    │
+│    │      review t└──────────────────────────────────────────────────────────┘             ││    │
 │    │      review f└──────────────────────────────────────────────────────────┘             ││    │
-│    │      confiden└──────────────────────────────────────────────────────────┘             ││    │
 │    │┌────────────────────────────────────── Research ──────────────────────────────────────┐│    │
 │    ││The provider the research role runs on. Applies at the next research session start.   ││    │
 │    ││                                                                                      ││    │

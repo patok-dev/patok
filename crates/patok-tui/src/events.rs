@@ -156,7 +156,8 @@ impl App {
             EngineEvent::OverridesChanged { overrides } => {
                 self.set_overrides(crate::overlay::Schema::Daemon, overrides);
             }
-            EngineEvent::ProfilesChanged { active, .. } => {
+            EngineEvent::ProfilesChanged { profiles, active } => {
+                self.profiles = profiles;
                 self.profile = active;
             }
             EngineEvent::Notice { .. } => {}

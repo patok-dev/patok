@@ -11,7 +11,9 @@
 //! routes the focused entry through the owning schema's registry in `patok-config`.
 //!
 //! The Agents section (SPEC section 8) is the one part of the row model that is
-//! not one row per registry key: it carries one summary row per role
+//! not one row per registry key: it carries the Profile row
+//! ([`FieldKind::Profile`], a selector that switches at once through the
+//! engine's profile command rather than drafting) and one summary row per role
 //! ([`FieldKind::Role`]), and the role's dialog ([`crate::agents`]) edits the
 //! role's whole agent list as drafts on the `<role>_provider`, `<role>_model`
 //! and `<role>_extra_agents` keys. [`SettingsOverlay::pending`] expands a role
@@ -68,6 +70,13 @@ pub enum FieldKind {
     /// or a click opens the role's dialog, which edits the role's agents. The
     /// index addresses [`ROLES`]; the row's key is the role's provider key.
     Role(usize),
+    /// The Profile row of the Agents section (T8.3): it shows the selected
+    /// profile and Left/Right (h/l) switch it at once through the engine's
+    /// profile command -- a selector, never a draft, so it is absent from
+    /// [`SettingsOverlay::pending`]. Its key is `profile`, which is a
+    /// selector field and not a `DAEMON_FIELDS` key, so the drift test
+    /// ignores the row.
+    Profile,
 }
 
 /// One editable (or read-only) field of the overlay.
@@ -103,12 +112,13 @@ pub struct Section {
 // build if a row, a mapper arm or an editor kind disagrees with the registry.
 // Deliberate exclusions: the composite key (`stages` -- no single-value
 // editor) and `agent_pane_split` (the TUI has a fixed split and no dragging).
-// The Agents section is the exception to one-row-per-key: its five role rows
-// stand for the fifteen `<role>_provider` / `<role>_model` /
-// `<role>_extra_agents` keys (the builder has no extras), which the drift test
-// and [`SettingsOverlay::pending`] expand back out of each role row. The engine
-// and shell versions left the section: they render as a muted line in the
-// overlay's status line while no status message shows.
+// The Agents section is the exception to one-row-per-key: its Profile row is
+// the `profile` selector (not a `DAEMON_FIELDS` key, so the drift test ignores
+// it) and its five role rows stand for the fifteen `<role>_provider` /
+// `<role>_model` / `<role>_extra_agents` keys (the builder has no extras),
+// which the drift test and [`SettingsOverlay::pending`] expand back out of
+// each role row. The engine and shell versions left the section: they render
+// as a muted line in the overlay's status line while no status message shows.
 
 /// The overlay editor kind the core registry kind calls for: the one mapping from
 /// the field table's kind to the row model's editor, shared by [`daemon_row`] below
@@ -151,21 +161,25 @@ fn daemon_row(key: &'static str) -> Row {
     }
 }
 
-/// The Agents section (SPEC section 8): one summary row per role, in
-/// [`ROLES`] order. A row's key is the role's provider key (its help text and
-/// its draft lookups route through it); the row stands for all three of the
-/// role's keys.
+/// The Agents section (SPEC section 8): the Profile row first, then one
+/// summary row per role in [`ROLES`] order. A role row's key is the role's
+/// provider key (its help text and its draft lookups route through it); the
+/// row stands for all three of the role's keys. The Profile row's key is
+/// `profile`, the selector field whose help the row routes through.
 static AGENTS_SECTION: LazyLock<Vec<Row>> = LazyLock::new(|| {
-    ROLES
-        .iter()
-        .enumerate()
-        .map(|(index, spec)| Row {
-            key: spec.provider,
-            label: spec.title,
-            schema: Schema::Daemon,
-            kind: FieldKind::Role(index),
-        })
-        .collect()
+    let mut rows = vec![Row {
+        key: "profile",
+        label: "Profile",
+        schema: Schema::Daemon,
+        kind: FieldKind::Profile,
+    }];
+    rows.extend(ROLES.iter().enumerate().map(|(index, spec)| Row {
+        key: spec.provider,
+        label: spec.title,
+        schema: Schema::Daemon,
+        kind: FieldKind::Role(index),
+    }));
+    rows
 });
 
 static PIPELINE_SECTION: LazyLock<Vec<Row>> = LazyLock::new(|| {
@@ -524,6 +538,8 @@ impl SettingsOverlay {
     /// and persist one by one. A role row expands into its provider, model and
     /// extras keys (in that order): the dialog drafts those keys, and a draft
     /// with no row of its own behind it is still saved through the role row.
+    /// The Profile row never appears: it switches at once through the engine's
+    /// profile command and is never drafted (T8.3).
     pub fn pending(&self) -> Vec<(Schema, String, SettingValue)> {
         let mut pending = Vec::new();
         for section in SECTIONS {
@@ -541,6 +557,9 @@ impl SettingsOverlay {
                             }
                         }
                     }
+                    // The Profile row is a selector that acts at once through
+                    // the engine's profile command; it is never drafted.
+                    FieldKind::Profile => {}
                     _ => {
                         if let Some(value) = self.drafts.get(row.key) {
                             pending.push((row.schema, row.key.to_string(), value.clone()));
@@ -912,6 +931,10 @@ impl SettingsOverlay {
             // `overlay_key` (modal.rs), before the override guard, so they
             // never reach here; Left and Right do nothing on a role row.
             FieldKind::Role(_) => Action::None,
+            // The Profile row's Left/Right (h/l) switching is handled in
+            // `overlay_key` (modal.rs), which reads the app's profile list;
+            // every key that reaches here does nothing on it.
+            FieldKind::Profile => Action::None,
         }
     }
 
@@ -1145,13 +1168,14 @@ mod tests {
     }
 
     #[test]
-    fn the_agents_section_has_one_role_row_per_role_and_no_version_rows() {
+    fn the_agents_section_has_the_profile_row_then_one_role_row_per_role() {
         let rows: Vec<&Row> = AGENTS_SECTION.iter().collect();
-        assert_eq!(rows.len(), 5);
+        assert_eq!(rows.len(), 6);
         let keys: Vec<&str> = rows.iter().map(|row| row.key).collect();
         assert_eq!(
             keys,
             [
+                "profile",
                 "research_provider",
                 "planner_provider",
                 "builder_provider",
@@ -1159,8 +1183,11 @@ mod tests {
                 "discovery_provider",
             ]
         );
+        assert!(matches!(rows[0].kind, FieldKind::Profile));
+        assert_eq!(rows[0].label, "Profile");
         assert!(
-            rows.iter()
+            rows[1..]
+                .iter()
                 .all(|row| matches!(row.kind, FieldKind::Role(_)))
         );
         let titles: Vec<&str> = SECTIONS.iter().map(|section| section.title).collect();

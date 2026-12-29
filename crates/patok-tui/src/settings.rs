@@ -194,6 +194,10 @@ mod tests {
                         rows.insert(extras, row);
                     }
                 }
+                // The Profile row's key is the `profile` selector, which is
+                // not a `DAEMON_FIELDS` key (selectors are excluded from that
+                // list): the row is ignored here, like the composite keys.
+                crate::overlay::FieldKind::Profile => {}
                 _ => {
                     rows.insert(row.key, row);
                 }

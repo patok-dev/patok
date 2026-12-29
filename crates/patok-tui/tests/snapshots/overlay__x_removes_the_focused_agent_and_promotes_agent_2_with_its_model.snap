@@ -8,25 +8,25 @@ expression: screen
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
 │    │  ▾ Agents                                                                             █│    │
-│    │      Research   claude/sonnet                                                         █│    │
-└────│      Planner    claude/opus                                                           █│────┘
-┌ Tas│      Builder    claude/opus                                                           █│────┐
-│○ T1│▶     Reviewer   vibe                                                                  █│    │
+│    │      Profile    ‹ default ›                                                           █│    │
+└────│      Research   claude/sonnet                                                         █│────┘
+┌ Tas│      Planner    claude/opus                                                           █│────┐
+│○ T1│      Builder    claude/opus                                                           █│    │
+│    │▶     Reviewer   vibe                                                                  █│    │
 │    │      Discovery  claude/opus                                                           █│    │
 │    │  ▾ Pipeline                                                                           █│    │
 │    │      run mode  ‹ sprint ›                                                             █│    │
-│    │      [ ] plan enabled                                                                 █│    │
-│    │      [ ] skip research for simple                                                     ││    │
+│    │      [ ] plan enabled                                                                 ││    │
 │    │      [ ] skip┌──────────────────── Reviewer agents ────────────── [ x ] ┐             ││    │
-│    │      review c│    provider  model                                       │             ││    │
-│    │      review m│▶  1  vibe      —      lead                               │             ││    │
-│    │      [ ] grou│  + Add agent                                             │             ││    │
+│    │      [ ] skip│    provider  model                                       │             ││    │
+│    │      review c│▶  1  vibe      —      lead                               │             ││    │
+│    │      review m│  + Add agent                                             │             ││    │
 │    │      [ ] grou│                                                          │             ││    │
 │    │      [ ] grou│All agents run in parallel, then agent 1 merges the       │             ││    │
-│    │      [ ] revi│results.                                                  │             ││    │
-│    │      review t│The last agent cannot be removed                          │             ││    │
-│    │      review f│ ←→ provider · Enter model                   [ Esc ] Done │             ││    │
-│    │      confiden└──────────────────────────────────────────────────────────┘             ││    │
+│    │      [ ] grou│results.                                                  │             ││    │
+│    │      [ ] revi│The last agent cannot be removed                          │             ││    │
+│    │      review t│ ←→ provider · Enter model                   [ Esc ] Done │             ││    │
+│    │      review f└──────────────────────────────────────────────────────────┘             ││    │
 │    │┌────────────────────────────────────── Reviewer ──────────────────────────────────────┐│    │
 │    ││The provider the reviewer role runs on. Applies at the next reviewer session start.   ││    │
 │    ││                                                                                      ││    │

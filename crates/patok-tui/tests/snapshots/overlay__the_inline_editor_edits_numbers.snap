@@ -9,7 +9,7 @@ expression: "draw(&app, W, H)"
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
 │    │  ▾ Pipeline                                                                           ││    │
 │    │      run mode  ‹ sprint ›                                                             ││    │
-└────│      [ ] plan enabled                                                                 █│────┘
+└────│      [ ] plan enabled                                                                 ││────┘
 ┌ Tas│      [ ] skip research for simple                                                     █│────┐
 │○ T1│      [ ] skip review for simple                                                       █│    │
 │    │      review confidence threshold  5                                                   █│    │
@@ -18,7 +18,7 @@ expression: "draw(&app, W, H)"
 │    │      [ ] groupwise plan                                                               █│    │
 │    │      [ ] groupwise review                                                             █│    │
 │    │      [ ] review in loop                                                               █│    │
-│    │      review task severity  ‹ high ›                                                   ││    │
+│    │      review task severity  ‹ high ›                                                   █│    │
 │    │      review fix rounds  (not set)                                                     ││    │
 │    │      confidence threshold  0.5                                                        ││    │
 │    │  ▾ Timeouts and pauses                                                                ││    │

@@ -120,6 +120,10 @@ pub enum Action {
         id: String,
         change: TaskChange,
     },
+    /// A profile command (T8.3): the settings overlay's Profile row switches
+    /// the selected profile at once through the engine's existing profile
+    /// command -- not as a draft, so nothing here waits for the save choice.
+    Profile(patok_core::settings::ProfileAction),
 }
 
 /// A structural change to one task line (T4.2), sent as the matching engine command.
@@ -658,6 +662,10 @@ pub struct App {
     pub model_catalog: BTreeMap<String, ProviderCatalog>,
     /// The selected non-default profile name, or `None` for the default profile.
     pub profile: Option<String>,
+    /// Every profile name defined across the config files, sorted (T8.3): seeded
+    /// from the attach snapshot and updated by every `ProfilesChanged`. The
+    /// settings overlay's Profile row cycles through this list.
+    pub profiles: Vec<String>,
 }
 
 impl App {
@@ -726,6 +734,7 @@ impl App {
                 .map(|catalog| (catalog.provider.clone(), catalog))
                 .collect(),
             profile: snapshot.profile.clone(),
+            profiles: snapshot.profiles.clone(),
         };
         for event in snapshot.recent {
             app.apply(event);
@@ -748,9 +757,10 @@ impl App {
             app.clock.session_start.get_or_insert(now);
             app.clock.overall_start.get_or_insert(now);
         }
-        // After replaying recent events, restore the snapshot profile to ensure an
-        // older replayed event does not override the current one.
+        // After replaying recent events, restore the snapshot's profile state to
+        // ensure an older replayed event does not override the current one.
         app.profile = snapshot.profile.clone();
+        app.profiles = snapshot.profiles.clone();
         app.focus = app.state_focus();
         app
     }

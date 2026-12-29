@@ -1204,12 +1204,18 @@ mod tests {
             .map(|(_, k, _)| k)
             .collect();
         assert_eq!(keys, ["builder_provider"]);
-        // The row kind is Role, and the section carries five role rows.
+        // The section carries the Profile row then five role rows.
         let rows: Vec<&crate::overlay::Row> = crate::overlay::SECTIONS[0].rows.iter().collect();
-        assert_eq!(rows.len(), 5);
+        assert_eq!(rows.len(), 6);
+        assert!(matches!(rows[0].kind, FieldKind::Profile));
         assert!(
-            rows.iter()
+            rows[1..]
+                .iter()
                 .all(|row| matches!(row.kind, FieldKind::Role(_)))
         );
+        // The Profile row is never drafted, so it never appears in pending().
+        let mut app = open_app(&[]);
+        app.overlay.drafts.insert("profile".into(), str("cheap"));
+        assert!(app.overlay.pending().is_empty());
     }
 }

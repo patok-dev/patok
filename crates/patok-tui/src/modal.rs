@@ -346,9 +346,59 @@ fn overlay_key(app: &mut App, key: KeyEvent) -> Action {
     {
         return Action::None;
     }
+    // Left/Right (and h/l) on the Profile row switch the selected profile at
+    // once through the engine's profile command (T8.3) -- after the override
+    // guard, so an overridden `profile` key stays read-only and sends nothing.
+    if app.overlay.editor.is_none()
+        && let Entry::Row(row) = entry
+        && let FieldKind::Profile = row.kind
+    {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let step = match key.code {
+            KeyCode::Left => Some(-1),
+            KeyCode::Right => Some(1),
+            KeyCode::Char('h') if !ctrl => Some(-1),
+            KeyCode::Char('l') if !ctrl => Some(1),
+            _ => None,
+        };
+        if let Some(step) = step {
+            return cycle_profile(app, step);
+        }
+    }
     let action = app.overlay.on_key(&mut app.modals, key, current);
     app.overlay.lock_fields(&app.daemon_overrides);
     action
+}
+
+/// Left/Right on the Profile row cycle the selected profile: `default`
+/// followed by `app.profiles`, wrapping (T8.3, SPEC section 8). The switch
+/// acts at once through the engine's profile command, not as a draft: with
+/// unsaved drafts it is refused with a message and sends nothing, and with
+/// no other profile there is nothing to switch to. Selecting `default` is
+/// `Select(None)`.
+fn cycle_profile(app: &mut App, step: isize) -> Action {
+    if app.overlay.dirty() {
+        app.overlay.status = Some((
+            "Save or discard the drafted changes first".to_string(),
+            crate::overlay::StatusLevel::Info,
+        ));
+        return Action::None;
+    }
+    // `default` first, then every defined profile; the cycle wraps.
+    let mut options: Vec<Option<String>> = vec![None];
+    options.extend(app.profiles.iter().cloned().map(Some));
+    if options.len() < 2 {
+        // No other profile exists: nothing to switch to.
+        return Action::None;
+    }
+    let current = app.profile.clone();
+    let index = options
+        .iter()
+        .position(|option| *option == current)
+        .unwrap_or(0);
+    let next =
+        options[((index as isize + step).rem_euclid(options.len() as isize)) as usize].clone();
+    Action::Profile(patok_core::settings::ProfileAction::Select(next))
 }
 
 /// The settings overlay's mouse handling (T59.1, T136.1): a click on the

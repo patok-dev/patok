@@ -14,6 +14,7 @@ expression: screen
 │○ T1.1  scaffold the workspace                                                                    │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
 │    │▶ ▾ Agents                                                                              │    │
+│    │      Profile    ‹ default ›                                                            │    │
 │    │      Research   claude/sonnet                                                          │    │
 │    │      Planner    claude/opus                                                            │    │
 │    │      Builder    claude/opus                                                            │    │
@@ -54,7 +55,6 @@ expression: screen
 │    │      truecolor  ‹ auto ›                                                               │    │
 │    │      [x] preview wrap                                                                  │    │
 │    │      update channel  ‹ stable ›                                                        │    │
-│    │                                                                                        │    │
 │    │                                                                                        │    │
 │    │                                                                                        │    │
 │    │                                                                                        │    │

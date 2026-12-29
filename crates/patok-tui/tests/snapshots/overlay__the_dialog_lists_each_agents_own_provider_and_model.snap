@@ -8,25 +8,25 @@ expression: screen
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
 │    │  ▾ Agents                                                                             █│    │
-│    │      Research   claude/sonnet                                                         █│    │
-└────│      Planner    claude/opus                                                           █│────┘
-┌ Tas│      Builder    claude/opus                                                           █│────┐
-│○ T1│▶     Reviewer   claude/sonnet · codex/gpt-5 · vibe                                    █│    │
+│    │      Profile    ‹ default ›                                                           █│    │
+└────│      Research   claude/sonnet                                                         █│────┘
+┌ Tas│      Planner    claude/opus                                                           █│────┐
+│○ T1│      Builder    claude/opus                                                           █│    │
+│    │▶     Reviewer   claude/sonnet · codex/gpt-5 · vibe                                    █│    │
 │    │      Discovery  claude/opus                                                           █│    │
 │    │  ▾ Pipeline                                                                           █│    │
 │    │      run mode  ‹ sprint ›                                                             █│    │
-│    │      [ ] plan enabled                                                                 █│    │
-│    │      [ ] skip┌──────────────────── Reviewer agents ────────────── [ x ] ┐             ││    │
+│    │      [ ] plan┌──────────────────── Reviewer agents ────────────── [ x ] ┐             ││    │
 │    │      [ ] skip│    provider  model                                       │             ││    │
-│    │      review c│▶  1  claude    sonnet  lead                              │             ││    │
-│    │      review m│   2  codex     gpt-5                                     │             ││    │
-│    │      [ ] grou│   3  vibe      —                                         │             ││    │
+│    │      [ ] skip│▶  1  claude    sonnet  lead                              │             ││    │
+│    │      review c│   2  codex     gpt-5                                     │             ││    │
+│    │      review m│   3  vibe      —                                         │             ││    │
 │    │      [ ] grou│  + Add agent                                             │             ││    │
 │    │      [ ] grou│                                                          │             ││    │
-│    │      [ ] revi│All agents run in parallel, then agent 1 merges the       │             ││    │
-│    │      review t│results.                                                  │             ││    │
-│    │      review f│                                                          │             ││    │
-│    │      confiden│ ←→ provider · Enter model · x remove        [ Esc ] Done │             ││    │
+│    │      [ ] grou│All agents run in parallel, then agent 1 merges the       │             ││    │
+│    │      [ ] revi│results.                                                  │             ││    │
+│    │      review t│                                                          │             ││    │
+│    │      review f│ ←→ provider · Enter model · x remove        [ Esc ] Done │             ││    │
 │    │┌─────────────└──────────────────────────────────────────────────────────┘─────────────┐│    │
 │    ││The provider the reviewer role runs on. Applies at the next reviewer session start.   ││    │
 │    ││                                                                                      ││    │

@@ -8,14 +8,15 @@ expression: screen
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
 │    │  ▾ Agents                                                                             █│    │
-│    │      Research   claude/sonnet                                                         █│    │
-└────│      Planner    claude/opus                                                           █│────┘
-┌ Tas│▶     Builder    claude/opus                                                           █│────┐
-│○ T1│      Reviewer   claude/sonnet                                                         █│    │
+│    │      Profile    ‹ default ›                                                           █│    │
+└────│      Research   claude/sonnet                                                         █│────┘
+┌ Tas│      Planner    claude/opus                                                           █│────┐
+│○ T1│▶     Builder    claude/opus                                                           █│    │
+│    │      Reviewer   claude/sonnet                                                         █│    │
 │    │      Discovery  claude/opus                                                           █│    │
 │    │  ▾ Pipeline                                                                           █│    │
 │    │      run mode  ‹ sprint ›                                                             █│    │
-│    │      [ ] plan enabled                                                                 █│    │
+│    │      [ ] plan enabled                                                                 ││    │
 │    │      [ ] skip research for simple                                                     ││    │
 │    │      [ ] skip review for simple                                                       ││    │
 │    │      review confidence threshold  5                                                   ││    │
@@ -26,7 +27,6 @@ expression: screen
 │    │      [ ] review in loop                                                               ││    │
 │    │      review task severity  ‹ high ›                                                   ││    │
 │    │      review fix rounds  (not set)                                                     ││    │
-│    │      confidence threshold  0.5                                                        ││    │
 │    │┌────────────────────────────────────── Builder ───────────────────────────────────────┐│    │
 │    ││The provider the builder role runs on. Applies at the next builder session start.     ││    │
 │    ││                                                                                      ││    │

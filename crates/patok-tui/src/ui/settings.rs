@@ -138,10 +138,12 @@ pub(crate) fn render_settings_overlay(frame: &mut Frame, app: &App) {
     // The bottom line's two zones (T59.1): the content key hints on the left,
     // the Close button on the right, in the shared footer renderer.
     app.overlay.footer.set(footer);
-    // A role row opens its dialog; overridden rows are read-only.
+    // A role row opens its dialog; overridden rows are read-only; the
+    // Profile row switches the selected profile with Left/Right (T8.3).
     let edit = match app.overlay.focused() {
         Entry::Row(row) if matches!(row.kind, FieldKind::Role(_)) => "Enter/Space agents",
         Entry::Row(row) if app.override_source(row.schema, row.key).is_some() => "read-only",
+        Entry::Row(row) if matches!(row.kind, FieldKind::Profile) => "←→ switch profile",
         _ => "Enter/Space edit",
     };
     render_modal_footer(
@@ -243,6 +245,21 @@ pub(super) fn settings_row_line(
 
             match row.kind {
                 FieldKind::Role(role) => role_row_line(app, row, role, &row_marker, width),
+                FieldKind::Profile => {
+                    // The Profile row (T8.3): the selected profile in cycle
+                    // markers, `default` when unset, in the section's aligned
+                    // label column. Overridden, it drops the markers and names
+                    // its source, like the other read-only rows.
+                    let name = app.profile.as_deref().unwrap_or("default");
+                    let label_width = agents_label_width();
+                    let prefix = format!("{row_marker}{:<label_width$}  ", row.label);
+                    let label = if is_overridden {
+                        format!("{prefix}{name}{suffix}")
+                    } else {
+                        format!("{prefix}‹ {name} ›")
+                    };
+                    Line::from(label)
+                }
                 FieldKind::Bool => {
                     let checked = setting_display_value(app, row.key)
                         .and_then(|value| value.as_bool())
@@ -356,6 +373,18 @@ fn fitted_summary(parts: &[String], avail: usize) -> String {
     format!("+{}", parts.len()).chars().take(avail).collect()
 }
 
+/// The Agents section's aligned label column width: the widest of the role
+/// titles and the Profile row's label, so every row of the section lines up
+/// as in the SPEC mock.
+fn agents_label_width() -> usize {
+    ROLES
+        .iter()
+        .map(|role| role.title.chars().count())
+        .chain(std::iter::once("Profile".chars().count()))
+        .max()
+        .unwrap_or(0)
+}
+
 /// One role summary row of the Agents section (SPEC section 8): the role
 /// title in the section's aligned label column, then every agent's
 /// `provider/model` summary joined with ` · ` (drafted values first), truncated
@@ -371,11 +400,7 @@ fn role_row_line(
 ) -> Line<'static> {
     let spec = &ROLES[role];
     // The labels align in one column, as in the SPEC mock.
-    let label_width = ROLES
-        .iter()
-        .map(|role| role.title.chars().count())
-        .max()
-        .unwrap_or(0);
+    let label_width = agents_label_width();
     let prefix = format!("{row_marker}{:<label_width$}  ", row.label);
     // The override sources of the role's three keys, each distinct source once.
     let mut sources: Vec<&str> = Vec::new();

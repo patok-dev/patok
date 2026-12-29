@@ -21,7 +21,7 @@ expression: screen
 │    │      [ ] review in loop                                                               █│    │
 │    │      review task severity  ‹ high ›                                                   █│    │
 │    │      review fix rounds  (not set)                                                     █│    │
-│    │      confidence threshold  0.5                                                        █│    │
+│    │      confidence threshold  0.5                                                        ││    │
 │    │▶ ▸ Timeouts and pauses                                                                ││    │
 │    │  ▾ Git                                                                                ││    │
 │    │      [ ] auto-push enabled                                                            ││    │

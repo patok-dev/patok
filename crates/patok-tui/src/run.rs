@@ -11,6 +11,7 @@ use futures::StreamExt;
 use futures::future::BoxFuture;
 use patok_config::{SettingValue, Theme as ThemeKey};
 use patok_core::event::Snapshot;
+use patok_core::settings::ProfileAction;
 use patok_proto::engine_client::EngineClient;
 use patok_proto::{
     AddTasks, AddTasksKind, AttachRequest, CancelSoftStop, CommandRequest, EditTask, IndentTask,
@@ -374,6 +375,32 @@ where
     }
 }
 
+/// Sends a profile command (T8.3) through the engine's existing profile
+/// command, modelled on [`change_task`]: a rejection lands on the overlay's
+/// status line (the status bar with the overlay closed), and on success the
+/// status clears; a `Select` also updates the app's profile right away, so a
+/// quick second keypress cycles from the new value instead of waiting for the
+/// engine's `ProfilesChanged` broadcast. The role rows follow through the
+/// existing `ConfigChanged` → `sync_readout` path.
+async fn change_profile<Req, Fut>(app: &mut App, action: ProfileAction, submit: Req)
+where
+    Req: FnOnce(CommandRequest) -> Fut,
+    Fut: std::future::Future<Output = CommandCall>,
+{
+    let Some(request) = patok_wire::profile_to_proto(action.clone()) else {
+        return;
+    };
+    match crate::driver::submit(submit, request, "profile change failed").await {
+        Ok(()) => {
+            app.overlay.status = None;
+            if let ProfileAction::Select(profile) = action {
+                app.profile = profile;
+            }
+        }
+        Err(error) => app.on_settings_rejected(error),
+    }
+}
+
 /// Runs one submit-family action's dispatch (T144.1): the one dispatch both
 /// the key arm and the mouse arm of [`event_loop`] route `SubmitTasks`,
 /// `InjectTask` and `EditTask` through, so a click on the add-task dialog's
@@ -653,6 +680,11 @@ async fn event_loop(
                     Action::ChangeTask { id, change } => {
                         change_task(app, &id, change, |c| client.submit_command(c)).await;
                     }
+                    // The Profile row's switch (T8.3): the engine's profile
+                    // command, sent at once.
+                    Action::Profile(action) => {
+                        change_profile(app, action, |c| client.submit_command(c)).await;
+                    }
                 },
                 Some(Ok(TermEvent::Paste(text))) => app.on_paste(&text),
                 // A click inside one of the two frames focuses it (T30.1);
@@ -708,6 +740,11 @@ async fn event_loop(
                     // does (T8.1), so it can ask for discovery too.
                     Action::DiscoverModels(provider) => {
                         discover_models(app, &provider, |c| client.submit_command(c)).await;
+                    }
+                    // The Profile row's switch (T8.3), dispatched like the key
+                    // arm's: the mouse arm's wildcard would silently drop it.
+                    Action::Profile(action) => {
+                        change_profile(app, action, |c| client.submit_command(c)).await;
                     }
                     _ => {}
                 },
@@ -1035,11 +1072,12 @@ mod tests {
 
     use super::{
         Action, App, CommandCall, FrameFocus, Outcome, QueueRun, Schema, SettingsSubmit,
-        ShutdownCall, ShutdownFlow, SubmitFlow, change_task, discover_models, interrupt_status,
-        research_queue, run_shutdown_family, run_submit_family, save_settings,
+        ShutdownCall, ShutdownFlow, SubmitFlow, change_profile, change_task, discover_models,
+        interrupt_status, research_queue, run_shutdown_family, run_submit_family, save_settings,
     };
     use super::{ModifyOtherKeys, shutdown_request};
     use crate::app::TaskChange;
+    use patok_core::settings::ProfileAction;
 
     fn ansi(command: &ModifyOtherKeys) -> String {
         let mut bytes = String::new();
@@ -1432,6 +1470,101 @@ mod tests {
             sent[0].action.as_ref().unwrap(),
             Proto::IndentTask(i) if i.id == "T2.1"
         ));
+    }
+
+    /// A profile switch sends the engine's profile command (T8.3); on accept
+    /// the overlay status clears and the app's profile follows at once, so a
+    /// quick second keypress cycles from the new value instead of waiting for
+    /// the engine's `ProfilesChanged` broadcast.
+    #[tokio::test]
+    async fn change_profile_sends_the_select_command_and_follows_the_profile() {
+        use patok_proto::command_request::Action as Proto;
+        use patok_proto::profile_command::Action as ProfileProto;
+        let mut app = app();
+        assert!(app.modals.push(crate::modal::Modal::Overlay));
+        app.overlay.status = Some(("stale".into(), StatusLevel::Info));
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        change_profile(
+            &mut app,
+            ProfileAction::Select(Some("cheap".into())),
+            recording_submit(&commands, true, ""),
+        )
+        .await;
+        let sent = commands.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        match sent[0].action.as_ref().unwrap() {
+            Proto::Profile(command) => match command.action.as_ref().unwrap() {
+                ProfileProto::Select(name) => assert_eq!(name, "cheap"),
+                other => panic!("unexpected profile action {other:?}"),
+            },
+            other => panic!("unexpected command {other:?}"),
+        }
+        assert_eq!(app.profile.as_deref(), Some("cheap"));
+        assert_eq!(app.overlay.status, None);
+    }
+
+    /// Selecting `default` is `Select(None)`, which the wire maps to the
+    /// proto's empty select; on accept the app's profile clears (T8.3).
+    #[tokio::test]
+    async fn change_profile_selecting_default_sends_the_empty_select() {
+        use patok_proto::command_request::Action as Proto;
+        use patok_proto::profile_command::Action as ProfileProto;
+        let mut app = app();
+        app.profile = Some("cheap".into());
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        change_profile(
+            &mut app,
+            ProfileAction::Select(None),
+            recording_submit(&commands, true, ""),
+        )
+        .await;
+        let sent = commands.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        match sent[0].action.as_ref().unwrap() {
+            Proto::Profile(command) => match command.action.as_ref().unwrap() {
+                ProfileProto::Select(name) => assert_eq!(name, ""),
+                other => panic!("unexpected profile action {other:?}"),
+            },
+            other => panic!("unexpected command {other:?}"),
+        }
+        assert_eq!(app.profile, None);
+    }
+
+    /// A rejection lands on the overlay's status line (the profile row lives
+    /// in the overlay) and leaves the app's profile unchanged; a transport
+    /// failure gets the prefix (T8.3).
+    #[tokio::test]
+    async fn change_profile_reports_a_rejection_on_the_overlay_status_line() {
+        let mut app = app();
+        assert!(app.modals.push(crate::modal::Modal::Overlay));
+        let reason = "profile 'cheap' does not exist";
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        change_profile(
+            &mut app,
+            ProfileAction::Select(Some("cheap".into())),
+            recording_submit(&commands, false, reason),
+        )
+        .await;
+        assert_eq!(
+            app.overlay.status.as_ref().map(|(text, _)| text.as_str()),
+            Some(reason)
+        );
+        assert_eq!(app.profile, None);
+        change_profile(
+            &mut app,
+            ProfileAction::Select(Some("cheap".into())),
+            failing_submit("gone"),
+        )
+        .await;
+        assert!(
+            app.overlay
+                .status
+                .as_ref()
+                .unwrap()
+                .0
+                .starts_with("profile change failed: ")
+        );
+        assert_eq!(app.profile, None);
     }
 
     /// Every other action keeps its own arm in the event loop: the shared

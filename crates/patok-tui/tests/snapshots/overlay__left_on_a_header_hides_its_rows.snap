@@ -8,10 +8,11 @@ expression: screen
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
 │    │  ▾ Agents                                                                             █│    │
-│    │      Research   claude/sonnet                                                         █│    │
-└────│      Planner    claude/opus                                                           █│────┘
-┌ Tas│      Builder    claude/opus                                                           █│────┐
-│○ T1│      Reviewer   claude/sonnet                                                         █│    │
+│    │      Profile    ‹ default ›                                                           █│    │
+└────│      Research   claude/sonnet                                                         █│────┘
+┌ Tas│      Planner    claude/opus                                                           █│────┐
+│○ T1│      Builder    claude/opus                                                           █│    │
+│    │      Reviewer   claude/sonnet                                                         █│    │
 │    │      Discovery  claude/opus                                                           █│    │
 │    │▶ ▸ Pipeline                                                                           █│    │
 │    │  ▾ Timeouts and pauses                                                                █│    │
@@ -19,14 +20,13 @@ expression: screen
 │    │      pause between tasks  10                                                          █│    │
 │    │      pause between agents  3                                                          █│    │
 │    │      pause between cycles  30                                                         █│    │
-│    │      engine idle timeout  1800                                                        █│    │
-│    │      [x] adaptive pauses                                                              █│    │
+│    │      engine idle timeout  1800                                                        ││    │
+│    │      [x] adaptive pauses                                                              ││    │
 │    │      discovery cooldown  300                                                          ││    │
 │    │      discovery cooldown cap  1800                                                     ││    │
 │    │  ▾ Git                                                                                ││    │
 │    │      [ ] auto-push enabled                                                            ││    │
 │    │      auto-push remote  (not set)                                                      ││    │
-│    │  ▾ History                                                                            ││    │
 │    │┌────────────────────────────────────── Pipeline ──────────────────────────────────────┐│    │
 │    ││How tasks flow through the pipeline: which stages may be skipped for simple tasks, how││    │
 │    ││the reviewer is scheduled, and how its findings are triaged.                          ││    │
