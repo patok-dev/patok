@@ -12,21 +12,21 @@ expression: screen
 └────│      Agent profile  ‹ default ›                                                       █│────┘
 ┌ Tas│  ▾ Research                                                                           █│────┐
 │○ T1│      agents  claude/sonnet                                                            █│    │
-│    │      [ ] skip research for simple                                                     █│    │
-│    │      [ ] groupwise research                                                           █│    │
+│    │      [ ] skip for simple tasks                                                        █│    │
+│    │      [ ] groupwise                                                                    █│    │
 │    │  ▾ Planner                                                                            █│    │
 │    │      agents  claude/opus                                                              ││    │
-│    │      [ ] plan enabled                                                                 ││    │
+│    │      [ ] enabled                                                                      ││    │
 │    │      [ ] grou┌──────────────────── Reviewer agents ────────────── [ x ] ┐             ││    │
 │    │  ▾ Builder   │    provider  model                                       │             ││    │
 │    │      agents  │▶  1  vibe      Provider default  lead                    │             ││    │
 │    │  ▾ Reviewer  │  + Add agent                                             │             ││    │
 │    │▶     agents  │                                                          │             ││    │
-│    │      [ ] revi│All agents run in parallel, then agent 1 merges the       │             ││    │
+│    │      [ ] enab│All agents run in parallel, then agent 1 merges the       │             ││    │
 │    │      [ ] skip│results.                                                  │             ││    │
-│    │      review c│The last agent cannot be removed                          │             ││    │
+│    │      skip aft│The last agent cannot be removed                          │             ││    │
 │    │      [ ] grou│ ←→ provider · Enter model                   [ Esc ] Done │             ││    │
-│    │      review m└──────────────────────────────────────────────────────────┘             ││    │
+│    │      multipas└──────────────────────────────────────────────────────────┘             ││    │
 │    │┌─────────────────────────────────────── agents ───────────────────────────────────────┐│    │
 │    ││The provider the reviewer role runs on. Applies at the next reviewer session start.   ││    │
 │    ││                                                                                      ││    │

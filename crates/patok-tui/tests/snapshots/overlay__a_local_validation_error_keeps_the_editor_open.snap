@@ -9,18 +9,18 @@ expression: "draw(&app, W, H)"
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
 │    │  ▾ Reviewer                                                                           ││    │
 │    │      agents  claude/sonnet                                                            ││    │
-└────│      [ ] review in loop                                                               ││────┘
-┌ Tas│      [ ] skip review for simple                                                       ││────┐
-│○ T1│      review confidence threshold  5                                                   ││    │
-│    │      [ ] groupwise review                                                             █│    │
-│    │      review multipass threshold  8                                                    █│    │
-│    │      confidence threshold  0.5                                                        █│    │
-│    │      review task severity  ‹ high ›                                                   █│    │
-│    │      review fix rounds  (not set)                                                     █│    │
+└────│      [ ] enabled                                                                      ││────┘
+┌ Tas│      [ ] skip for simple tasks                                                        ││────┐
+│○ T1│      skip after N passes  5                                                           ││    │
+│    │      [ ] groupwise                                                                    █│    │
+│    │      multipass threshold  8                                                           █│    │
+│    │      finding confidence  0.5                                                          █│    │
+│    │      task severity  ‹ high ›                                                          █│    │
+│    │      fix rounds  (not set)                                                            █│    │
 │    │  ▾ Discovery                                                                          █│    │
 │    │      agents  claude/opus                                                              █│    │
-│    │      discovery cooldown  300                                                          █│    │
-│    │      discovery cooldown cap  1800                                                     ││    │
+│    │      cooldown  300                                                                    █│    │
+│    │      cooldown cap  1800                                                               ││    │
 │    │  ▾ Timeouts and pauses                                                                ││    │
 │    │▶     agent timeout  0                                                                 ││    │
 │    │      pause between tasks  10                                                          ││    │

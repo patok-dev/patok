@@ -12,21 +12,21 @@ expression: screen
 └────│      Agent profile  ‹ default ›                                                       █│────┘
 ┌ Tas│  ▾ Research                                                                           █│────┐
 │○ T1│      agents  claude/sonnet                                                            █│    │
-│    │      [ ] skip research for simple                                                     █│    │
-│    │      [ ] groupwise research                                                           █│    │
+│    │      [ ] skip for simple tasks                                                        █│    │
+│    │      [ ] groupwise                                                                    █│    │
 │    │  ▾ Planner                                                                            █│    │
 │    │      agents  claude/opus                                                              ││    │
-│    │      [ ] plan enabled                                                                 ││    │
-│    │      [ ] groupwise plan                                                               ││    │
+│    │      [ ] enabled                                                                      ││    │
+│    │      [ ] groupwise                                                                    ││    │
 │    │  ▾ Builder   ┌───────────────────── Model · codex ─────────────── [ x ] ┐             ││    │
 │    │▶     agents  │▶ Provider default  (current)                             │             ││    │
 │    │  ▾ Reviewer  │  gpt-5             GPT-5                                 │             ││    │
 │    │      agents  │  gpt-5-mini                                              │             ││    │
-│    │      [ ] revi│  Custom...                                               │             ││    │
+│    │      [ ] enab│  Custom...                                               │             ││    │
 │    │      [ ] skip│ ↑↓/jk move              [ Enter ] Select  [ Esc ] Cancel │             ││    │
-│    │      review c└──────────────────────────────────────────────────────────┘             ││    │
-│    │      [ ] groupwise review                                                             ││    │
-│    │      review multipass threshold  8                                                    ││    │
+│    │      skip aft└──────────────────────────────────────────────────────────┘             ││    │
+│    │      [ ] groupwise                                                                    ││    │
+│    │      multipass threshold  8                                                           ││    │
 │    │┌─────────────────────────────────────── agents ───────────────────────────────────────┐│    │
 │    ││The provider the builder role runs on. Applies at the next builder session start.     ││    │
 │    ││                                                                                      ││    │

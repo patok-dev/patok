@@ -117,6 +117,19 @@ another agent uses, and a duplicate picker or custom model choice is refused wit
 leaving the value unchanged. Saving goes to `config.local.toml`; a row whose value is
 overridden by the project file is read-only and names its source.
 
+The role sections' rows carry short labels that rely on the section header, with their
+config keys: **Research** -- `agents`, skip for simple tasks (`skip_research_for_simple`),
+groupwise (`groupwise_research`); **Planner** -- `agents`, enabled (`plan_enabled`),
+groupwise (`groupwise_plan`); **Builder** -- `agents`; **Reviewer** -- `agents`, enabled
+(`review_in_loop`), skip for simple tasks (`skip_review_for_simple`), skip after N passes
+(`review_confidence_threshold`), groupwise (`groupwise_review`), multipass threshold
+(`review_multipass_threshold`), finding confidence (`confidence_threshold`), task severity
+(`review_task_severity`), fix rounds (`review_fix_rounds`); **Discovery** -- `agents`,
+cooldown (`discovery_cooldown_secs`), cooldown cap (`discovery_cooldown_cap_secs`). A message
+shown away from its row still names the role: the status line reads "Editing Reviewer fix
+rounds -- ..." or "Editing Discovery cooldown -- ..." when one of these rows is edited,
+while a row outside the role sections keeps its bare label ("Editing agent timeout -- ...").
+
 The General section's **Agent profile** row shows the selected profile as `‹ name ›`
 (`‹ default ›` when unset). Left/Right (or h/l) cycle `default` followed by every defined
 profile, wrapping, and switch at once through the engine's profile command -- not as a

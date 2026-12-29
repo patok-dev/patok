@@ -12,21 +12,21 @@ expression: screen
 └────│▶     Agent profile  ‹ alpha ›                                                         █│────┘
 ┌ Tas│  ▾ Research                                                                           █│────┐
 │○ T1│      agents  claude/sonnet                                                            █│    │
-│    │      [ ] skip research for simple                                                     █│    │
-│    │      [ ] groupwise research                                                           █│    │
+│    │      [ ] skip for simple tasks                                                        █│    │
+│    │      [ ] groupwise                                                                    █│    │
 │    │  ▾ Planner                                                                            █│    │
 │    │      agents  claude/opus                                                              ││    │
-│    │      [ ] plan enabled                                                                 ││    │
+│    │      [ ] enabled                                                                      ││    │
 │    │      [ ] grou┌────────────────── Delete profile alpha ─────────── [ x ] ┐             ││    │
 │    │  ▾ Builder   │▶ Delete -- remove the profile from the config file       │             ││    │
 │    │      agents  │  Cancel -- keep the profile                              │             ││    │
 │    │  ▾ Reviewer  │                                                          │             ││    │
 │    │      agents  │                                                          │             ││    │
-│    │      [ ] revi│                                                          │             ││    │
+│    │      [ ] enab│                                                          │             ││    │
 │    │      [ ] skip│                                                          │             ││    │
-│    │      review c│ ↑↓ move                [ Enter ] Confirm  [ Esc ] Cancel │             ││    │
+│    │      skip aft│ ↑↓ move                [ Enter ] Confirm  [ Esc ] Cancel │             ││    │
 │    │      [ ] grou└──────────────────────────────────────────────────────────┘             ││    │
-│    │      review multipass threshold  8                                                    ││    │
+│    │      multipass threshold  8                                                           ││    │
 │    │┌─────────────────────────────────── Agent profile ────────────────────────────────────┐│    │
 │    ││The active profile name. Unset, empty string or 'default' uses the default profile. A ││    │
 │    ││change applies at the next task start.                                                ││    │

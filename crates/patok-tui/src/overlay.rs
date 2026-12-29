@@ -741,6 +741,29 @@ impl SettingsOverlay {
         self.drafts.insert(key.to_string(), value);
     }
 
+    /// The label as named away from its row: a role section's short labels rely
+    /// on the header, so the message carries the section title.
+    fn qualified_label(row: Row) -> String {
+        for section in SECTIONS {
+            if !section
+                .rows
+                .iter()
+                .any(|candidate| candidate.key == row.key && candidate.schema == row.schema)
+            {
+                continue;
+            }
+            if section
+                .rows
+                .iter()
+                .any(|candidate| matches!(candidate.kind, FieldKind::Role(_)))
+            {
+                return format!("{} {}", section.title, row.label);
+            }
+            return row.label.to_string();
+        }
+        row.label.to_string()
+    }
+
     /// Opens the inline editor on `row`, prefilled from `current`.
     pub(crate) fn open_editor(&mut self, row: Row, current: Option<SettingValue>) {
         let prefill = current.map(|value| value.to_string()).unwrap_or_default();
@@ -752,7 +775,7 @@ impl SettingsOverlay {
         self.status = Some((
             format!(
                 "Editing {} -- Enter confirms, Ctrl+U clears, Esc cancels",
-                row.label
+                Self::qualified_label(row)
             ),
             StatusLevel::Info,
         ));
@@ -1405,6 +1428,29 @@ mod tests {
                 "adaptive_pauses",
             ]
         );
+        // The role sections' short labels (SPEC section 11): each relies on
+        // its section header, so the same label repeats across sections.
+        let labels = |index: usize| -> Vec<&str> {
+            SECTIONS[index].rows.iter().map(|row| row.label).collect()
+        };
+        assert_eq!(labels(1), ["agents", "skip for simple tasks", "groupwise"]);
+        assert_eq!(labels(2), ["agents", "enabled", "groupwise"]);
+        assert_eq!(labels(3), ["agents"]);
+        assert_eq!(
+            labels(4),
+            [
+                "agents",
+                "enabled",
+                "skip for simple tasks",
+                "skip after N passes",
+                "groupwise",
+                "multipass threshold",
+                "finding confidence",
+                "task severity",
+                "fix rounds",
+            ]
+        );
+        assert_eq!(labels(5), ["agents", "cooldown", "cooldown cap"]);
         // The General section's second row is the profile selector, labelled
         // "Agent profile"; each role section opens with its summary row,
         // labelled "agents" (the header and the dialog title carry the role).
@@ -1423,6 +1469,50 @@ mod tests {
                 .iter()
                 .flat_map(|section| section.rows.iter())
                 .all(|row| row.key != "engine_version" && row.key != "shell_version")
+        );
+    }
+
+    #[test]
+    fn the_editing_status_names_the_role_behind_a_short_label() {
+        // A role section's short label relies on its header, so the status
+        // line shown away from the row qualifies it with the section title
+        // (SPEC section 11); a row outside the role sections keeps its bare
+        // label.
+        let row = |key: &str| {
+            SECTIONS
+                .iter()
+                .flat_map(|section| section.rows.iter())
+                .find(|row| row.key == key)
+                .copied()
+                .unwrap_or_else(|| panic!("`{key}` has no row"))
+        };
+        fn status_text(overlay: &SettingsOverlay) -> &str {
+            overlay
+                .status
+                .as_ref()
+                .map(|(text, _)| text.as_str())
+                .unwrap_or("")
+        }
+        let mut subject = overlay();
+        subject.open_editor(row("review_fix_rounds"), None);
+        assert_eq!(
+            status_text(&subject),
+            "Editing Reviewer fix rounds -- Enter confirms, Ctrl+U clears, Esc cancels"
+        );
+        subject.open_editor(row("discovery_cooldown_secs"), None);
+        assert_eq!(
+            status_text(&subject),
+            "Editing Discovery cooldown -- Enter confirms, Ctrl+U clears, Esc cancels"
+        );
+        subject.open_editor(row("discovery_cooldown_cap_secs"), None);
+        assert_eq!(
+            status_text(&subject),
+            "Editing Discovery cooldown cap -- Enter confirms, Ctrl+U clears, Esc cancels"
+        );
+        subject.open_editor(row("agent_timeout_secs"), None);
+        assert_eq!(
+            status_text(&subject),
+            "Editing agent timeout -- Enter confirms, Ctrl+U clears, Esc cancels"
         );
     }
 

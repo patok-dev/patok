@@ -12,21 +12,21 @@ expression: screen
 └────│      Agent profile  ‹ default ›                                                       █│────┘
 ┌ Tas│  ▾ Research                                                                           █│────┐
 │○ T1│▶     agents  claude/sonnet                                                            █│    │
-│    │      [ ] skip research for simple                                                     █│    │
-│    │      [ ] groupwise research                                                           █│    │
+│    │      [ ] skip for simple tasks                                                        █│    │
+│    │      [ ] groupwise                                                                    █│    │
 │    │  ▾ Planner                                                                            █│    │
 │    │      agents  claude/opus                                                              ││    │
-│    │      [ ] plan enabled                                                                 ││    │
+│    │      [ ] enabled                                                                      ││    │
 │    │      [ ] grou┌──────────────────── Research agents ────────────── [ x ] ┐             ││    │
 │    │  ▾ Builder   ┌───────────────────── Model · claude ────────────── [ x ] ┐             ││    │
 │    │      agents  │  Provider default                                        │             ││    │
 │    │  ▾ Reviewer  │  opus              Opus                                  │             ││    │
 │    │      agents  │▶ sonnet            Sonnet  (current)                     │             ││    │
-│    │      [ ] revi│  haiku                                                   │             ││    │
+│    │      [ ] enab│  haiku                                                   │             ││    │
 │    │      [ ] skip│  Custom...                                               │             ││    │
-│    │      review c│ ↑↓/jk move              [ Enter ] Select  [ Esc ] Cancel │             ││    │
+│    │      skip aft│ ↑↓/jk move              [ Enter ] Select  [ Esc ] Cancel │             ││    │
 │    │      [ ] grou└──────────────────────────────────────────────────────────┘             ││    │
-│    │      review m└──────────────────────────────────────────────────────────┘             ││    │
+│    │      multipas└──────────────────────────────────────────────────────────┘             ││    │
 │    │┌─────────────────────────────────────── agents ───────────────────────────────────────┐│    │
 │    ││The provider the research role runs on. Applies at the next research session start.   ││    │
 │    ││                                                                                      ││    │

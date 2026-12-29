@@ -169,6 +169,36 @@ fn toggle_section(app: &mut App, index: usize) {
     press(app, KeyCode::Enter);
 }
 
+/// The screen lines of one section's rows: everything between its header
+/// line (matched by the fold indicator and the title) and the next header
+/// line. The role sections reuse short labels (SPEC section 11), so a label
+/// assertion scopes to its own section through this instead of searching
+/// the whole screen.
+fn section_body<'a>(screen: &'a str, title: &str) -> Vec<&'a str> {
+    let lines: Vec<&str> = screen.split('\n').collect();
+    let is_header = |line: &&str| line.contains("▾ ") || line.contains("▸ ");
+    let start = lines
+        .iter()
+        .position(|line| is_header(line) && line.contains(title))
+        .unwrap_or_else(|| panic!("no header for `{title}`\n{screen}"));
+    let end = lines[start + 1..]
+        .iter()
+        .position(is_header)
+        .map(|offset| start + 1 + offset)
+        .unwrap_or(lines.len());
+    lines[start + 1..end].to_vec()
+}
+
+/// The screen line of the focused entry, the one carrying the `▶` cursor
+/// marker. Short labels repeat across the role sections, so a focused-row
+/// assertion reads this line instead of searching the whole screen.
+fn focused_line(screen: &str) -> &str {
+    screen
+        .split('\n')
+        .find(|line| line.contains('▶'))
+        .unwrap_or_else(|| panic!("no focused line\n{screen}"))
+}
+
 const W: u16 = 100;
 /// Tall enough that the 80%-height modal shows every row of the model.
 const H: u16 = 40;
@@ -352,22 +382,37 @@ fn question_mark_opens_the_fresh_overlay() {
     assert!(!screen.contains("engine version"), "{screen}");
     assert!(!screen.contains("shell version"), "{screen}");
     assert!(screen.contains("engine 0.1.0 · shell 0.0.0"), "{screen}");
-    assert!(screen.contains("[ ] plan enabled"), "{screen}");
+    // The Planner section's `enabled` row (plan_enabled is off in the
+    // readout); the label is short and the Reviewer section reuses it, so
+    // the assertion scopes to the Planner section's own lines.
+    assert!(
+        section_body(&screen, "Planner")
+            .iter()
+            .any(|line| line.contains("[ ] enabled")),
+        "{screen}"
+    );
     assert!(screen.contains("‹ sprint ›"), "{screen}");
     assert!(screen.contains("auto-push remote"), "{screen}");
     insta::assert_snapshot!(screen);
 }
 
-/// The research-skip key's row carries its research name (T68.1, T69.1: the
-/// role that once owned it is folded into the research agent, so no settings
-/// surface names it any more).
+/// The research-skip key's row sits in the Research section under the short
+/// label "skip for simple tasks" (SPEC section 11: the label relies on the
+/// section header; T68.1, T69.1 folded the role that once owned the key into
+/// the research agent, so no settings surface names that role any more).
 #[test]
 fn the_research_section_shows_the_skip_research_row_and_no_folded_role_text() {
     let app = open();
     // The research rows sit near the top of the list, so the taller screen's
-    // list reaches them.
+    // list reaches them. The Reviewer section reuses the short label, so the
+    // assertion scopes to the Research section's own lines.
     let screen = draw(&app, W, 60);
-    assert!(screen.contains("[ ] skip research for simple"), "{screen}");
+    assert!(
+        section_body(&screen, "Research")
+            .iter()
+            .any(|line| line.contains("[ ] skip for simple tasks")),
+        "{screen}"
+    );
     // The folded role's old name is gone from every rendered settings surface;
     // the needle is assembled so the sweep does not find it here either.
     let folded = ["s", "c", "o", "u", "t"].concat();
@@ -390,9 +435,11 @@ fn toggling_a_bool_drafts_the_change_without_sending_it() {
         app.overlay.drafts.get("plan_enabled"),
         Some(&SettingValue::Bool(true))
     );
-    // The row shows the drafted value, with no saved status line.
+    // The row shows the drafted value, with no saved status line. The label
+    // is the short `enabled`, which the Reviewer section's row also carries,
+    // so the assertion reads the focused line.
     let screen = draw(&app, W, H);
-    assert!(screen.contains("[x] plan enabled"), "{screen}");
+    assert!(focused_line(&screen).contains("[x] enabled"), "{screen}");
     assert!(!screen.contains("Saved."), "{screen}");
     insta::assert_snapshot!(screen);
     // A rejected draft keeps the draft and shows the reason in the status line.
@@ -400,7 +447,7 @@ fn toggling_a_bool_drafts_the_change_without_sending_it() {
     assert!(app.overlay.dirty());
     let screen = draw(&app, W, H);
     assert!(screen.contains("must be a boolean"), "{screen}");
-    assert!(screen.contains("[x] plan enabled"), "{screen}");
+    assert!(focused_line(&screen).contains("[x] enabled"), "{screen}");
 }
 
 #[test]
@@ -581,8 +628,16 @@ fn left_on_a_header_hides_its_rows() {
     assert_eq!(press(&mut app, KeyCode::Left), Action::None);
     let screen = draw(&app, W, H);
     assert!(screen.contains("▸ Research"), "{screen}");
-    assert!(!screen.contains("skip research for simple"), "{screen}");
-    assert!(!screen.contains("groupwise research"), "{screen}");
+    // The short labels repeat across the role sections, so the negative
+    // check scopes to the folded section's own lines: it shows no rows at
+    // all, while the untouched Planner section still renders its rows.
+    assert!(section_body(&screen, "Research").is_empty(), "{screen}");
+    assert!(
+        section_body(&screen, "Planner")
+            .iter()
+            .any(|line| line.contains("groupwise")),
+        "{screen}"
+    );
     // An untouched section keeps its expanded indicator.
     assert!(screen.contains("▾ Planner"), "{screen}");
     insta::assert_snapshot!(screen);
@@ -597,7 +652,12 @@ fn right_on_a_folded_header_bring_its_rows_back() {
     assert_eq!(press(&mut app, KeyCode::Right), Action::None);
     let screen = draw(&app, W, H);
     assert!(screen.contains("▾ Research"), "{screen}");
-    assert!(screen.contains("skip research for simple"), "{screen}");
+    assert!(
+        section_body(&screen, "Research")
+            .iter()
+            .any(|line| line.contains("skip for simple tasks")),
+        "{screen}"
+    );
     assert_ne!(screen, folded);
     // A second Right changes nothing: the section is already expanded.
     assert_eq!(press(&mut app, KeyCode::Right), Action::None);
@@ -668,7 +728,10 @@ fn row_key_handling_is_untouched_with_a_section_folded() {
     let mut app = open();
     focus_header(&mut app, 5);
     press(&mut app, KeyCode::Left);
-    assert!(!draw(&app, W, H).contains("discovery cooldown"));
+    // Folded, the Discovery section shows no rows -- its `cooldown` labels
+    // are gone from its own lines.
+    let screen = draw(&app, W, H);
+    assert!(section_body(&screen, "Discovery").is_empty(), "{screen}");
     // Enter on a bool row still drafts the flip.
     focus_field(&mut app, "adaptive_pauses");
     assert_eq!(press(&mut app, KeyCode::Enter), Action::None);
@@ -941,11 +1004,11 @@ fn entry_rows_indent_under_their_section_headers() {
         "agents  claude/sonnet",
         "agents  claude/opus",
         "run mode",
-        "confidence threshold",
+        "finding confidence",
         "agent timeout",
         "pause between tasks",
         "adaptive pauses",
-        "discovery cooldown cap",
+        "cooldown cap",
         "auto-push remote",
         "history dir",
         "history retention days",
@@ -961,9 +1024,15 @@ fn entry_rows_indent_under_their_section_headers() {
         );
     }
     // The focused row keeps the cursor marker at the margin, then the indent.
-    let focused = body("plan enabled");
+    // Its label is the short `enabled`, which other role sections reuse, so
+    // the line is found by its cursor marker rather than by its label.
+    let focused: String = focused_line(&screen).chars().skip(6).collect();
     assert!(
         focused.starts_with("▶     "),
+        "focused entry row: {focused:?}"
+    );
+    assert!(
+        focused.contains("enabled"),
         "focused entry row: {focused:?}"
     );
     // The ten section headers keep the bare marker margin. The search carries
@@ -1504,7 +1573,9 @@ fn h_and_l_fold_and_unfold_headers_like_left_and_right() {
     assert_eq!(press(&mut app, KeyCode::Char('h')), Action::None);
     let folded = draw(&app, W, H);
     assert!(folded.contains("▸ Research"), "{folded}");
-    assert!(!folded.contains("skip research for simple"), "{folded}");
+    // The short label repeats in the Reviewer section, so the negative check
+    // scopes to the folded section's own lines: it shows no rows at all.
+    assert!(section_body(&folded, "Research").is_empty(), "{folded}");
     // h on an already-folded header is ignored, like Left.
     assert_eq!(press(&mut app, KeyCode::Char('h')), Action::None);
     assert_eq!(draw(&app, W, H), folded);
@@ -1512,7 +1583,12 @@ fn h_and_l_fold_and_unfold_headers_like_left_and_right() {
     assert_eq!(press(&mut app, KeyCode::Char('l')), Action::None);
     let screen = draw(&app, W, H);
     assert!(screen.contains("▾ Research"), "{screen}");
-    assert!(screen.contains("skip research for simple"), "{screen}");
+    assert!(
+        section_body(&screen, "Research")
+            .iter()
+            .any(|line| line.contains("skip for simple tasks")),
+        "{screen}"
+    );
     assert_ne!(screen, folded);
     // A second l changes nothing: the section is already expanded.
     assert_eq!(press(&mut app, KeyCode::Char('l')), Action::None);

@@ -12,21 +12,21 @@ expression: screen
 └────│▶     Agent profile  ‹ beta ›                                                          █│────┘
 ┌ Tas│  ▾ Research                                                                           █│────┐
 │○ T1│      agents  claude/sonnet                                                            █│    │
-│    │      [ ] skip research for simple                                                     █│    │
-│    │      [ ] groupwise research                                                           █│    │
+│    │      [ ] skip for simple tasks                                                        █│    │
+│    │      [ ] groupwise                                                                    █│    │
 │    │  ▾ Planner                                                                            █│    │
 │    │      agents  claude/opus                                                              ││    │
-│    │      [ ] plan enabled                                                                 ││    │
-│    │      [ ] groupwise plan                                                               ││    │
+│    │      [ ] enabled                                                                      ││    │
+│    │      [ ] groupwise                                                                    ││    │
 │    │  ▾ Builder                                                                            ││    │
 │    │      agents  claude/opus                                                              ││    │
 │    │  ▾ Reviewer                                                                           ││    │
 │    │      agents  claude/sonnet                                                            ││    │
-│    │      [ ] review in loop                                                               ││    │
-│    │      [ ] skip review for simple                                                       ││    │
-│    │      review confidence threshold  5                                                   ││    │
-│    │      [ ] groupwise review                                                             ││    │
-│    │      review multipass threshold  8                                                    ││    │
+│    │      [ ] enabled                                                                      ││    │
+│    │      [ ] skip for simple tasks                                                        ││    │
+│    │      skip after N passes  5                                                           ││    │
+│    │      [ ] groupwise                                                                    ││    │
+│    │      multipass threshold  8                                                           ││    │
 │    │┌─────────────────────────────────── Agent profile ────────────────────────────────────┐│    │
 │    ││The active profile name. Unset, empty string or 'default' uses the default profile. A ││    │
 │    ││change applies at the next task start.                                                ││    │

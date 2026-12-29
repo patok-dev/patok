@@ -12,21 +12,21 @@ expression: screen
 └────│      Agent profile  ‹ default ›                                                       █│────┘
 ┌ Tas│  ▾ Research                                                                           █│────┐
 │○ T1│▶     agents  claude/sonnet · codex/gpt-5  [set by project, env]                       █│    │
-│    │      [ ] skip research for simple                                                     █│    │
-│    │      [ ] groupwise research                                                           █│    │
+│    │      [ ] skip for simple tasks                                                        █│    │
+│    │      [ ] groupwise                                                                    █│    │
 │    │  ▾ Planner                                                                            █│    │
 │    │      agents  claude/opus                                                              ││    │
-│    │      [ ] plan enabled                                                                 ││    │
+│    │      [ ] enabled                                                                      ││    │
 │    │      [ ] grou┌──────────────────── Research agents ────────────── [ x ] ┐             ││    │
 │    │  ▾ Builder   │    provider  model                                       │             ││    │
 │    │      agents  │▶  1  claude    sonnet  lead  [set by project]            │             ││    │
 │    │  ▾ Reviewer  │   2  codex     gpt-5   [set by env]                      │             ││    │
 │    │      agents  │                                                          │             ││    │
-│    │      [ ] revi│All agents run in parallel, then agent 1 merges the       │             ││    │
+│    │      [ ] enab│All agents run in parallel, then agent 1 merges the       │             ││    │
 │    │      [ ] skip│results.                                                  │             ││    │
-│    │      review c│                                                          │             ││    │
+│    │      skip aft│                                                          │             ││    │
 │    │      [ ] grou│ ←→ provider · Enter model                   [ Esc ] Done │             ││    │
-│    │      review m└──────────────────────────────────────────────────────────┘             ││    │
+│    │      multipas└──────────────────────────────────────────────────────────┘             ││    │
 │    │┌─────────────────────────────────────── agents ───────────────────────────────────────┐│    │
 │    ││The provider the research role runs on. Applies at the next research session start.   ││    │
 │    ││                                                                                      ││    │

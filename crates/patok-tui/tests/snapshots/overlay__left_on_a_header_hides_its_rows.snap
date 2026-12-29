@@ -13,20 +13,20 @@ expression: screen
 ┌ Tas│▶ ▸ Research                                                                           █│────┐
 │○ T1│  ▾ Planner                                                                            █│    │
 │    │      agents  claude/opus                                                              █│    │
-│    │      [ ] plan enabled                                                                 █│    │
-│    │      [ ] groupwise plan                                                               █│    │
+│    │      [ ] enabled                                                                      █│    │
+│    │      [ ] groupwise                                                                    █│    │
 │    │  ▾ Builder                                                                            █│    │
 │    │      agents  claude/opus                                                              ││    │
 │    │  ▾ Reviewer                                                                           ││    │
 │    │      agents  claude/sonnet                                                            ││    │
-│    │      [ ] review in loop                                                               ││    │
-│    │      [ ] skip review for simple                                                       ││    │
-│    │      review confidence threshold  5                                                   ││    │
-│    │      [ ] groupwise review                                                             ││    │
-│    │      review multipass threshold  8                                                    ││    │
-│    │      confidence threshold  0.5                                                        ││    │
-│    │      review task severity  ‹ high ›                                                   ││    │
-│    │      review fix rounds  (not set)                                                     ││    │
+│    │      [ ] enabled                                                                      ││    │
+│    │      [ ] skip for simple tasks                                                        ││    │
+│    │      skip after N passes  5                                                           ││    │
+│    │      [ ] groupwise                                                                    ││    │
+│    │      multipass threshold  8                                                           ││    │
+│    │      finding confidence  0.5                                                          ││    │
+│    │      task severity  ‹ high ›                                                          ││    │
+│    │      fix rounds  (not set)                                                            ││    │
 │    │┌────────────────────────────────────── Research ──────────────────────────────────────┐│    │
 │    ││Research: the agents that investigate a task before it is planned, and when that is   ││    │
 │    ││skipped or shared by a group.                                                         ││    │

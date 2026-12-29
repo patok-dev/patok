@@ -7,7 +7,7 @@ expression: screen
 │no output yet                                                                                     │
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
-│    │      discovery cooldown cap  1800                                                     ││    │
+│    │      cooldown cap  1800                                                               ││    │
 │    │  ▾ Timeouts and pauses                                                                ││    │
 └────│      agent timeout  600                                                               ││────┘
 ┌ Tas│      pause between tasks  10                                                          ││────┐

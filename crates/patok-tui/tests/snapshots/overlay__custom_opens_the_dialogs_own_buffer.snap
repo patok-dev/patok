@@ -12,21 +12,21 @@ expression: "draw(&app, W, H)"
 └────│      Agent profile  ‹ default ›                                                       █│────┘
 ┌ Tas│  ▾ Research                                                                           █│────┐
 │○ T1│      agents  claude/sonnet                                                            █│    │
-│    │      [ ] skip research for simple                                                     █│    │
-│    │      [ ] groupwise research                                                           █│    │
+│    │      [ ] skip for simple tasks                                                        █│    │
+│    │      [ ] groupwise                                                                    █│    │
 │    │  ▾ Planner                                                                            █│    │
 │    │      agents  claude/opus                                                              ││    │
-│    │      [ ] plan enabled                                                                 ││    │
-│    │      [ ] groupwise plan                                                               ││    │
+│    │      [ ] enabled                                                                      ││    │
+│    │      [ ] groupwise                                                                    ││    │
 │    │  ▾ Builder   ┌───────────────────── Builder agents ────────────── [ x ] ┐             ││    │
 │    │▶     agents  │    provider  model                                       │             ││    │
 │    │  ▾ Reviewer  │▶  1  claude    opus    lead                              │             ││    │
 │    │      agents  │                                                          │             ││    │
-│    │      [ ] revi│Custom model -- Enter commits, Esc cancels                │             ││    │
+│    │      [ ] enab│Custom model -- Enter commits, Esc cancels                │             ││    │
 │    │      [ ] skip│ ←→ provider · Enter model                   [ Esc ] Done │             ││    │
-│    │      review c└──────────────────────────────────────────────────────────┘             ││    │
-│    │      [ ] groupwise review                                                             ││    │
-│    │      review multipass threshold  8                                                    ││    │
+│    │      skip aft└──────────────────────────────────────────────────────────┘             ││    │
+│    │      [ ] groupwise                                                                    ││    │
+│    │      multipass threshold  8                                                           ││    │
 │    │┌─────────────────────────────────────── agents ───────────────────────────────────────┐│    │
 │    ││The provider the builder role runs on. Applies at the next builder session start.     ││    │
 │    ││                                                                                      ││    │

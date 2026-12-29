@@ -12,22 +12,22 @@ expression: "draw(&app, W, H)"
 └────│      Agent profile  ‹ default ›                                                       █│────┘
 ┌ Tas│  ▾ Research                                                                           █│────┐
 │○ T1│      agents  claude/sonnet                                                            █│    │
-│    │      [ ] skip research for simple                                                     █│    │
-│    │      [ ] groupwise research                                                           █│    │
+│    │      [ ] skip for simple tasks                                                        █│    │
+│    │      [ ] groupwise                                                                    █│    │
 │    │  ▾ Planner                                                                            █│    │
 │    │      agents  claude/opus                                                              ││    │
-│    │▶     [x] plan enabled                                                                 ││    │
+│    │▶     [x] enabled                                                                      ││    │
 │    │      [ ] grou┌──────────────────── Unsaved changes ────────────── [ x ] ┐             ││    │
 │    │  ▾ Builder   │▶ Save -- apply every drafted change and close            │             ││    │
 │    │      agents  │  Discard -- throw away the drafted changes and close     │             ││    │
 │    │  ▾ Reviewer  │  Cancel -- back to the settings                          │             ││    │
 │    │      agents  │                                                          │             ││    │
-│    │      [ ] revi│                                                          │             ││    │
+│    │      [ ] enab│                                                          │             ││    │
 │    │      [ ] skip│                                                          │             ││    │
-│    │      review c│ ↑↓ move                [ Enter ] Confirm  [ Esc ] Cancel │             ││    │
+│    │      skip aft│ ↑↓ move                [ Enter ] Confirm  [ Esc ] Cancel │             ││    │
 │    │      [ ] grou└──────────────────────────────────────────────────────────┘             ││    │
-│    │      review multipass threshold  8                                                    ││    │
-│    │┌──────────────────────────────────── plan enabled ────────────────────────────────────┐│    │
+│    │      multipass threshold  8                                                           ││    │
+│    │┌────────────────────────────────────── enabled ───────────────────────────────────────┐│    │
 │    ││Whether a plan session runs before each builder session.                              ││    │
 │    ││                                                                                      ││    │
 │    ││                                                                                      ││    │

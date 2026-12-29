@@ -1941,7 +1941,14 @@ async fn the_settings_overlay_drafts_saves_and_discards_changes() {
     // Nothing was persisted while editing: no config file appeared.
     assert!(!config_file.exists());
     let screen = draw(&app);
-    assert!(screen.contains("[x] plan enabled"), "{screen}");
+    // The row's label is the short `enabled`, which the Reviewer section's
+    // row also carries (on by default), so the assertion reads the focused
+    // line -- the one with the ▶ cursor marker.
+    let focused = screen
+        .split('\n')
+        .find(|line| line.contains('▶'))
+        .unwrap_or_else(|| panic!("no focused line\n{screen}"));
+    assert!(focused.contains("[x] enabled"), "{screen}");
     assert!(!screen.contains("Saved."), "{screen}");
 
     // Esc opens the three-choice dialog; Enter on Save asks the driver to apply
