@@ -181,6 +181,9 @@ impl<'a> ReviewStep<'a> {
             confidence_consecutive_passes: confidence.match_shape(&task.description, complexity),
             stage_enabled: ctx.review_stage_enabled(),
             last_fix_task,
+            // SPEC section 10: a review covering the group's deferred tasks is
+            // never skipped as simple or by learned confidence.
+            covers_deferred: !covered.is_empty(),
         };
         if let Some(reason) = skip_review(&inputs) {
             tracing::info!("review skipped for {}: {}", task.id, reason.reason());

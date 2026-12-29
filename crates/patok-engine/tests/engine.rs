@@ -4678,6 +4678,50 @@ async fn groupwise_review_defers_every_task_but_the_last_and_the_last_diff_spans
     }
 }
 
+/// T11.4 (SPEC section 10): with groupwise review on and the default
+/// `skip_review_for_simple`, the group's last task's review covers the
+/// deferred tasks, so it is never skipped as simple; a lone simple task's
+/// review still is (covered by
+/// `a_simple_task_with_a_passing_build_skips_the_review`).
+#[tokio::test]
+async fn a_group_review_covering_deferred_tasks_is_not_skipped_as_simple() {
+    let tasks = "- [ ] T1.1: add the first file\n- [ ] T1.2: add the second file\n";
+    let fixture = Fixture::new(tasks);
+    let provider = MockProvider::per_session(vec![
+        builder_with_claims("first.txt", "first\n", "none"),
+        builder_with_claims("second.txt", "second\n", "none"),
+        review_pass(),
+    ]);
+    // The default settings: skip_review_for_simple is on, so each task's clean
+    // simple build would skip its review but for the group rules.
+    let engine = fixture.engine_configured(provider.clone(), "");
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    let events = collect_until(&mut attachment.events, is_phase_startup).await;
+
+    // T1.1 defers with the groupwise reason.
+    assert!(
+        notices(&events).iter().any(|(level, text)| {
+            *level == NoticeLevel::Info
+                && text
+                    == "Review skipped for T1.1: groupwise review defers the review to the group's last task."
+        })
+    );
+    // T1.2's review is not skipped as simple: it covers the deferred T1.1.
+    assert!(
+        !notices(&events).iter().any(|(_, text)| {
+            text == "Review skipped for T1.2: a simple task whose builder verification exited cleanly; skip review for simple."
+        }),
+        "the group review covering deferred tasks must not be skipped as simple"
+    );
+    // Two builders, then the group's reviewer; the sprint config ends the
+    // session on the emptied queue (T103.1).
+    let sessions = provider.sessions();
+    let labels: Vec<_> = sessions.iter().map(|s| s.label.as_str()).collect();
+    assert_eq!(labels, ["T1.1", "T1.2", "review"]);
+}
+
 /// T107.1: the groupwise review passes the group's last task, ticks it, and the
 /// orchestrator advances to the next group's task.
 #[tokio::test]

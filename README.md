@@ -364,7 +364,10 @@ each plan entry to be checked, so nothing is lost between build sessions. This
 applies to the combined, integration, multi-agent member and orchestrator
 reviews; per-file reviewers stay limited to their one file. A review of a single
 task that has a group plan checks that task's entries completely; entries of
-tasks not yet built are not missing.
+tasks not yet built are not missing. Such a review covering deferred tasks is
+never skipped as simple or by learned confidence, because it is the only check
+of those tasks' work; `review_in_loop = false` and a disabled review stage still
+skip it (SPEC section 10).
 
 ### Multi-agent review
 

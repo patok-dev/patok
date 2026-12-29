@@ -559,6 +559,10 @@ pub(crate) struct SkipInputs {
     /// are never skipped, so they always run the review even if they would otherwise
     /// be skipped by SimpleWithPassingBuild or LearnedConfidence.
     pub last_fix_task: bool,
+    /// The review covers tasks deferred by groupwise review (SPEC section 10):
+    /// it is the only check of their work, so it is never skipped as simple or
+    /// by learned confidence.
+    pub covers_deferred: bool,
 }
 
 /// Decides whether the review runs, recording why when it does not.
@@ -569,9 +573,10 @@ pub(crate) fn skip_review(inputs: &SkipInputs) -> Option<SkipReason> {
     if inputs.group_deferred {
         return Some(SkipReason::GroupDeferred);
     }
-    // The group's last R task is always reviewed, however simple or familiar it
-    // looks: it is the only check of the fixes.
-    let may_skip = !inputs.last_fix_task;
+    // The group's last R task and a review covering deferred tasks are always
+    // reviewed, however simple or familiar they look: they are the only check
+    // of the fixes and of the deferred tasks' work.
+    let may_skip = !inputs.last_fix_task && !inputs.covers_deferred;
     if may_skip
         && inputs.skip_review_for_simple
         && inputs.complexity == Some(Complexity::Simple)
@@ -1504,6 +1509,7 @@ mod tests {
             confidence_consecutive_passes: None,
             stage_enabled: true,
             last_fix_task: false,
+            covers_deferred: false,
         };
         // Review in loop off wins over everything.
         let mut inputs = base;
@@ -1744,6 +1750,41 @@ mod tests {
             ..SkipInputs::default()
         };
         assert_eq!(skip_review(&inputs), None);
+        assert_eq!(
+            skip_review(&SkipInputs {
+                stage_enabled: false,
+                ..inputs
+            }),
+            Some(SkipReason::StageDisabled)
+        );
+    }
+
+    #[test]
+    fn a_review_covering_deferred_tasks_is_never_skipped_as_simple_or_learned() {
+        // Simple and learned confidence would both fire for these inputs.
+        let inputs = SkipInputs {
+            review_in_loop: true,
+            skip_review_for_simple: true,
+            complexity: Some(Complexity::Simple),
+            builder_clean: true,
+            review_confidence_threshold: 1,
+            confidence_consecutive_passes: Some(5),
+            stage_enabled: true,
+            last_fix_task: false,
+            covers_deferred: true,
+            ..SkipInputs::default()
+        };
+        // The review runs: it is the only check of the deferred tasks' work.
+        assert_eq!(skip_review(&inputs), None);
+        // Review in loop off still skips it.
+        assert_eq!(
+            skip_review(&SkipInputs {
+                review_in_loop: false,
+                ..inputs
+            }),
+            Some(SkipReason::ReviewInLoopOff)
+        );
+        // A disabled stage still skips it.
         assert_eq!(
             skip_review(&SkipInputs {
                 stage_enabled: false,
