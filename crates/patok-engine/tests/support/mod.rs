@@ -125,7 +125,7 @@ impl Fixture {
             open_group: self.data.path().join("open-group.json"),
             config_files: patok_config::ConfigFiles {
                 user_global: Some(self.user_config()),
-                user_local: None,
+                user_local: Some(self.local_config()),
             },
         }
     }
@@ -156,9 +156,9 @@ impl Fixture {
         Engine::new(self.config_review(), Arc::new(provider))
     }
 
-    /// An engine whose daemon settings come from a written user-wide `config.toml`,
-    /// the file settings changes are saved to, with the
-    /// given `[daemon]` table; the provider resolves to the mock whatever the
+    /// An engine whose daemon settings come from a written user-wide `config.toml`
+    /// (the lower file layer settings changes override from `config.local.toml`),
+    /// with the given `[daemon]` table; the provider resolves to the mock whatever the
     /// kind. The review stage is on.
     pub fn engine_configured(
         &self,
@@ -225,9 +225,14 @@ impl Fixture {
         self.data.path().join("patok.config.toml")
     }
 
-    /// The user-wide config file, the target of every settings change.
+    /// The user-wide config file, the lower file layer tests seed baselines into.
     pub fn user_config(&self) -> PathBuf {
         self.data.path().join("user/patok/config.toml")
+    }
+
+    /// The user-local config file, the target of every settings change.
+    pub fn local_config(&self) -> PathBuf {
+        self.data.path().join("user/patok/config.local.toml")
     }
 
     /// The project data directory's artifact folders (claims, reviews).

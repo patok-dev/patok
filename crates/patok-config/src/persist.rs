@@ -1,8 +1,11 @@
-//! Persistence of a settings change: read-modify-write on the user-wide `config.toml`,
-//! editing only the changed key of the `[daemon]` or `[tui]` table so comments, layout
-//! and the other settings survive. The override files are never written. Writes
-//! validate types and reject unknown field names;
-//! optional-string fields written as the empty string become null (the key is removed).
+//! Persistence of a settings change: read-modify-write on the user-local
+//! `config.local.toml`, editing only the changed key of the `[daemon]` or `[tui]`
+//! table so comments, layout and the other settings survive. `config.toml` (the
+//! lower user layer) and the project's `patok.config.toml` are read but never
+//! written. Writes validate types and reject unknown field names; optional-string
+//! fields written as the empty string become null (the key is removed), unless the
+//! lower `config.toml` layer sets the key -- then an explicit empty value is written
+//! so the lower value does not come back.
 //! The daemon field registry itself (`daemon_field`, `DAEMON_FIELDS`,
 //! `IMMEDIATE_DAEMON_FIELDS`, `daemon_field_value`) is generated from the field table
 //! in `daemon.rs`; this module keeps the write path and the readout built on top of it.
@@ -196,9 +199,46 @@ fn integer(u: u64) -> Result<Value, std::num::TryFromIntError> {
     Ok(Value::from(i64::try_from(u)?))
 }
 
-/// Writes `value` to the daemon field `name` in the user-wide `config.toml`, touching
-/// only that key of its `[daemon]` table. The override files (`config.local.toml`, the
-/// project's `patok.config.toml`) are never written.
+/// The file every settings change is written to: the user-local `config.local.toml`.
+/// `config.toml` and the project file are never write targets.
+fn write_path(files: &ConfigFiles) -> Result<&std::path::Path, PersistError> {
+    files.user_local.as_deref().ok_or_else(|| {
+        PersistError::new(
+            "cannot resolve the user config file: neither XDG_CONFIG_HOME nor HOME is set",
+        )
+    })
+}
+
+/// The `[daemon]` value the user-global `config.toml` sets for `key`, if any.
+/// Read-only: a missing or unparsable file counts as not set, and the file is
+/// never written.
+fn global_daemon_value(files: &ConfigFiles, key: &str) -> Option<toml::Value> {
+    let path = files.user_global.as_deref()?;
+    let text = std::fs::read_to_string(path).ok()?;
+    let table: toml::Table = text.parse().ok()?;
+    table.get("daemon")?.as_table()?.get(key).cloned()
+}
+
+/// Whether `config.toml` sets a non-empty string for the `[daemon]` key `name`.
+fn global_sets_non_empty_string(files: &ConfigFiles, name: &str) -> bool {
+    matches!(
+        global_daemon_value(files, name),
+        Some(toml::Value::String(s)) if !s.trim().is_empty()
+    )
+}
+
+/// Whether `config.toml` sets a non-empty array for the `[daemon]` key `name`
+/// (inline or `[[...]]` array-of-tables form).
+fn global_sets_non_empty_array(files: &ConfigFiles, name: &str) -> bool {
+    matches!(
+        global_daemon_value(files, name),
+        Some(toml::Value::Array(a)) if !a.is_empty()
+    )
+}
+
+/// Writes `value` to the daemon field `name` in the user-local `config.local.toml`,
+/// touching only that key of its `[daemon]` table. `config.toml` and the project's
+/// `patok.config.toml` are never written.
 pub fn set_daemon_field(
     files: &ConfigFiles,
     name: &str,
@@ -213,6 +253,14 @@ pub fn set_daemon_field(
     }
 
     let value = validate("daemon", name, &kind, value)?;
+    // Clearing an optional string must not let a `config.toml` value come back:
+    // write an explicit empty string when the lower file sets a non-empty one.
+    let value = match (&kind, value) {
+        (FieldKind::OptStr, None) if global_sets_non_empty_string(files, name) => {
+            Some(Value::from(String::new()))
+        }
+        (_, value) => value,
+    };
     // When unsetting groupwise_review, also remove the old batch_review key.
     if name == "groupwise_review" && value.is_none() {
         write_field(files, "daemon", OLD_GROUPWISE_REVIEW_KEY, None)?;
@@ -229,8 +277,8 @@ fn write_agents_field(
     // Validate the agents list
     let agents = match value {
         SettingValue::Unset => {
-            // Treat unset as empty list - remove the key
-            return remove_agents_field(files, name);
+            // Treat unset as empty list - clear the key
+            return clear_agents_field(files, name);
         }
         SettingValue::Agents(agents) => agents,
         _ => {
@@ -269,8 +317,8 @@ fn write_agents_field(
 
     // Write as inline array of tables
     if agents.is_empty() {
-        // Empty list - remove the key
-        remove_agents_field(files, name)
+        // Empty list - clear the key
+        clear_agents_field(files, name)
     } else {
         // Build the TOML array-of-tables value directly
         let edit_value = agents_to_toml_array(&agents);
@@ -278,9 +326,19 @@ fn write_agents_field(
     }
 }
 
-/// Remove an agents field from the config file.
-fn remove_agents_field(files: &ConfigFiles, name: &str) -> Result<(), PersistError> {
-    write_field(files, "daemon", name, None)
+/// Clears an agents field: removes the key, unless `config.toml` sets a non-empty
+/// list -- then an explicit `[]` is written so the lower list does not come back.
+fn clear_agents_field(files: &ConfigFiles, name: &str) -> Result<(), PersistError> {
+    if global_sets_non_empty_array(files, name) {
+        write_field(
+            files,
+            "daemon",
+            name,
+            Some(Value::Array(toml_edit::Array::new())),
+        )
+    } else {
+        write_field(files, "daemon", name, None)
+    }
 }
 
 /// Convert a list of AgentEntry to a TOML array-of-tables Value.
@@ -302,8 +360,9 @@ fn agents_to_toml_array(agents: &[AgentEntry]) -> toml_edit::Value {
     Value::Array(arr)
 }
 
-/// Writes `value` to the tui field `name` in the user-wide `config.toml`, touching only
-/// that key of its `[tui]` table. The override files are never written.
+/// Writes `value` to the tui field `name` in the user-local `config.local.toml`,
+/// touching only that key of its `[tui]` table. `config.toml` and the project file
+/// are never written.
 pub fn set_tui_field(
     files: &ConfigFiles,
     name: &str,
@@ -315,7 +374,7 @@ pub fn set_tui_field(
     write_field(files, "tui", name, value)
 }
 
-/// Read-modify-write on the user-wide config file: only `table`'s `name` key is set (or
+/// Read-modify-write on the user-local config file: only `table`'s `name` key is set (or
 /// removed for `None`), comments and layout are kept, and the result is written back
 /// atomically. A missing file is an empty document; a file that cannot be read or edited
 /// safely is left untouched and reported.
@@ -325,11 +384,7 @@ fn write_field(
     name: &str,
     value: Option<Value>,
 ) -> Result<(), PersistError> {
-    let path = files.user_global.as_deref().ok_or_else(|| {
-        PersistError::new(
-            "cannot resolve the user config file: neither XDG_CONFIG_HOME nor HOME is set",
-        )
-    })?;
+    let path = write_path(files)?;
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -440,9 +495,10 @@ fn keep_line_endings(original: &str, edited: String) -> String {
     }
 }
 
-/// Writes `value` to a profile field `[daemon.profiles.<profile>.<name>]` in the user-wide
-/// `config.toml`. Rejects non-profile keys. Validates exactly as `set_daemon_field` does.
-/// Empty model strings are written as `""` and empty agents lists as `[]`.
+/// Writes `value` to a profile field `[daemon.profiles.<profile>.<name>]` in the
+/// user-local `config.local.toml`. Rejects non-profile keys. Validates exactly as
+/// `set_daemon_field` does. Empty model strings are written as `""` and empty agents
+/// lists as `[]`.
 pub fn set_daemon_profile_field(
     files: &ConfigFiles,
     profile: &str,
@@ -552,11 +608,7 @@ fn write_profile_field(
     name: &str,
     value: Option<toml_edit::Value>,
 ) -> Result<(), PersistError> {
-    let file_path = files.user_global.as_deref().ok_or_else(|| {
-        PersistError::new(
-            "cannot resolve the user config file: neither XDG_CONFIG_HOME nor HOME is set",
-        )
-    })?;
+    let file_path = write_path(files)?;
     let text = match std::fs::read_to_string(file_path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -620,17 +672,45 @@ fn write_profile_field(
         .map_err(|e| PersistError::new(format!("cannot write {}: {e}", file_path.display())))
 }
 
-/// Selects a daemon profile by setting the `profile` field in the user-wide config.
-/// `None` means use the default profile (removes the key if present).
+/// Selects the default profile in the local file's `daemon` table: removes the
+/// `profile` key, unless `config.toml` selects a profile -- then an explicit
+/// `profile = ""` is written so the lower selection does not come back.
+fn clear_profile_selection(files: &ConfigFiles, daemon_table: &mut Table) {
+    if global_sets_non_empty_string(files, "profile") {
+        daemon_table.insert("profile", Item::Value(Value::from(String::new())));
+    } else {
+        daemon_table.remove("profile");
+    }
+}
+
+/// The selected profile name: the local file's `profile` key, else the one
+/// `config.toml` sets. Empty values count as no selection.
+fn selected_profile(files: &ConfigFiles, daemon_table: &Table) -> Option<String> {
+    let local = daemon_table
+        .get("profile")
+        .and_then(Item::as_value)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    local.or_else(|| match global_daemon_value(files, "profile") {
+        Some(toml::Value::String(s)) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+        _ => None,
+    })
+}
+
+/// Selects a daemon profile by setting the `profile` field in the user-local config.
+/// `None` (or "default") means use the default profile: the key is removed, unless
+/// `config.toml` selects a profile -- then an explicit `profile = ""` is written so
+/// the lower selection does not come back.
 pub fn select_daemon_profile(
     files: &ConfigFiles,
     profile: Option<&str>,
 ) -> Result<(), PersistError> {
-    let file_path = files.user_global.as_deref().ok_or_else(|| {
-        PersistError::new(
-            "cannot resolve the user config file: neither XDG_CONFIG_HOME nor HOME is set",
-        )
-    })?;
+    let file_path = write_path(files)?;
     let text = match std::fs::read_to_string(file_path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -662,12 +742,12 @@ pub fn select_daemon_profile(
         if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("default") {
             daemon_table.insert("profile", Item::Value(Value::from(trimmed.to_string())));
         } else {
-            // default or empty - remove the key
-            daemon_table.remove("profile");
+            // default or empty - select the default profile
+            clear_profile_selection(files, daemon_table);
         }
     } else {
-        // None means default profile - remove the key
-        daemon_table.remove("profile");
+        // None means default profile
+        clear_profile_selection(files, daemon_table);
     }
 
     // Clean up: if daemon table is now empty, remove it
@@ -684,8 +764,9 @@ pub fn select_daemon_profile(
         .map_err(|e| PersistError::new(format!("cannot write {}: {e}", file_path.display())))
 }
 
-/// Creates a new daemon profile with the given name and settings.
-/// The profile table is created even when empty, and `profile` is set to the new name.
+/// Creates a new daemon profile with the given name and settings, in the user-local
+/// `config.local.toml`. The profile table is created even when empty, and `profile`
+/// is set to the new name.
 pub fn create_daemon_profile(
     files: &ConfigFiles,
     name: &str,
@@ -704,11 +785,7 @@ pub fn create_daemon_profile(
         ));
     }
 
-    let file_path = files.user_global.as_deref().ok_or_else(|| {
-        PersistError::new(
-            "cannot resolve the user config file: neither XDG_CONFIG_HOME nor HOME is set",
-        )
-    })?;
+    let file_path = write_path(files)?;
     let text = match std::fs::read_to_string(file_path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -794,9 +871,11 @@ pub fn create_daemon_profile(
         .map_err(|e| PersistError::new(format!("cannot write {}: {e}", file_path.display())))
 }
 
-/// Renames a daemon profile from `from` to `to`.
+/// Renames a daemon profile from `from` to `to` in the user-local `config.local.toml`.
 /// Uses `remove_entry` then `insert` to preserve header position and comments.
-/// Also updates the `profile` field if it names the old profile.
+/// Also updates the `profile` field if the selected profile (the local file's key,
+/// else the one `config.toml` sets) names the old profile -- written to the local
+/// file even when it had no `profile` key.
 pub fn rename_daemon_profile(
     files: &ConfigFiles,
     from: &str,
@@ -823,11 +902,7 @@ pub fn rename_daemon_profile(
         ));
     }
 
-    let file_path = files.user_global.as_deref().ok_or_else(|| {
-        PersistError::new(
-            "cannot resolve the user config file: neither XDG_CONFIG_HOME nor HOME is set",
-        )
-    })?;
+    let file_path = write_path(files)?;
     let text = match std::fs::read_to_string(file_path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -888,14 +963,11 @@ pub fn rename_daemon_profile(
     // Insert with the new name
     profiles_table.insert(trimmed_to, item);
 
-    // Update the profile field if it points to the old name
-    if let Some(profile_item) = daemon_table.get_mut("profile")
-        && let Some(profile_value) = profile_item.as_value().and_then(|v| v.as_str())
-        && profile_value.trim() == trimmed_from
-    {
-        // Preserve any trailing comment by reconstructing the item
-        // For now, just replace the value
-        *profile_item = Item::Value(Value::from(trimmed_to.to_string()));
+    // Update the profile field if the selected profile names the old name. The
+    // selection can come from `config.toml`, so write the new name to the local
+    // file even when it had no `profile` key.
+    if selected_profile(files, daemon_table).as_deref() == Some(trimmed_from) {
+        daemon_table.insert("profile", Item::Value(Value::from(trimmed_to.to_string())));
     }
 
     // Clean up: if profiles table is now empty, we keep it (it might have other profiles)
@@ -909,19 +981,16 @@ pub fn rename_daemon_profile(
         .map_err(|e| PersistError::new(format!("cannot write {}: {e}", file_path.display())))
 }
 
-/// Deletes a daemon profile by name.
-/// Removes the profile table, and also removes the `profile` field if it names this profile.
+/// Deletes a daemon profile by name from the user-local `config.local.toml`.
+/// Removes the profile table, and selects the default profile when the deleted one
+/// was selected (the local file's `profile` key, else the one `config.toml` sets).
 pub fn delete_daemon_profile(files: &ConfigFiles, name: &str) -> Result<(), PersistError> {
     let trimmed = name.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") {
         return Err(PersistError::new("cannot delete the default profile"));
     }
 
-    let file_path = files.user_global.as_deref().ok_or_else(|| {
-        PersistError::new(
-            "cannot resolve the user config file: neither XDG_CONFIG_HOME nor HOME is set",
-        )
-    })?;
+    let file_path = write_path(files)?;
     let text = match std::fs::read_to_string(file_path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -978,12 +1047,11 @@ pub fn delete_daemon_profile(files: &ConfigFiles, name: &str) -> Result<(), Pers
         daemon_table.remove("profiles");
     }
 
-    // Update the profile field if it points to the deleted profile
-    if let Some(profile_item) = daemon_table.get_mut("profile")
-        && let Some(profile_value) = profile_item.as_value().and_then(|v| v.as_str())
-        && profile_value.trim() == trimmed
-    {
-        daemon_table.remove("profile");
+    // Select the default profile when the deleted one was selected. The selection
+    // can come from `config.toml` (a local profile selected from the lower file),
+    // so the default is written explicitly when the lower file selects a profile.
+    if selected_profile(files, daemon_table).as_deref() == Some(trimmed) {
+        clear_profile_selection(files, daemon_table);
     }
 
     let edited = doc.to_string();
@@ -1170,8 +1238,8 @@ mod tests {
             "daemon.research_provider must be one of `claude`, `codex`, `vibe`, `mistral`, \
              got \"copilot\""
         );
-        assert!(!dir.path().join("config.toml").exists());
-        // Aliases persist normalized, as submitted.
+        assert!(!dir.path().join("config.local.toml").exists());
+        // Aliases persist normalized, as submitted, to the local save target.
         set_daemon_field(
             &files_in(dir.path()),
             "builder_provider",
@@ -1184,9 +1252,11 @@ mod tests {
             SettingValue::Str(" Codex ".into()),
         )
         .unwrap();
-        let text = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("config.local.toml")).unwrap();
         assert!(text.contains("builder_provider = \"vibe\""), "{text}");
         assert!(text.contains("research_provider = \"codex\""), "{text}");
+        // The lower user file is never written.
+        assert!(!dir.path().join("config.toml").exists());
     }
 
     #[test]
@@ -1210,7 +1280,7 @@ mod tests {
                 error.message
             );
         }
-        assert!(!dir.path().join("config.toml").exists());
+        assert!(!dir.path().join("config.local.toml").exists());
         set_daemon_field(
             &files_in(dir.path()),
             "agent_timeout_secs",
@@ -1222,7 +1292,9 @@ mod tests {
     #[test]
     fn an_empty_or_blank_role_model_removes_the_key_and_a_model_is_still_saved() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
+        // The file under edit is the local save target; the lower config.toml
+        // sets nothing here, so clearing removes the key.
+        let path = dir.path().join("config.local.toml");
         std::fs::write(
             &path,
             "[daemon]\nbuilder_model = \"opus\"\nagent_timeout_secs = 120\n",
@@ -1262,7 +1334,7 @@ mod tests {
     fn unset_removes_the_key_and_keeps_the_rest_of_the_file() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
-            dir.path().join("config.toml"),
+            dir.path().join("config.local.toml"),
             "[daemon]\nagent_timeout_secs = 120\nrun_mode = \"continuous\"\n",
         )
         .unwrap();
@@ -1272,7 +1344,7 @@ mod tests {
             SettingValue::Unset,
         )
         .unwrap();
-        let text = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("config.local.toml")).unwrap();
         assert!(!text.contains("agent_timeout_secs"), "{text}");
         assert!(text.contains("run_mode = \"continuous\""), "{text}");
 
@@ -1286,7 +1358,7 @@ mod tests {
         );
 
         // The tui schema behaves the same: unset restores the "auto" state of truecolor.
-        let path = dir.path().join("config.toml");
+        let path = dir.path().join("config.local.toml");
         std::fs::write(&path, "[tui]\ntruecolor = false\n").unwrap();
         set_tui_field(&files_in(dir.path()), "truecolor", SettingValue::Unset).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
@@ -1343,7 +1415,7 @@ mod research_key_tests {
             SettingValue::Bool(false),
         )
         .unwrap();
-        let text = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("config.local.toml")).unwrap();
         assert!(text.contains("skip_research_for_simple = false"), "{text}");
         // The readout and the diff see the renamed field.
         let settings = DaemonSettings {
@@ -1361,7 +1433,7 @@ mod research_key_tests {
     }
 }
 
-/// The user-wide file is edited in place: whole file contents are compared.
+/// The user-local save target is edited in place: whole file contents are compared.
 #[cfg(test)]
 mod layout_tests {
     use super::tests::files_in;
@@ -1381,10 +1453,10 @@ run_mode = \"continuous\"
 theme = 'dark'
 ";
 
-    /// The user-wide file after `edit`, starting from `before`.
+    /// The user-local file after `edit`, starting from `before`.
     fn edited(before: &str, edit: impl FnOnce(&ConfigFiles)) -> String {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
+        let path = dir.path().join("config.local.toml");
         std::fs::write(&path, before).unwrap();
         edit(&files_in(dir.path()));
         std::fs::read_to_string(path).unwrap()
@@ -1487,7 +1559,7 @@ theme = 'dark'
     fn unset_of_an_absent_key_writes_nothing() {
         let dir = tempfile::tempdir().unwrap();
         set_daemon_field(&files_in(dir.path()), "run_mode", SettingValue::Unset).unwrap();
-        assert!(!dir.path().join("config.toml").exists());
+        assert!(!dir.path().join("config.local.toml").exists());
     }
 
     #[test]
@@ -1499,7 +1571,7 @@ theme = 'dark'
             "[daemon.run_mode]\na = 1\n",
         ] {
             let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("config.toml");
+            let path = dir.path().join("config.local.toml");
             std::fs::write(&path, before).unwrap();
             for value in [SettingValue::Str("sprint".into()), SettingValue::Unset] {
                 let error = set_daemon_field(&files_in(dir.path()), "run_mode", value).unwrap_err();
@@ -1514,11 +1586,11 @@ theme = 'dark'
     }
 
     #[test]
-    fn without_a_user_wide_file_the_save_fails_instead_of_using_an_override() {
+    fn without_a_user_local_file_the_save_fails() {
         let dir = tempfile::tempdir().unwrap();
         let files = ConfigFiles {
             user_global: None,
-            ..files_in(dir.path())
+            user_local: None,
         };
         let error = set_tui_field(&files, "theme", SettingValue::Str("dark".into())).unwrap_err();
         assert!(
@@ -1535,7 +1607,7 @@ theme = 'dark'
         let dir = tempfile::tempdir().unwrap();
         let real = dir.path().join("dotfiles.toml");
         std::fs::write(&real, "# mine\n").unwrap();
-        let link = dir.path().join("config.toml");
+        let link = dir.path().join("config.local.toml");
         std::os::unix::fs::symlink(&real, &link).unwrap();
         set_tui_field(
             &files_in(dir.path()),
@@ -1554,7 +1626,7 @@ theme = 'dark'
     fn unset_of_groupwise_review_also_removes_batch_review() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
-            dir.path().join("config.toml"),
+            dir.path().join("config.local.toml"),
             "[daemon]\ngroupwise_review = false\nbatch_review = false\n",
         )
         .unwrap();
@@ -1564,7 +1636,7 @@ theme = 'dark'
             SettingValue::Unset,
         )
         .unwrap();
-        let text = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("config.local.toml")).unwrap();
         assert!(!text.contains("groupwise_review"), "{text}");
         assert!(!text.contains("batch_review"), "{text}");
     }
@@ -1573,6 +1645,7 @@ theme = 'dark'
     fn set_groupwise_review_true_after_batch_review_false_gives_true() {
         let dir = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
+        // The user-wide baseline keeps the old key; the save goes to the local file.
         std::fs::write(
             dir.path().join("config.toml"),
             "[daemon]\nbatch_review = false\n",
@@ -1587,12 +1660,178 @@ theme = 'dark'
         let loaded = crate::daemon::load_daemon(
             &ConfigFiles {
                 user_global: Some(dir.path().join("config.toml")),
-                user_local: None,
+                user_local: Some(dir.path().join("config.local.toml")),
             },
             data.path(),
             data.path(),
             &crate::daemon::DaemonEnv::default(),
         );
         assert!(loaded.settings.groupwise_review);
+    }
+}
+
+/// The clearing rules against a lower `config.toml` layer: a cleared value must not
+/// come back from the file patok no longer writes, and that file stays byte-identical.
+#[cfg(test)]
+mod local_save_target_tests {
+    use super::tests::files_in;
+    use super::*;
+    use crate::daemon::{DaemonEnv, load_daemon};
+
+    /// Loads the daemon schema from the tempdir's user files.
+    fn reload(dir: &std::path::Path, data: &std::path::Path) -> crate::DaemonConfig {
+        load_daemon(&files_in(dir), dir, data, &DaemonEnv::default())
+    }
+
+    #[test]
+    fn clearing_a_model_when_config_toml_sets_one_writes_an_explicit_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let global_text = "[daemon]\nbuilder_model = \"opus\"\nhistory_dir = \"/tmp/h\"\n";
+        std::fs::write(dir.path().join("config.toml"), global_text).unwrap();
+
+        // An empty string and Unset both clear; the lower value must not come back.
+        for value in [SettingValue::Str(String::new()), SettingValue::Unset] {
+            set_daemon_field(&files_in(dir.path()), "builder_model", value).unwrap();
+            let text = std::fs::read_to_string(dir.path().join("config.local.toml")).unwrap();
+            assert!(text.contains("builder_model = \"\""), "{text}");
+            let loaded = reload(dir.path(), data.path());
+            assert_eq!(loaded.settings.builder_model, None);
+            assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        }
+        // history_dir clears the same way.
+        set_daemon_field(&files_in(dir.path()), "history_dir", SettingValue::Unset).unwrap();
+        let loaded = reload(dir.path(), data.path());
+        assert_eq!(loaded.settings.history_dir, None);
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        // The lower file is never written.
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("config.toml")).unwrap(),
+            global_text
+        );
+    }
+
+    #[test]
+    fn clearing_a_model_with_no_lower_value_removes_the_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        set_daemon_field(
+            &files_in(dir.path()),
+            "builder_model",
+            SettingValue::Str("sonnet".into()),
+        )
+        .unwrap();
+        set_daemon_field(
+            &files_in(dir.path()),
+            "builder_model",
+            SettingValue::Str(String::new()),
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(dir.path().join("config.local.toml")).unwrap();
+        assert!(!text.contains("builder_model"), "{text}");
+        let loaded = reload(dir.path(), data.path());
+        assert_eq!(loaded.settings.builder_model, None);
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    }
+
+    #[test]
+    fn clearing_an_agent_list_when_config_toml_sets_one_writes_an_empty_array() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        // Both spellings of a non-empty list in the lower file.
+        for global_text in [
+            "[daemon]\n[[daemon.research_extra_agents]]\nprovider = \"codex\"\n",
+            "[daemon]\nresearch_extra_agents = [{ provider = \"codex\" }]\n",
+        ] {
+            std::fs::write(dir.path().join("config.toml"), global_text).unwrap();
+            for value in [SettingValue::Agents(vec![]), SettingValue::Unset] {
+                set_daemon_field(&files_in(dir.path()), "research_extra_agents", value).unwrap();
+                let text = std::fs::read_to_string(dir.path().join("config.local.toml")).unwrap();
+                assert!(text.contains("research_extra_agents = []"), "{text}");
+                let loaded = reload(dir.path(), data.path());
+                assert!(loaded.settings.research_extra_agents.is_empty());
+                assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+            }
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join("config.toml")).unwrap(),
+                global_text
+            );
+        }
+    }
+
+    #[test]
+    fn selecting_the_default_profile_when_config_toml_selects_one_writes_an_empty_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let global_text = "[daemon]\nprofile = \"cheap\"\n\n[daemon.profiles.cheap]\nbuilder_provider = \"codex\"\n";
+        std::fs::write(dir.path().join("config.toml"), global_text).unwrap();
+
+        select_daemon_profile(&files_in(dir.path()), None).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("config.local.toml")).unwrap();
+        assert!(text.contains("profile = \"\""), "{text}");
+        let loaded = reload(dir.path(), data.path());
+        assert_eq!(loaded.settings.profile, None);
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("config.toml")).unwrap(),
+            global_text
+        );
+
+        // With no lower selection, the default removes the key instead.
+        let dir = tempfile::tempdir().unwrap();
+        select_daemon_profile(&files_in(dir.path()), Some("cheap")).unwrap();
+        select_daemon_profile(&files_in(dir.path()), None).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("config.local.toml")).unwrap();
+        assert!(!text.contains("profile"), "{text}");
+    }
+
+    #[test]
+    fn deleting_a_local_profile_selected_from_config_toml_selects_the_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let global_text = "[daemon]\nprofile = \"cheap\"\n";
+        std::fs::write(dir.path().join("config.toml"), global_text).unwrap();
+        std::fs::write(
+            dir.path().join("config.local.toml"),
+            "[daemon.profiles.cheap]\nbuilder_provider = \"codex\"\n",
+        )
+        .unwrap();
+
+        delete_daemon_profile(&files_in(dir.path()), "cheap").unwrap();
+        let text = std::fs::read_to_string(dir.path().join("config.local.toml")).unwrap();
+        assert!(!text.contains("profiles"), "{text}");
+        assert!(text.contains("profile = \"\""), "{text}");
+        let loaded = reload(dir.path(), data.path());
+        assert_eq!(loaded.settings.profile, None);
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("config.toml")).unwrap(),
+            global_text
+        );
+    }
+
+    #[test]
+    fn renaming_a_local_profile_selected_from_config_toml_updates_the_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let global_text = "[daemon]\nprofile = \"cheap\"\n";
+        std::fs::write(dir.path().join("config.toml"), global_text).unwrap();
+        std::fs::write(
+            dir.path().join("config.local.toml"),
+            "[daemon.profiles.cheap]\nbuilder_provider = \"codex\"\n",
+        )
+        .unwrap();
+
+        rename_daemon_profile(&files_in(dir.path()), "cheap", "expensive").unwrap();
+        let text = std::fs::read_to_string(dir.path().join("config.local.toml")).unwrap();
+        assert!(text.contains("profile = \"expensive\""), "{text}");
+        assert!(text.contains("[daemon.profiles.expensive]"), "{text}");
+        let loaded = reload(dir.path(), data.path());
+        assert_eq!(loaded.settings.profile.as_deref(), Some("expensive"));
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("config.toml")).unwrap(),
+            global_text
+        );
     }
 }

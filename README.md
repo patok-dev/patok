@@ -33,13 +33,15 @@ the terminal. Session resume is not supported.
 
 ## Where settings are saved
 
-The settings page saves every change to the user-wide `config.toml`, in
+The settings page saves every change to `config.local.toml`, in
 `$XDG_CONFIG_HOME/patok`, else `~/.config/patok`. Comments and layout in that file are kept.
 
-`config.local.toml` (same directory) and the per-project `patok.config.toml` are overrides
-you edit by hand; patok does not save settings to them. Precedence is global < local <
-project < environment (daemon settings only). Values that earlier versions saved in an
-override file stay there and still win; remove them to use the user-wide value.
+`config.toml` (same directory) and the per-project `patok.config.toml` are read but never
+written by patok; edit them by hand. Precedence is global < local < project < environment
+(daemon settings only). Only the project file and the environment show as overrides in the
+settings page (named as the source, read-only); `config.local.toml` is the normal save
+target and is never reported as a source. Values already saved in `config.toml` still
+load, and the settings page now overrides them from `config.local.toml`.
 
 ## Models
 
@@ -79,7 +81,7 @@ trimmed, with empty/absent meaning the provider default.
 **Layering:** A higher layer replaces the entire list; an empty array `[]` clears it.
 
 Note: Review, discovery and queue-creation extra agents run today (through `discovery_extra_agents` and `research_extra_agents`). With 2+ agents configured for the research (per-task, groupwise and queue creation), plan or discovery steps, all run in parallel as read-only proposers returning proposals as their final message, then agent 1 runs again as orchestrator with every proposal and is the only one that appends. For discovery and queue creation, it alone appends. Failed agents are skipped. If all fail or the orchestrator fails, research continues without a report and planning fails the task. Research and plan member files get `-N`, and only unsuffixed reports are reused. The add-tasks planner still runs a single agent.
-Lists can be added, edited and removed in the settings overlay (Enter to add, Enter/Delete on remove row to remove, arrow keys to cycle providers, Enter to open model picker). Saving goes to the user-wide `config.toml`; overridden lists are read-only; duplicates block the save.
+Lists can be added, edited and removed in the settings overlay (Enter to add, Enter/Delete on remove row to remove, arrow keys to cycle providers, Enter to open model picker). Saving goes to `config.local.toml`; lists overridden by the project file are read-only; duplicates block the save.
 
 | Harness     | Model selection | Discovery                |
 | ----------- | --------------- | ------------------------ |

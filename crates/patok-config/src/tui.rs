@@ -6,10 +6,7 @@ use std::path::Path;
 
 use schemars::JsonSchema;
 
-use super::{
-    ConfigFiles, EnumSpelling, Fields, PROJECT_FILE, USER_LOCAL_FILE, migrate_project_file,
-    project_file,
-};
+use super::{ConfigFiles, EnumSpelling, Fields, PROJECT_FILE, migrate_project_file, project_file};
 use patok_core::settings::config_enum;
 use std::collections::BTreeMap;
 
@@ -164,13 +161,13 @@ pub fn load_tui_sourced(
         };
         let layer = parse_layer(&table, path, &mut warnings);
 
-        // Record override sources for this layer (skip user_global as the baseline)
+        // Record override sources for this layer. Only the project file is an
+        // override source: both user files are the baseline -- patok reads
+        // `config.toml` and saves to `config.local.toml`.
         let source = if project_path.as_deref() == Some(path) {
             Some(PROJECT_FILE.to_string())
-        } else if user_local == Some(path) {
-            Some(USER_LOCAL_FILE.to_string())
-        } else if user_global == Some(path) {
-            None // user_global is the baseline, not an override
+        } else if user_local == Some(path) || user_global == Some(path) {
+            None
         } else {
             Some(
                 path.file_name()
@@ -292,5 +289,46 @@ mod tests {
         // the other schema.
         assert_eq!(tui_help("agent_pane_split"), None);
         assert_eq!(tui_help("run_mode"), None);
+    }
+
+    /// A value in `config.local.toml` -- the save target -- produces no `overrides`
+    /// entry, so the settings page neither labels it "set by config.local.toml" nor
+    /// makes the row read-only. Only the project file is an override.
+    #[test]
+    fn a_local_value_is_not_an_override() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[tui]\ntheme = \"solarized_dark\"\npreview_wrap = false\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("config.local.toml"),
+            "[tui]\ntheme = \"gruvbox_dark\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            data.path().join("patok.config.toml"),
+            "[tui]\npreview_wrap = true\n",
+        )
+        .unwrap();
+        let files = ConfigFiles {
+            user_global: Some(dir.path().join("config.toml")),
+            user_local: Some(dir.path().join("config.local.toml")),
+        };
+        let (settings, overrides, warnings) =
+            load_tui_sourced(&files, dir.path(), Some(data.path()));
+        // The local value wins over the global one...
+        assert_eq!(settings.theme, Theme::GruvboxDark);
+        // ...but neither user file is reported as an override source.
+        assert_eq!(overrides.get("theme"), None);
+        // The project file is.
+        assert_eq!(
+            overrides.get("preview_wrap"),
+            Some(&PROJECT_FILE.to_string())
+        );
+        assert!(settings.preview_wrap);
+        assert!(warnings.is_empty(), "{warnings:?}");
     }
 }

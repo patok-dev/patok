@@ -571,9 +571,9 @@ message CommandResponse {
 message SettingsChangeResult {
   enum Layer {
     LAYER_UNSPECIFIED = 0;
-    // config.toml -- the target of every settings change.
+    // config.toml -- read as the lowest file layer, never written by patok.
     USER_GLOBAL = 1;
-    USER_LOCAL = 2;     // config.local.toml
+    USER_LOCAL = 2;     // config.local.toml -- the target of every settings change.
     PROJECT_LOCAL = 3;  // patok.config.toml
   }
   Layer written_layer = 1;

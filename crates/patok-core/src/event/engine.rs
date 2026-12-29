@@ -250,7 +250,8 @@ pub struct Snapshot {
     #[serde(default)]
     pub settings: BTreeMap<String, SettingValue>,
     /// Override sources for daemon settings: maps field keys to the source name
-    /// (e.g., "config.local.toml", "patok.config.toml", or an environment variable name).
+    /// (the project's "patok.config.toml" or an environment variable name; the user
+    /// files `config.toml` and `config.local.toml` are never override sources).
     #[serde(default)]
     pub overrides: BTreeMap<String, String>,
     /// All profile names defined across config files, sorted. Empty if no profiles exist.

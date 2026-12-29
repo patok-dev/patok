@@ -246,7 +246,7 @@ async fn runs_in_sprint_without_saving_the_mode() {
         !setup
             .config
             .data_dir
-            .join("user/patok/config.toml")
+            .join("user/patok/config.local.toml")
             .exists()
     );
 

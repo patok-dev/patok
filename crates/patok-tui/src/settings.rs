@@ -61,8 +61,8 @@ impl ShellSettings {
     }
 
     /// Applies one tui-schema settings change: validated exactly as an on-disk field,
-    /// persisted to the user-wide `config.toml`, and effective immediately -- the tui
-    /// schema has no unit-of-work boundary. A value set in an override file stays in
+    /// persisted to the user-local `config.local.toml`, and effective immediately -- the
+    /// tui schema has no unit-of-work boundary. A value set in an override file stays in
     /// effect. Returns the reload warnings; errors are user-facing rejection reasons.
     pub fn apply(&mut self, field: &str, value: SettingValue) -> Result<Vec<String>, String> {
         set_tui_field(&self.files, field, value).map_err(|e| e.message)?;
@@ -248,8 +248,8 @@ mod tests {
         (dir, settings)
     }
 
-    fn user_config(dir: &tempfile::TempDir) -> String {
-        std::fs::read_to_string(dir.path().join("config.toml")).unwrap()
+    fn local_config(dir: &tempfile::TempDir) -> String {
+        std::fs::read_to_string(dir.path().join("config.local.toml")).unwrap()
     }
 
     #[test]
@@ -263,7 +263,7 @@ mod tests {
             .apply("agent_pane_split", SettingValue::Uint(70))
             .unwrap();
         assert_eq!(shell.settings().agent_pane_split, 70);
-        let text = user_config(&dir);
+        let text = local_config(&dir);
         assert!(text.contains("theme = \"solarized_dark\""), "{text}");
         assert!(text.contains("agent_pane_split = 70"), "{text}");
     }
@@ -305,23 +305,24 @@ mod tests {
             .unwrap_err();
         assert!(error.contains("unknown tui setting"), "{error}");
         assert!(
-            !dir.path().join("config.toml").exists(),
+            !dir.path().join("config.local.toml").exists(),
             "nothing was written"
         );
         assert_eq!(shell.settings().theme, Theme::Dark);
     }
 
     #[test]
-    fn a_save_never_writes_an_override_file() {
+    fn a_save_never_writes_config_toml_or_the_project_file() {
         let dir = tempfile::tempdir().unwrap();
+        let global = dir.path().join("config.toml");
         let local = dir.path().join("config.local.toml");
         let project = dir.path().join("patok.config.toml");
-        let local_text = "# mine\n[tui]\ntheme = \"solarized_dark\"\n";
+        let global_text = "# mine\n[tui]\ntheme = \"solarized_dark\"\n";
         let project_text = "[tui]\npreview_wrap = false\n";
-        std::fs::write(&local, local_text).unwrap();
+        std::fs::write(&global, global_text).unwrap();
         std::fs::write(&project, project_text).unwrap();
         let files = ConfigFiles {
-            user_global: Some(dir.path().join("config.toml")),
+            user_global: Some(global.clone()),
             user_local: Some(local.clone()),
         };
         let (mut shell, _) =
@@ -332,11 +333,16 @@ mod tests {
         shell
             .apply("preview_wrap", SettingValue::Bool(true))
             .unwrap();
-        assert_eq!(std::fs::read_to_string(local).unwrap(), local_text);
-        assert_eq!(std::fs::read_to_string(project).unwrap(), project_text);
-        assert!(user_config(&dir).contains("theme = \"gruvbox_dark\""));
-        // The overrides stay in effect.
-        assert_eq!(shell.settings().theme, Theme::SolarizedDark);
+        // The lower user file and the project file are byte-identical.
+        assert_eq!(std::fs::read_to_string(&global).unwrap(), global_text);
+        assert_eq!(std::fs::read_to_string(&project).unwrap(), project_text);
+        // The changes are saved to the user-local file.
+        let saved = local_config(&dir);
+        assert!(saved.contains("theme = \"gruvbox_dark\""), "{saved}");
+        assert!(saved.contains("preview_wrap = true"), "{saved}");
+        // The save target wins over the config.toml baseline; the project
+        // override stays in effect.
+        assert_eq!(shell.settings().theme, Theme::GruvboxDark);
         assert!(!shell.settings().preview_wrap);
     }
 

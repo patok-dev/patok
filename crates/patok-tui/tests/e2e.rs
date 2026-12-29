@@ -1719,7 +1719,7 @@ async fn a_settings_change_round_trips_over_grpc_and_updates_the_shell() {
     let (version, snapshot) = snapshot_of(updates.message().await.unwrap().unwrap());
     let mut app = patok_tui::App::new(snapshot, version);
 
-    // A valid change: accepted, written to the user-wide file, with its apply timing.
+    // A valid change: accepted, written to the user-local file, with its apply timing.
     let response = client
         .submit_command(CommandRequest {
             action: Some(command_request::Action::SettingsChange(SettingsChange {
@@ -1736,14 +1736,14 @@ async fn a_settings_change_round_trips_over_grpc_and_updates_the_shell() {
     let result = response.settings_change_result.unwrap();
     assert_eq!(
         result.written_layer,
-        settings_change_result::Layer::UserGlobal as i32
+        settings_change_result::Layer::UserLocal as i32
     );
     assert_eq!(
         result.apply_timing,
         settings_change_result::ApplyTiming::NextUnitOfWork as i32
     );
-    let text =
-        std::fs::read_to_string(setup.config.data_dir.join("user/patok/config.toml")).unwrap();
+    let text = std::fs::read_to_string(setup.config.data_dir.join("user/patok/config.local.toml"))
+        .unwrap();
     assert!(text.contains("builder_model = \"sonnet\""), "{text}");
 
     // The broadcast reaches the attached shell and syncs its display.
@@ -1937,7 +1937,7 @@ async fn the_settings_overlay_drafts_saves_and_discards_changes() {
         Some(&SettingValue::Bool(false))
     );
     assert!(app.overlay.dirty());
-    let config_file = setup.config.data_dir.join("user/patok/config.toml");
+    let config_file = setup.config.data_dir.join("user/patok/config.local.toml");
     // Nothing was persisted while editing: no config file appeared.
     assert!(!config_file.exists());
     let screen = draw(&app);
@@ -2139,7 +2139,7 @@ async fn shift_tab_flips_the_run_mode_over_grpc() {
     );
 
     // The driver submits it through the settings-change flow (the same path
-    // `change_setting` takes): accepted, written to the user-wide file,
+    // `change_setting` takes): accepted, written to the user-local file,
     // with the run-mode field's apply timing.
     let change = to_proto("run_mode", SettingValue::Str("continuous".into())).unwrap();
     let response = client
@@ -2155,7 +2155,7 @@ async fn shift_tab_flips_the_run_mode_over_grpc() {
     let result = response.settings_change_result.unwrap();
     assert_eq!(
         result.written_layer,
-        settings_change_result::Layer::UserGlobal as i32
+        settings_change_result::Layer::UserLocal as i32
     );
     assert_eq!(
         result.apply_timing,
@@ -2174,8 +2174,8 @@ async fn shift_tab_flips_the_run_mode_over_grpc() {
         "{screen}"
     );
 
-    // The value persists to the user-wide file: a restart keeps it.
-    let config_file = setup.config.data_dir.join("user/patok/config.toml");
+    // The value persists to the user-local file: a restart keeps it.
+    let config_file = setup.config.data_dir.join("user/patok/config.local.toml");
     let saved = std::fs::read_to_string(&config_file).unwrap();
     assert!(saved.contains("run_mode = \"continuous\""), "{saved}");
 

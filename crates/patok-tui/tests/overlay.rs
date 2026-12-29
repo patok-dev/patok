@@ -2421,11 +2421,14 @@ fn saving_a_vibe_builder_with_its_cleared_model_succeeds() {
 
     let mut app = open();
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("config.toml");
-    std::fs::write(&path, "[daemon]\nbuilder_model = \"opus\"\n").unwrap();
+    // The lower config.toml sets the model; the save target is the local file.
+    let global = dir.path().join("config.toml");
+    let global_text = "[daemon]\nbuilder_model = \"opus\"\n";
+    std::fs::write(&global, global_text).unwrap();
+    let local = dir.path().join("config.local.toml");
     let files = patok_config::ConfigFiles {
-        user_global: Some(path.clone()),
-        user_local: None,
+        user_global: Some(global.clone()),
+        user_local: Some(local.clone()),
     };
 
     focus_field(&mut app, "builder_provider");
@@ -2456,9 +2459,12 @@ fn saving_a_vibe_builder_with_its_cleared_model_succeeds() {
         role: Role::Builder as i32,
         model: String::new(),
     })));
-    let text = std::fs::read_to_string(&path).unwrap();
+    let text = std::fs::read_to_string(&local).unwrap();
     assert!(text.contains("builder_provider = \"vibe\""), "{text}");
-    assert!(!text.contains("builder_model"), "{text}");
+    // The cleared model is written as an explicit empty so the config.toml
+    // value does not come back; the lower file is untouched.
+    assert!(text.contains("builder_model = \"\""), "{text}");
+    assert_eq!(std::fs::read_to_string(&global).unwrap(), global_text);
     assert!(!app.overlay.dirty());
     assert!(app.overlay.status.is_none(), "{:?}", app.overlay.status);
     assert_eq!(

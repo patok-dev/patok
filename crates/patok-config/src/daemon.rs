@@ -17,20 +17,20 @@ use schemars::JsonSchema;
 
 use patok_providers::{ProviderKind, ProviderName};
 
-use super::{
-    ConfigFiles, Fields, PROJECT_FILE, USER_LOCAL_FILE, migrate_project_file, project_file,
-};
+use super::{ConfigFiles, Fields, PROJECT_FILE, USER_FILE, migrate_project_file, project_file};
 use crate::review::Severity;
 use patok_core::settings::{AgentEntry, EnumSpelling, SettingValue, config_enum};
 
 use patok_core::pipeline::Stage;
 
-/// Information about a profile: which keys it sets and which files override it.
+/// Information about a profile: which keys it sets and which files patok does not
+/// write define it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProfileInfo {
     /// The profile keys this profile sets (subset of PROFILE_KEYS).
     pub keys: Vec<String>,
-    /// The config files that define this profile (overriding files only).
+    /// The files patok does not write that define this profile (`config.toml`,
+    /// `patok.config.toml`); empty when only the local save target defines it.
     pub override_files: Vec<String>,
 }
 
@@ -282,8 +282,8 @@ macro_rules! daemon_settings {
 
 /// The raw-layer field type of one table entry: every kind is the settings type
 /// wrapped in `Option`, except `stages` (its layer holds [`RawStage`]) and `opt_str`
-/// (its layer holds the same `Option<String>` -- an empty string already parses to
-/// `None`).
+/// (its layer holds the same `Option<String>`; exactly `""` parses to `Some("")`,
+/// which clears a lower layer's value).
 macro_rules! daemon_layer_ty {
     (stages $($rest:tt)*) => (Option<Vec<RawStage>>);
     (agents $($rest:tt)*) => (Option<Vec<RawExtraAgent>>);
@@ -679,7 +679,12 @@ macro_rules! daemon_entry {
         [$(#[$doc:meta])* opt_str $f:ident $k:literal $($rest:tt)*]
     ) => {
         if $key.as_str() == $k {
-            $layer.$f = $fields.string($key, $value);
+            // Exactly "" is a real value: it clears a lower layer's setting.
+            // Anything else goes through the plain string parser.
+            $layer.$f = match $value.as_str() {
+                Some("") => Some(String::new()),
+                _ => $fields.string($key, $value),
+            };
             continue;
         }
     };
@@ -1518,9 +1523,10 @@ pub struct DaemonConfig {
     pub warnings: Vec<String>,
     /// Hard errors that must refuse runs: unrecognized provider values.
     pub errors: Vec<String>,
-    /// Override sources: for each daemon field that is set above the user-global
-    /// config, maps the key to the source name (e.g., "config.local.toml",
-    /// "patok.config.toml", or an environment variable name).
+    /// Override sources: for each daemon field that is set above the user files
+    /// (patok reads `config.toml` and saves to `config.local.toml`; neither is an
+    /// override), maps the key to the source name (the project's `patok.config.toml`
+    /// or an environment variable name).
     pub overrides: BTreeMap<String, String>,
     /// All profiles defined across config files, mapped by name to their info.
     pub profiles: BTreeMap<String, ProfileInfo>,
@@ -1669,6 +1675,16 @@ pub(crate) fn parse_profiles(
     result
 }
 
+/// One file's definition of a profile inside [`load_daemon`]: the override source
+/// name (only the project file has one -- both user files are the baseline), the
+/// file's name when patok does not write it (every file but the local save target,
+/// reported by the profile rename/delete refusal), and the parsed layer.
+struct ProfilePart {
+    source: Option<String>,
+    read_only_file: Option<String>,
+    layer: DaemonLayer,
+}
+
 /// Loads and merges the daemon schema across the four file layers and the environment.
 /// The project layer lives in `data_dir` (the project's slot of the projects dir); a
 /// legacy project-root config is migrated there first.
@@ -1692,9 +1708,11 @@ pub fn load_daemon(
 
     let mut merged = DaemonLayer::default();
 
-    // Collect profile definitions from all files, paired with their source
+    // Collect profile definitions from all files, paired with their source and with
+    // the name of the file when patok does not write it (every file but the local
+    // save target), which profile rename/delete refusal reports.
     // Each file can define profiles in [daemon.profiles]
-    let mut all_profiles: BTreeMap<String, Vec<(Option<String>, DaemonLayer)>> = BTreeMap::new();
+    let mut all_profiles: BTreeMap<String, Vec<ProfilePart>> = BTreeMap::new();
 
     // First pass: parse top-level layers and profiles from all files
     let mut top_level_layers: Vec<(Option<String>, DaemonLayer)> = Vec::new();
@@ -1714,12 +1732,29 @@ pub fn load_daemon(
 
         // Extract profiles table before parsing the main layer
         let profiles_value = table.remove("profiles");
+        // Only the project file is an override source: both user files are the
+        // baseline -- patok reads `config.toml` and saves to `config.local.toml`.
         let source = if *path == project_path {
             Some(PROJECT_FILE.to_string())
-        } else if user_local == Some(path) {
-            Some(USER_LOCAL_FILE.to_string())
+        } else if user_local == Some(path) || user_global == Some(path) {
+            None
+        } else {
+            Some(
+                path.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+        };
+
+        // The file's name for the profile rename/delete refusal: every file patok
+        // does not write, so everything but the local save target.
+        let read_only_file = if user_local == Some(path) {
+            None
+        } else if *path == project_path {
+            Some(PROJECT_FILE.to_string())
         } else if user_global == Some(path) {
-            None // user_global is the baseline, not an override
+            Some(USER_FILE.to_string())
         } else {
             Some(
                 path.file_name()
@@ -1736,7 +1771,11 @@ pub fn load_daemon(
             all_profiles
                 .entry(profile_name.clone())
                 .or_default()
-                .push((source.clone(), profile_layer));
+                .push(ProfilePart {
+                    source: source.clone(),
+                    read_only_file: read_only_file.clone(),
+                    layer: profile_layer,
+                });
         }
 
         // Parse the top-level daemon layer
@@ -1773,8 +1812,8 @@ pub fn load_daemon(
     let mut merged_profiles: BTreeMap<String, DaemonLayer> = BTreeMap::new();
     for (profile_name, profile_parts) in &all_profiles {
         let mut profile_merged = DaemonLayer::default();
-        for (_source, layer) in profile_parts {
-            profile_merged = merge(profile_merged, layer.clone());
+        for part in profile_parts {
+            profile_merged = merge(profile_merged, part.layer.clone());
         }
         merged_profiles.insert(profile_name.clone(), profile_merged);
     }
@@ -1828,16 +1867,17 @@ pub fn load_daemon(
                 // Find the highest source file that has this profile and sets this key
                 if let Some(profile_parts) = all_profiles.get(profile_name) {
                     // Iterate from highest to lowest to find the first (highest) source
-                    for (source, layer) in profile_parts.iter().rev() {
-                        if layer_sets(layer, key) {
-                            if let Some(source_str) = source {
+                    for part in profile_parts.iter().rev() {
+                        if layer_sets(&part.layer, key) {
+                            if let Some(source_str) = &part.source {
                                 // Profile key overrides any top-level override
                                 overrides.insert(
                                     key.to_string(),
                                     format!("profile \"{}\" in {}", profile_name, source_str),
                                 );
                             } else {
-                                // User-global source: remove any top-level override
+                                // A user file (config.toml or config.local.toml):
+                                // remove any top-level override
                                 overrides.remove(key);
                             }
                             break;
@@ -1877,6 +1917,11 @@ pub fn load_daemon(
     {
         settings.discovery_model = None;
     }
+    if let Some(ref dir) = settings.history_dir
+        && dir.is_empty()
+    {
+        settings.history_dir = None;
+    }
 
     // Apply environment overrides and track the winning variable
     let env_source = apply_env(&mut settings, env, &mut warnings);
@@ -1904,14 +1949,14 @@ pub fn load_daemon(
 
         // Merge the profile layers and collect keys
         let mut profile_merged = DaemonLayer::default();
-        for (source, layer) in profile_parts {
-            // Collect override files (non-None sources)
-            if let Some(file) = source
+        for part in profile_parts {
+            // Collect the files patok does not write (every file but the local one)
+            if let Some(file) = &part.read_only_file
                 && !override_files.contains(file)
             {
                 override_files.push(file.clone());
             }
-            profile_merged = merge(profile_merged, layer.clone());
+            profile_merged = merge(profile_merged, part.layer.clone());
         }
 
         // Collect which keys this profile sets
@@ -2693,12 +2738,13 @@ enabled = false
             );
 
             // Persist: writing the sample through the settings-change flow and
-            // reloading the file reports the sample back.
+            // reloading the file reports the sample back. The save target is the
+            // user-local file.
             let project = tempfile::tempdir().unwrap();
             let data = tempfile::tempdir().unwrap();
             let saved = ConfigFiles {
                 user_global: Some(data.path().join("config.toml")),
-                user_local: None,
+                user_local: Some(data.path().join("config.local.toml")),
             };
             set_daemon_field(&saved, field, sample.clone()).unwrap();
             let loaded = load_daemon(&saved, project.path(), data.path(), &DaemonEnv::default());
@@ -2767,7 +2813,7 @@ enabled = false
         let dir = tempfile::tempdir().unwrap();
         let files = ConfigFiles {
             user_global: Some(dir.path().join("config.toml")),
-            user_local: None,
+            user_local: Some(dir.path().join("config.local.toml")),
         };
         for rejected in [1.5, -0.5] {
             let error = set_daemon_field(
@@ -2783,7 +2829,7 @@ enabled = false
                 )
             );
             assert!(
-                !dir.path().join("config.toml").exists(),
+                !dir.path().join("config.local.toml").exists(),
                 "the rejected value must not be written"
             );
         }
@@ -3050,15 +3096,15 @@ provider = "claude"
 "#,
         );
         assert_eq!(loaded.settings.research_extra_agents.len(), 0);
-        assert_eq!(loaded.warnings.len(), 2, "{:?}", loaded.warnings);
+        // Exactly "" parses as an explicit empty (no warning); the duplicate
+        // extra agent is the one warning.
+        assert_eq!(loaded.warnings.len(), 1, "{:?}", loaded.warnings);
         assert!(
             loaded
                 .warnings
                 .iter()
                 .any(|w| w.contains("research_extra_agents[]") && w.contains("is a duplicate"))
         );
-        // research_model = "" also generates a warning
-        assert!(loaded.warnings.iter().any(|w| w.contains("research_model")));
         assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
     }
 
@@ -3290,9 +3336,10 @@ unknown = "value"
     }
 
     #[test]
-    fn old_batch_review_key_in_override_beats_new_key_in_global() {
-        // Global `groupwise_review = true` plus local `batch_review = false` gives `false`,
-        // and `overrides["groupwise_review"]` names `config.local.toml`.
+    fn old_batch_review_key_in_local_beats_new_key_in_global() {
+        // Global `groupwise_review = true` plus local `batch_review = false` gives `false`.
+        // The local file is the save target, not an override, so `overrides` has no
+        // entry for the key.
         let dir = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
         // Write global config
@@ -3317,9 +3364,102 @@ unknown = "value"
             &DaemonEnv::default(),
         );
         assert!(!loaded.settings.groupwise_review);
-        assert_eq!(
-            loaded.overrides.get("groupwise_review"),
-            Some(&"config.local.toml".to_string())
+        assert_eq!(loaded.overrides.get("groupwise_review"), None);
+    }
+
+    /// A value in `config.local.toml` -- the save target -- produces no `overrides`
+    /// entry: the settings page must not label it "set by config.local.toml" or make
+    /// the row read-only. Only the project file and the environment are overrides.
+    #[test]
+    fn a_local_value_is_not_an_override() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[daemon]\nagent_timeout_secs = 100\nrun_mode = \"sprint\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("config.local.toml"),
+            "[daemon]\nagent_timeout_secs = 200\n",
+        )
+        .unwrap();
+        std::fs::write(
+            data.path().join("patok.config.toml"),
+            "[daemon]\nrun_mode = \"continuous\"\n",
+        )
+        .unwrap();
+        let loaded = load_daemon(
+            &ConfigFiles {
+                user_global: Some(dir.path().join("config.toml")),
+                user_local: Some(dir.path().join("config.local.toml")),
+            },
+            data.path(),
+            data.path(),
+            &DaemonEnv::default(),
         );
+        // The local value wins over the global one...
+        assert_eq!(loaded.settings.agent_timeout_secs, 200);
+        // ...but neither user file is reported as an override source.
+        assert_eq!(loaded.overrides.get("agent_timeout_secs"), None);
+        // The project file is.
+        assert_eq!(
+            loaded.overrides.get("run_mode"),
+            Some(&"patok.config.toml".to_string())
+        );
+        assert_eq!(loaded.settings.run_mode, RunMode::Continuous);
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    }
+
+    /// `ProfileInfo.override_files` lists the files patok does not write that define
+    /// the profile: `config.toml` and the project file, but never the local save
+    /// target. Rename/delete refusal reads this list.
+    #[test]
+    fn profile_override_files_name_the_files_patok_does_not_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[daemon.profiles.global]\nbuilder_provider = \"codex\"\n\
+             [daemon.profiles.both]\nbuilder_provider = \"claude\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("config.local.toml"),
+            "[daemon.profiles.local]\nbuilder_provider = \"codex\"\n\
+             [daemon.profiles.both]\nbuilder_provider = \"codex\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            data.path().join("patok.config.toml"),
+            "[daemon.profiles.project]\nbuilder_provider = \"codex\"\n\
+             [daemon.profiles.both]\nbuilder_provider = \"vibe\"\n",
+        )
+        .unwrap();
+        let loaded = load_daemon(
+            &ConfigFiles {
+                user_global: Some(dir.path().join("config.toml")),
+                user_local: Some(dir.path().join("config.local.toml")),
+            },
+            data.path(),
+            data.path(),
+            &DaemonEnv::default(),
+        );
+        assert_eq!(
+            loaded.profiles["global"].override_files,
+            vec!["config.toml".to_string()]
+        );
+        assert!(loaded.profiles["local"].override_files.is_empty());
+        assert_eq!(
+            loaded.profiles["project"].override_files,
+            vec!["patok.config.toml".to_string()]
+        );
+        // Defined in config.toml, config.local.toml and the project file: the
+        // read-only files are listed, the local save target is not.
+        assert_eq!(
+            loaded.profiles["both"].override_files,
+            vec!["config.toml".to_string(), "patok.config.toml".to_string()]
+        );
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
     }
 }

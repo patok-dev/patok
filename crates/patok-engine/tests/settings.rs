@@ -28,8 +28,8 @@ fn config_change(events: &[EngineEvent], field: &str) -> Option<(SettingValue, A
     })
 }
 
-fn user_config(fixture: &Fixture) -> String {
-    std::fs::read_to_string(fixture.user_config()).unwrap()
+fn local_config(fixture: &Fixture) -> String {
+    std::fs::read_to_string(fixture.local_config()).unwrap()
 }
 
 /// A config whose values match the file defaults, so a submitted change is the only diff
@@ -61,9 +61,9 @@ async fn a_valid_settings_change_updates_the_config_the_file_and_broadcasts() {
         .unwrap();
     assert_eq!(timing, ApplyTiming::NextUnitOfWork);
 
-    // The central config and the user-wide file carry the new value.
+    // The central config and the user-local file carry the new value.
     assert_eq!(engine.settings().agent_timeout_secs, 120);
-    let text = user_config(&fixture);
+    let text = local_config(&fixture);
     assert!(text.contains("[daemon]"), "{text}");
     assert!(text.contains("agent_timeout_secs = 120"), "{text}");
 
@@ -97,13 +97,13 @@ async fn an_empty_builder_model_change_clears_the_model() {
         .apply_settings_change("builder_model", SettingValue::Str("sonnet".into()))
         .unwrap();
     assert_eq!(engine.settings().builder_model.as_deref(), Some("sonnet"));
-    assert!(user_config(&fixture).contains("builder_model = \"sonnet\""));
+    assert!(local_config(&fixture).contains("builder_model = \"sonnet\""));
 
     engine
         .apply_settings_change("builder_model", SettingValue::Str(String::new()))
         .unwrap();
     assert_eq!(engine.settings().builder_model, None);
-    let text = user_config(&fixture);
+    let text = local_config(&fixture);
     assert!(!text.contains("builder_model"), "{text}");
 
     let events = collect_until(&mut attachment.events, |event| {
@@ -134,9 +134,9 @@ async fn a_run_mode_settings_change_updates_the_config_the_file_and_broadcasts()
         .unwrap();
     assert_eq!(timing, ApplyTiming::NextUnitOfWork);
 
-    // The central config and the user-wide file carry the new mode.
+    // The central config and the user-local file carry the new mode.
     assert_eq!(engine.settings().run_mode, RunMode::Continuous);
-    let text = user_config(&fixture);
+    let text = local_config(&fixture);
     assert!(text.contains("[daemon]"), "{text}");
     assert!(text.contains("run_mode = \"continuous\""), "{text}");
 
@@ -162,16 +162,15 @@ async fn a_run_mode_settings_change_updates_the_config_the_file_and_broadcasts()
 }
 
 #[tokio::test]
-async fn a_settings_change_never_writes_an_override_file() {
+async fn a_settings_change_never_writes_config_toml_or_the_project_file() {
     let fixture = Fixture::new(TASKS);
-    let local = fixture.data_path("config.local.toml");
-    let local_text = "# mine\n[daemon]\nagent_timeout_secs = 45\n";
+    let global = fixture.user_config();
+    let global_text = "# mine\n[daemon]\nagent_timeout_secs = 45\n";
     let project_text = "[daemon]\nrun_mode = \"continuous\" # here\n";
-    std::fs::write(&local, local_text).unwrap();
+    std::fs::create_dir_all(global.parent().unwrap()).unwrap();
+    std::fs::write(&global, global_text).unwrap();
     std::fs::write(fixture.project_config(), project_text).unwrap();
-    let mut config = fixture.config();
-    config.config_files.user_local = Some(local.clone());
-    let engine = Engine::new(config, Arc::new(MockProvider::new(vec![])));
+    let engine = Engine::new(fixture.config(), Arc::new(MockProvider::new(vec![])));
 
     engine
         .apply_settings_change("agent_timeout_secs", SettingValue::Uint(120))
@@ -180,16 +179,19 @@ async fn a_settings_change_never_writes_an_override_file() {
         .apply_settings_change("run_mode", SettingValue::Str("sprint".into()))
         .unwrap();
 
-    assert_eq!(std::fs::read_to_string(local).unwrap(), local_text);
+    // The lower user file and the project file are byte-identical.
+    assert_eq!(std::fs::read_to_string(&global).unwrap(), global_text);
     assert_eq!(
         std::fs::read_to_string(fixture.project_config()).unwrap(),
         project_text
     );
-    let saved = user_config(&fixture);
+    // The changes are saved to the user-local file.
+    let saved = local_config(&fixture);
     assert!(saved.contains("agent_timeout_secs = 120"), "{saved}");
     assert!(saved.contains("run_mode = \"sprint\""), "{saved}");
-    // The overrides stay in effect.
-    assert_eq!(engine.settings().agent_timeout_secs, 45);
+    // The saved value wins over the config.toml baseline; the project override
+    // stays in effect.
+    assert_eq!(engine.settings().agent_timeout_secs, 120);
     assert_eq!(engine.settings().run_mode, RunMode::Continuous);
 }
 
@@ -224,6 +226,7 @@ async fn an_invalid_settings_change_is_rejected_and_changes_nothing() {
     assert!(error.contains("greater than zero"), "{error}");
 
     // Nothing was written, nothing changed, nothing was broadcast.
+    assert!(!fixture.local_config().exists());
     assert!(!fixture.user_config().exists());
     assert_eq!(engine.settings().agent_timeout_secs, 30);
     // No event was broadcast.
@@ -567,4 +570,115 @@ builder_provider = "mock"
     );
     let active3 = profiles_changed3.unwrap();
     assert_eq!(active3, None);
+}
+
+/// A profile defined in `config.toml` -- a file patok does not write -- cannot be
+/// renamed or deleted, and the refusal names the file. The same actions work for a
+/// profile defined only in the local save target.
+#[tokio::test]
+async fn a_config_toml_profile_cannot_be_renamed_or_deleted_but_a_local_one_can() {
+    let fixture = Fixture::new(TASKS);
+    std::fs::create_dir_all(fixture.user_config().parent().unwrap()).unwrap();
+    std::fs::write(
+        fixture.user_config(),
+        "[daemon.profiles.global]\nbuilder_provider = \"claude\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        fixture.local_config(),
+        "[daemon.profiles.local]\nbuilder_provider = \"claude\"\n",
+    )
+    .unwrap();
+    let engine = Engine::new(
+        defaults_config(&fixture),
+        Arc::new(MockProvider::new(vec![])),
+    );
+
+    let error = engine
+        .apply_profile_action(patok_core::settings::ProfileAction::Rename {
+            from: "global".into(),
+            to: "renamed".into(),
+        })
+        .unwrap_err();
+    assert!(error.contains("cannot be renamed"), "{error}");
+    assert!(error.contains("config.toml"), "{error}");
+
+    let error = engine
+        .apply_profile_action(patok_core::settings::ProfileAction::Delete("global".into()))
+        .unwrap_err();
+    assert!(error.contains("cannot be deleted"), "{error}");
+    assert!(error.contains("config.toml"), "{error}");
+
+    // The same actions work for a profile defined only in the local file.
+    engine
+        .apply_profile_action(patok_core::settings::ProfileAction::Rename {
+            from: "local".into(),
+            to: "renamed".into(),
+        })
+        .unwrap();
+    engine
+        .apply_profile_action(patok_core::settings::ProfileAction::Delete(
+            "renamed".into(),
+        ))
+        .unwrap();
+    let text = local_config(&fixture);
+    assert!(!text.contains("profiles"), "{text}");
+    // The config.toml profile is untouched.
+    assert!(
+        std::fs::read_to_string(fixture.user_config())
+            .unwrap()
+            .contains("global")
+    );
+}
+
+/// With `config.toml` setting a model, an agent list and a profile, clearing each
+/// through the settings flow takes effect on reload -- the lower value does not come
+/// back -- and the reload warns about nothing.
+#[tokio::test]
+async fn clearing_a_config_toml_value_through_the_menu_takes_effect() {
+    let fixture = Fixture::new(TASKS);
+    std::fs::create_dir_all(fixture.user_config().parent().unwrap()).unwrap();
+    let global_text = "[daemon]\nbuilder_model = \"opus\"\nprofile = \"cheap\"\n\
+         \n[daemon.profiles.cheap]\nbuilder_provider = \"claude\"\n\
+         \n[[daemon.research_extra_agents]]\nprovider = \"codex\"\n";
+    std::fs::write(fixture.user_config(), global_text).unwrap();
+    let config = defaults_config(&fixture);
+    let engine = Engine::new(config.clone(), Arc::new(MockProvider::new(vec![])));
+
+    // Select the default profile: the config.toml selection must not come back.
+    engine
+        .apply_profile_action(patok_core::settings::ProfileAction::Select(None))
+        .unwrap();
+    assert_eq!(engine.settings().profile, None);
+    assert!(local_config(&fixture).contains("profile = \"\""));
+
+    // Clear the model and the agent list at the top level.
+    engine
+        .apply_settings_change("builder_model", SettingValue::Str(String::new()))
+        .unwrap();
+    assert_eq!(engine.settings().builder_model, None);
+    engine
+        .apply_settings_change("research_extra_agents", SettingValue::Agents(vec![]))
+        .unwrap();
+    assert!(engine.settings().research_extra_agents.is_empty());
+
+    let saved = local_config(&fixture);
+    assert!(saved.contains("builder_model = \"\""), "{saved}");
+    assert!(saved.contains("research_extra_agents = []"), "{saved}");
+    // The lower file is byte-identical.
+    assert_eq!(
+        std::fs::read_to_string(fixture.user_config()).unwrap(),
+        global_text
+    );
+    // A fresh load of the same files takes the cleared values with no warnings.
+    let loaded = patok_config::load_daemon(
+        &config.config_files,
+        &config.project_dir,
+        &config.data_dir,
+        &DaemonEnv::default(),
+    );
+    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    assert_eq!(loaded.settings.builder_model, None);
+    assert!(loaded.settings.research_extra_agents.is_empty());
+    assert_eq!(loaded.settings.profile, None);
 }

@@ -112,7 +112,7 @@ impl Engine {
     }
 
     /// Applies one settings-overlay change to a daemon-schema field: validated exactly as
-    /// an on-disk field, persisted to the user-wide `config.toml`, re-merged into the
+    /// an on-disk field, persisted to the user-local `config.local.toml`, re-merged into the
     /// central config and broadcast back field by field. Returns when the change takes effect; errors are user-facing rejection
     /// reasons.
     pub fn apply_settings_change(
@@ -147,7 +147,7 @@ impl Engine {
     /// - Reject if the daemon layer has a `profile` override (overrides contain "profile")
     /// - Reject if overlay is dirty (has unsaved changes)
     /// - For add: create a new profile with the current profile's effective settings
-    /// - For rename/delete: reject if the profile is defined in an override file
+    /// - For rename/delete: reject if the profile is defined in a file patok does not write
     /// - Selecting a non-existent profile is accepted (the config will warn on reload)
     pub fn apply_profile_action(
         &self,

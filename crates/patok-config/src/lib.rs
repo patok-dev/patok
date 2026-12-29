@@ -10,6 +10,10 @@
 //! a warning, and a field with a wrong type falls back to its default with a warning
 //! naming the field and the source file while every other field is kept.
 //!
+//! The settings page saves every change to the user-local `config.local.toml`;
+//! `config.toml` and `patok.config.toml` are read but never written, and only the
+//! project file and the environment are reported as override sources.
+//!
 //! This crate sits above patok-core and patok-providers (whose provider names its daemon schema uses)
 //! and below the engine, TUI and wire crates.
 
@@ -47,8 +51,10 @@ pub use patok_core::update::UpdateChannel;
 use std::path::{Path, PathBuf};
 
 /// User-global config file name inside the user config directory (`<config dir>/patok/`).
+/// Read as the lowest file layer; patok never writes it.
 pub const USER_FILE: &str = "config.toml";
-/// User-local config file name, same directory as [`USER_FILE`] (per-machine overrides).
+/// User-local config file name, same directory as [`USER_FILE`]: where patok saves
+/// every settings change.
 pub const USER_LOCAL_FILE: &str = "config.local.toml";
 /// Project-local config file name, inside the project's slot of the projects dir.
 pub const PROJECT_FILE: &str = "patok.config.toml";

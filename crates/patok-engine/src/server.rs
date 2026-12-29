@@ -327,14 +327,14 @@ fn move_direction(direction: i32) -> Option<MoveDirection> {
     }
 }
 
-/// A settings change applied by the engine: every change is written to the user-wide
-/// `config.toml`.
+/// A settings change applied by the engine: every change is written to the user-local
+/// `config.local.toml`.
 fn settings_accepted(timing: settings_change_result::ApplyTiming) -> CommandResponse {
     CommandResponse {
         accepted: true,
         error: String::new(),
         settings_change_result: Some(SettingsChangeResult {
-            written_layer: settings_change_result::Layer::UserGlobal as i32,
+            written_layer: settings_change_result::Layer::UserLocal as i32,
             apply_timing: timing as i32,
         }),
     }
