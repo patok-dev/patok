@@ -291,6 +291,8 @@ impl<'a> ReviewStep<'a> {
                             member,
                             &changed,
                             diff.as_deref(),
+                            claims,
+                            plan,
                             &review_dir,
                             announced,
                             sequence,
@@ -620,6 +622,8 @@ async fn review_member(
     member: &Member,
     changed: &[String],
     diff: Option<&str>,
+    claims: Option<&str>,
+    plan: Option<&str>,
     review_dir: &std::path::Path,
     announced: Instant,
     sequence: &AtomicU32,
@@ -679,8 +683,8 @@ async fn review_member(
         // Single pass review
         let agent = ReviewerAgent::combined(
             task,
-            None,
-            None,
+            claims,
+            plan,
             changed,
             diff,
             1,

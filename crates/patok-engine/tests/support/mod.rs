@@ -200,11 +200,14 @@ impl Fixture {
         &self,
         claude_script: patok_providers::mock::MockProvider,
         codex_script: patok_providers::mock::MockProvider,
+        plan_enabled: bool,
     ) -> Engine {
         std::fs::create_dir_all(self.user_config().parent().unwrap()).unwrap();
         std::fs::write(
             self.user_config(),
-            "[daemon]\nplan_enabled = false\nrun_mode = \"sprint\"\nreview_in_loop = true\nskip_review_for_simple = false\nbuilder_provider = \"claude\"\nreviewer_provider = \"claude\"\nreviewer_extra_agents = [{ provider = \"codex\" }]\npause_between_tasks_secs = 0\npause_between_agents_secs = 0\npause_between_cycles_secs = 0\n",
+            format!(
+                "[daemon]\nplan_enabled = {plan_enabled}\nrun_mode = \"sprint\"\nreview_in_loop = true\nskip_review_for_simple = false\nbuilder_provider = \"claude\"\nreviewer_provider = \"claude\"\nreviewer_extra_agents = [{{ provider = \"codex\" }}]\npause_between_tasks_secs = 0\npause_between_agents_secs = 0\npause_between_cycles_secs = 0\n"
+            ),
         )
         .unwrap();
         let config = self.config_review();

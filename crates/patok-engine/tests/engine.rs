@@ -4720,6 +4720,123 @@ async fn groupwise_review_passes_the_groups_last_task_and_advances_to_the_next_g
 }
 
 // ============================================================================
+// Multi-agent review: members get the claims and the plan (T11.1)
+// ============================================================================
+
+/// T11.1: with claims, both member reviewers' prompts carry the build claims.
+#[tokio::test]
+async fn multi_agent_review_members_get_the_build_claims() {
+    let fixture = Fixture::new("- [ ] T1.1: add the greeting file\n");
+    let claude = MockProvider::per_session(vec![
+        builder_with_claims("greeting.txt", "hello\n", "none"),
+        review_pass(),
+        review_pass(),
+    ]);
+    let codex = MockProvider::per_session(vec![review_pass()]);
+    let engine = fixture.engine_multi_agent_review(claude.clone(), codex.clone(), false);
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    let events = collect_until(&mut attachment.events, is_phase_startup).await;
+
+    assert!(events.iter().all(|e| !matches!(
+        e,
+        EngineEvent::TaskFinished {
+            outcome: TaskOutcome::Failed | TaskOutcome::Cancelled,
+            ..
+        }
+    )));
+
+    // The claude mock served the build, member 1 and the orchestrator; the
+    // codex mock served member 2.
+    let claude_sessions = claude.sessions();
+    let codex_sessions = codex.sessions();
+    assert_eq!(claude_sessions.len(), 3, "{claude_sessions:#?}");
+    assert_eq!(codex_sessions.len(), 1, "{codex_sessions:#?}");
+
+    // Both member prompts carry the build claims.
+    let member1_prompt = &claude_sessions[1].prompt;
+    let member2_prompt = &codex_sessions[0].prompt;
+    assert!(
+        member1_prompt.contains("## Build Claims"),
+        "member 1 prompt should carry the claims: {member1_prompt}"
+    );
+    assert!(
+        member2_prompt.contains("## Build Claims"),
+        "member 2 prompt should carry the claims: {member2_prompt}"
+    );
+    assert!(
+        member1_prompt.contains("- [ ] the file exists"),
+        "member 1 prompt should carry the claims content: {member1_prompt}"
+    );
+    assert!(
+        member2_prompt.contains("- [ ] the file exists"),
+        "member 2 prompt should carry the claims content: {member2_prompt}"
+    );
+}
+
+/// T11.1: with the plan enabled and a builder that gives no claims, both
+/// member reviewers' prompts carry the plan text as the fallback.
+#[tokio::test]
+async fn multi_agent_review_members_get_the_plan_when_claims_are_missing() {
+    let fixture = Fixture::new("- [ ] T1.1: add the greeting file\n");
+    let claude = MockProvider::per_session(vec![
+        // The plan session.
+        vec![Step::Event(AgentEvent::Result {
+            text: VALID_PLAN.into(),
+        })],
+        // The build session: writes the file but gives no claims.
+        builder_steps(),
+        // Member 1 review.
+        review_pass(),
+        // Orchestrator review.
+        review_pass(),
+    ]);
+    let codex = MockProvider::per_session(vec![review_pass()]);
+    let engine = fixture.engine_multi_agent_review(claude.clone(), codex.clone(), true);
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    let events = collect_until(&mut attachment.events, is_phase_startup).await;
+
+    assert!(events.iter().all(|e| !matches!(
+        e,
+        EngineEvent::TaskFinished {
+            outcome: TaskOutcome::Failed | TaskOutcome::Cancelled,
+            ..
+        }
+    )));
+
+    // The claude mock served the plan, the build, member 1 and the
+    // orchestrator; the codex mock served member 2.
+    let claude_sessions = claude.sessions();
+    let codex_sessions = codex.sessions();
+    assert_eq!(claude_sessions.len(), 4, "{claude_sessions:#?}");
+    assert_eq!(codex_sessions.len(), 1, "{codex_sessions:#?}");
+
+    // Both member prompts carry the plan text (the claims are missing, so
+    // the plan is the fallback).
+    let member1_prompt = &claude_sessions[2].prompt;
+    let member2_prompt = &codex_sessions[0].prompt;
+    assert!(
+        member1_prompt.contains("File Operations"),
+        "member 1 prompt should carry the plan: {member1_prompt}"
+    );
+    assert!(
+        member2_prompt.contains("File Operations"),
+        "member 2 prompt should carry the plan: {member2_prompt}"
+    );
+    assert!(
+        member1_prompt.contains("Create greeting.txt with hello."),
+        "member 1 prompt should carry the plan text: {member1_prompt}"
+    );
+    assert!(
+        member2_prompt.contains("Create greeting.txt with hello."),
+        "member 2 prompt should carry the plan text: {member2_prompt}"
+    );
+}
+
+// ============================================================================
 // Groupwise plan integration tests (T3.3)
 // ============================================================================
 
