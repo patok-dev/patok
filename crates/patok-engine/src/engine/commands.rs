@@ -155,11 +155,13 @@ impl Engine {
         cancel: CancellationToken,
     ) -> Result<(), String> {
         let path = self.inner.task_list.path();
-        let pending = self
-            .inner
-            .task_list
-            .next_pending()
-            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let pending = match self.inner.task_list.next_pending() {
+            // A headless --profile run: the profile name is already
+            // validated, and a missing task file is simply nothing
+            // pending. Every other read error still fails the start.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && ctx.profile_pinned() => None,
+            other => other.map_err(|e| format!("cannot read {}: {e}", path.display()))?,
+        };
         let mut state = self.state();
         Self::check_start(&state, StartCommand::Build)?;
         let task = pending.ok_or_else(|| format!("{NO_PENDING_TASKS} in {TASK_FILE}"))?;

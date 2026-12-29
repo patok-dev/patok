@@ -260,9 +260,12 @@ async fn advance(
             if profile.is_none() {
                 // Without the option the behaviour is unchanged.
                 Some(HeadlessOutcome::Failed(error))
-            } else if error.starts_with(NO_PENDING_TASKS) && all_done(app, done) {
-                // A valid profile on an all-done store: the engine validated
-                // the name, then found nothing to run.
+            } else if error.starts_with(NO_PENDING_TASKS) {
+                // The engine validated the profile name and then found
+                // nothing to run. Its answer comes from the task file as
+                // it is now, so it is the one to trust even when the
+                // attached snapshot still lists pending tasks (a deleted
+                // file leaves the in-memory queue stale).
                 Some(HeadlessOutcome::Completed)
             } else if error == BUILD_ALREADY_RUNNING {
                 let name = profile.as_deref().unwrap_or_default();

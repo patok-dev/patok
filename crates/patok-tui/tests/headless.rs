@@ -581,6 +581,113 @@ async fn a_valid_or_default_profile_with_nothing_pending_completes() {
     finish(server, &engine).await;
 }
 
+/// R16.2: a valid profile name -- and `default` -- with no TASKS.md at all
+/// complete without a build: the engine validated the name, and the missing
+/// task file counts as nothing pending. The file is not created, and the
+/// same start without the option still reports the unreadable file.
+#[tokio::test]
+async fn a_valid_or_default_profile_with_no_task_file_completes() {
+    let setup = setup();
+    project_config(&setup, PROFILE_PROJECT_CONFIG);
+    let socket = setup.config.socket_path();
+    let provider = MockProvider::new(vec![Step::Event(AgentEvent::Result { text: "ok".into() })]);
+    let (engine, recorded) = configured_engine(&setup, provider);
+    let server = tokio::spawn(patok_engine::serve(engine.clone()));
+    let tasks_path = setup.config.project_dir.join("TASKS.md");
+
+    for name in ["cheap", "default"] {
+        let client = connect_retrying(&socket).await;
+        let (outcome, _buffer) = run_headless(client, false, Some(name)).await;
+        assert_eq!(
+            outcome,
+            patok_tui::HeadlessOutcome::Completed,
+            "profile {name:?} with no TASKS.md"
+        );
+    }
+    assert!(
+        recorded.sessions().is_empty(),
+        "no session may run without a task file"
+    );
+    assert!(!tasks_path.exists(), "the run must not create TASKS.md");
+    // Without the option the behaviour is unchanged: the missing file is
+    // still a read error.
+    let error = engine.start_sprint_build(None).unwrap_err();
+    assert!(
+        error.starts_with("cannot read"),
+        "a start without a profile still reports the missing file: {error}"
+    );
+
+    finish(server, &engine).await;
+}
+
+/// R16.2: with the task file deleted under a live engine, the snapshot a
+/// run attaches to still lists the stale pending task, but the engine
+/// answers from the file as it is now: a profile run completes with no
+/// session.
+#[tokio::test]
+async fn a_profile_run_completes_when_the_task_file_was_deleted() {
+    let setup = setup();
+    let tasks_path = setup.config.project_dir.join("TASKS.md");
+    std::fs::write(&tasks_path, "- [ ] T1.1: add hello\n").unwrap();
+    project_config(&setup, PROFILE_PROJECT_CONFIG);
+    let socket = setup.config.socket_path();
+    let provider = MockProvider::new(vec![Step::Event(AgentEvent::Result { text: "ok".into() })]);
+    let (engine, recorded) = configured_engine(&setup, provider);
+    let server = tokio::spawn(patok_engine::serve(engine.clone()));
+
+    // The queue loads the pending task, then the file is removed: the
+    // attach keeps the stale queue when the file cannot be read.
+    {
+        let attachment = engine.attach().unwrap();
+        assert_eq!(attachment.snapshot.tasks.len(), 1);
+    }
+    std::fs::remove_file(&tasks_path).unwrap();
+
+    let client = connect_retrying(&socket).await;
+    let (outcome, _buffer) = run_headless(client, false, Some("cheap")).await;
+
+    assert_eq!(outcome, patok_tui::HeadlessOutcome::Completed);
+    assert!(
+        recorded.sessions().is_empty(),
+        "no session may run without a task file"
+    );
+
+    finish(server, &engine).await;
+}
+
+/// R16.2: a task-file read error that is not a missing file still fails
+/// the profile run -- the engine reports it and the driver refuses.
+#[tokio::test]
+async fn a_profile_run_with_an_unreadable_task_file_is_refused() {
+    let setup = setup();
+    // A directory where the task file should be: the read fails with an
+    // error that is not NotFound.
+    std::fs::create_dir(setup.config.project_dir.join("TASKS.md")).unwrap();
+    project_config(&setup, PROFILE_PROJECT_CONFIG);
+    let socket = setup.config.socket_path();
+    let provider = MockProvider::new(vec![Step::Event(AgentEvent::Result { text: "ok".into() })]);
+    let (engine, recorded) = configured_engine(&setup, provider);
+    let server = tokio::spawn(patok_engine::serve(engine.clone()));
+
+    let client = connect_retrying(&socket).await;
+    let (outcome, _buffer) = run_headless(client, false, Some("cheap")).await;
+
+    let patok_tui::HeadlessOutcome::Refused(error) = outcome else {
+        panic!("an unreadable task file must end the run as Refused, got {outcome:?}")
+    };
+    assert!(
+        error.starts_with("cannot read"),
+        "the error reports the unreadable file: {error}"
+    );
+    assert!(
+        recorded.sessions().is_empty(),
+        "no session may run: {:?}",
+        recorded.sessions()
+    );
+
+    finish(server, &engine).await;
+}
+
 /// T16.1: a build already running on the engine when headless attaches with
 /// a profile ends the run as Busy -- the profile cannot be applied to it --
 /// and the build and the engine are left running.
