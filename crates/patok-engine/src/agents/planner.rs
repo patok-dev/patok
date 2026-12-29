@@ -22,7 +22,7 @@ const REQUIRED_SECTIONS: [&str; 2] = ["File Operations", "Verification"];
 /// The plan is accepted only when it contains a File Operations section and a
 /// Verification section, each with at least one non-empty entry. Headings are matched
 /// case-insensitively at any level; entries are the non-blank lines under a heading
-/// until the next heading. When `required_ids` is non-empty (groupwise planning),
+/// until the next heading outside fenced code blocks. When `required_ids` is non-empty (groupwise planning),
 /// every ID must also start at least one entry in each section (T11.6). On rejection
 /// the returned reason names every missing or empty section and every uncovered ID,
 /// for the retry prompt (T10.1).
@@ -111,7 +111,8 @@ fn strip_list_marker(entry: &str) -> Option<&str> {
 }
 
 /// The non-blank lines under the first heading named `name` (case-insensitively, any
-/// heading level), up to the next heading. `None` when the plan has no such heading.
+/// heading level), up to the next heading outside fenced code blocks. `None` when the
+/// plan has no such heading.
 fn section_entries<'a>(plan: &'a str, name: &str) -> Option<Vec<&'a str>> {
     crate::markdown::section(plan, name).map(|found| {
         plan[found.start..found.end]
@@ -622,6 +623,29 @@ T1.2: create b.rs
 
 ## Verification
 T1.1: cargo test -p a
+T1.2: cargo test -p b";
+        assert_eq!(gate_plan(plan, &["T1.1", "T1.2"]), Ok(()));
+    }
+
+    /// R11.7: `#` lines inside fenced code blocks do not end a section early,
+    /// so the entries after the fence still cover their task IDs.
+    #[test]
+    fn hash_lines_in_fenced_code_do_not_end_a_section() {
+        let plan = "\
+## File Operations
+T1.1: create a.rs
+```rust
+# comment
+#[cfg(test)]
+```
+T1.2: create b.rs
+
+## Verification
+T1.1: cargo test -p a
+~~~
+# comment
+#[cfg(test)]
+~~~
 T1.2: cargo test -p b";
         assert_eq!(gate_plan(plan, &["T1.1", "T1.2"]), Ok(()));
     }
