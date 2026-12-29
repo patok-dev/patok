@@ -683,22 +683,24 @@ fn clear_profile_selection(files: &ConfigFiles, daemon_table: &mut Table) {
     }
 }
 
-/// The selected profile name: the local file's `profile` key, else the one
-/// `config.toml` sets. Empty values count as no selection.
+/// The selected profile name. A local `profile` string takes precedence over
+/// the one `config.toml` sets, even when it is empty: an empty local value
+/// means the default profile is explicitly selected. A non-string local value
+/// falls back to `config.toml`, as the loader does. The chosen value is
+/// trimmed; an empty result counts as no selection.
 fn selected_profile(files: &ConfigFiles, daemon_table: &Table) -> Option<String> {
-    let local = daemon_table
+    let chosen = daemon_table
         .get("profile")
         .and_then(Item::as_value)
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    local.or_else(|| match global_daemon_value(files, "profile") {
-        Some(toml::Value::String(s)) => {
-            let trimmed = s.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_string())
-        }
-        _ => None,
+        .map(str::to_string)
+        .or_else(|| match global_daemon_value(files, "profile") {
+            Some(toml::Value::String(s)) => Some(s),
+            _ => None,
+        });
+    chosen.and_then(|s| {
+        let trimmed = s.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
     })
 }
 
@@ -1828,6 +1830,35 @@ mod local_save_target_tests {
         assert!(text.contains("[daemon.profiles.expensive]"), "{text}");
         let loaded = reload(dir.path(), data.path());
         assert_eq!(loaded.settings.profile.as_deref(), Some("expensive"));
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("config.toml")).unwrap(),
+            global_text
+        );
+    }
+
+    /// A local `profile = ""` explicitly selects the default profile and takes
+    /// precedence over the `config.toml` selection: renaming the profile
+    /// `config.toml` names must not silently activate the renamed profile.
+    #[test]
+    fn renaming_a_profile_with_the_default_selected_keeps_the_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let global_text = "[daemon]\nprofile = \"cheap\"\n";
+        std::fs::write(dir.path().join("config.toml"), global_text).unwrap();
+        std::fs::write(
+            dir.path().join("config.local.toml"),
+            "[daemon]\nprofile = \"\"\n\n[daemon.profiles.cheap]\nbuilder_provider = \"codex\"\n",
+        )
+        .unwrap();
+
+        rename_daemon_profile(&files_in(dir.path()), "cheap", "eco").unwrap();
+        let text = std::fs::read_to_string(dir.path().join("config.local.toml")).unwrap();
+        assert!(text.contains("profile = \"\""), "{text}");
+        assert!(text.contains("[daemon.profiles.eco]"), "{text}");
+        assert!(!text.contains("profile = \"eco\""), "{text}");
+        let loaded = reload(dir.path(), data.path());
+        assert_eq!(loaded.settings.profile, None);
         assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
         assert_eq!(
             std::fs::read_to_string(dir.path().join("config.toml")).unwrap(),
