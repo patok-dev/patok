@@ -1,0 +1,2 @@
+vibe 3.2.9 (some preceding noise line)
+Error: Unknown model: patok-nonexistent-model. Available: mistral-large-mock, mistral-small-mock, codestral-mock

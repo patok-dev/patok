@@ -3066,8 +3066,8 @@ fn the_dialog_lists_each_agents_own_provider_and_model() {
     assert!(screen.contains("sonnet"), "{screen}");
     assert!(screen.contains("codex"), "{screen}");
     assert!(screen.contains("gpt-5"), "{screen}");
-    // Vibe has no model selection: its model cell reads —.
-    assert!(screen.contains("—"), "{screen}");
+    // Vibe's empty model reads as the provider default.
+    assert!(screen.contains("Provider default"), "{screen}");
     // The explanation shows for a role with extras.
     assert!(screen.contains("All agents run in parallel"), "{screen}");
     insta::assert_snapshot!(screen);
@@ -3335,7 +3335,7 @@ fn mouse_focus_done_and_close_work_in_the_dialog() {
         .lines()
         .enumerate()
         .skip(title_row)
-        .find(|(_, line)| line.contains("—"))
+        .find(|(_, line)| line.contains("vibe"))
         .unwrap();
     let column = u16::try_from(line.find("vibe").unwrap()).unwrap();
     assert_eq!(app.on_mouse(click(column, row as u16)), Action::None);
@@ -3356,20 +3356,31 @@ fn mouse_focus_done_and_close_work_in_the_dialog() {
 }
 
 #[test]
-fn a_vibe_role_shows_no_model_in_the_dialog() {
+fn a_vibe_role_shows_its_model_and_opens_the_picker() {
     let mut app = open_with_provider("builder_provider", "vibe");
-    // The summary shows just the provider: vibe has no model selection.
+    // The summary shows the provider with its configured model.
     let screen = draw(&app, W, 105);
-    assert!(screen.contains("vibe"), "{screen}");
-    assert!(!screen.contains("vibe/opus"), "{screen}");
+    assert!(screen.contains("vibe/opus"), "{screen}");
+    // A Ready vibe catalog fills the picker.
+    apply_catalog(
+        &mut app,
+        catalog(
+            "vibe",
+            ModelCatalogStatus::Ready,
+            &[("opus", Some("Opus")), ("mistral-large", None)],
+        ),
+    );
     open_dialog(&mut app, "builder_provider");
     let screen = draw(&app, W, H);
-    assert!(screen.contains("—"), "{screen}");
-    // Enter does nothing: a provider without model selection has no picker.
-    assert_eq!(press(&mut app, KeyCode::Enter), Action::None);
-    assert!(!app.model_picker_open());
-    assert!(app.overlay.drafts.is_empty());
+    // The dialog's model cell shows the configured model, not a placeholder.
+    assert!(screen.contains("opus"), "{screen}");
     insta::assert_snapshot!(screen);
+    // Enter opens the picker on the vibe models.
+    assert_eq!(press(&mut app, KeyCode::Enter), Action::None);
+    assert!(app.model_picker_open());
+    let picker = draw(&app, W, H);
+    assert!(picker.contains("Model · vibe"), "{picker}");
+    assert!(picker.contains("mistral-large"), "{picker}");
 }
 
 #[test]
@@ -3499,13 +3510,11 @@ fn a_config_changed_provider_updates_the_open_dialog() {
         timing: ApplyTiming::NextUnitOfWork,
     });
     let screen = draw(&app, W, H);
-    // The dialog's agent row follows the reported provider, with no model
-    // cell for a provider without model selection.
+    // The dialog's agent row follows the reported provider, keeping its model.
     assert!(screen.contains("vibe"), "{screen}");
-    assert!(screen.contains("—"), "{screen}");
-    // The summary row behind the dialog shows just the provider.
-    assert!(screen.contains("Builder    vibe"), "{screen}");
-    assert!(!screen.contains("vibe/"), "{screen}");
+    assert!(screen.contains("opus"), "{screen}");
+    // The summary row behind the dialog shows the provider with its model.
+    assert!(screen.contains("Builder    vibe/opus"), "{screen}");
 }
 
 // --- Adding and removing agents in the role dialog (SPEC section 8) ---

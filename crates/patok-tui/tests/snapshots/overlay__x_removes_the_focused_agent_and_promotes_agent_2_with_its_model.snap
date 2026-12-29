@@ -19,7 +19,7 @@ expression: screen
 │    │      [ ] plan enabled                                                                 ││    │
 │    │      [ ] skip┌──────────────────── Reviewer agents ────────────── [ x ] ┐             ││    │
 │    │      [ ] skip│    provider  model                                       │             ││    │
-│    │      review c│▶  1  vibe      —      lead                               │             ││    │
+│    │      review c│▶  1  vibe      Provider default  lead                    │             ││    │
 │    │      review m│  + Add agent                                             │             ││    │
 │    │      [ ] grou│                                                          │             ││    │
 │    │      [ ] grou│All agents run in parallel, then agent 1 merges the       │             ││    │

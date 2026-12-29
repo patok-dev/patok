@@ -235,6 +235,46 @@ pub(crate) async fn exchange<T>(
     Ok(found)
 }
 
+/// Runs `spec` in `cwd` to completion and returns the exit code and the stderr
+/// lines. Discovery that reads a harness's error output needs both (Vibe prints
+/// its model list on stderr and exits 1), which `exchange` does not report.
+/// stdout is drained and discarded in a spawned task so the child cannot block
+/// on a full pipe; nothing is logged (the output may carry account data). stdin
+/// is written and dropped at once so a `-p` prompt cannot block on an open
+/// pipe. After the child exits, its process group is killed so a leftover
+/// grandchild cannot hold stderr open. Dropping the future kills the child
+/// through `kill_on_drop`, so a caller's timeout works unchanged.
+pub(crate) async fn exit_and_stderr(
+    spec: &ProcessSpec,
+    cwd: &Path,
+) -> Result<(Option<i32>, Vec<String>), ProviderError> {
+    let mut child = spawn(spec, cwd)?;
+    let pid = child.id();
+    if let Some(mut stdin) = child.stdin.take() {
+        // Dropped at once: the pipe must not stay open for the child to wait on.
+        let _ = stdin.write_all(spec.stdin.as_bytes()).await;
+    }
+    let stdout = child.stdout.take().expect("piped");
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(stdout).lines();
+        while let Ok(Some(_)) = lines.next_line().await {}
+    });
+    let stderr = child.stderr.take().expect("piped");
+    let stderr_task = tokio::spawn(async move {
+        let mut lines = BufReader::new(stderr).lines();
+        let mut collected = vec![];
+        while let Ok(Some(line)) = lines.next_line().await {
+            collected.push(line);
+        }
+        collected
+    });
+    let code = child.wait().await.ok().and_then(|status| status.code());
+    // A grandchild still holding stderr open would keep the task below waiting.
+    kill(&mut child, pid).await;
+    let lines = stderr_task.await.unwrap_or_default();
+    Ok((code, lines))
+}
+
 fn spawn_reader<R>(reader: R, tx: mpsc::UnboundedSender<Line>, wrap: fn(String) -> Line)
 where
     R: tokio::io::AsyncRead + Unpin + Send + 'static,

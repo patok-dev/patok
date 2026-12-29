@@ -11,7 +11,7 @@ expression: screen
 │    │      Profile    ‹ default ›                                                           █│    │
 └────│      Research   claude/sonnet                                                         █│────┘
 ┌ Tas│      Planner    claude/opus                                                           █│────┐
-│○ T1│▶     Builder    vibe                                                                  █│    │
+│○ T1│▶     Builder    vibe/opus                                                             █│    │
 │    │      Reviewer   claude/sonnet                                                         █│    │
 │    │      Discovery  claude/opus                                                           █│    │
 │    │  ▾ Pipeline                                                                           █│    │
@@ -20,7 +20,7 @@ expression: screen
 │    │      [ ] skip research for simple                                                     ││    │
 │    │      [ ] skip┌───────────────────── Builder agents ────────────── [ x ] ┐             ││    │
 │    │      review c│    provider  model                                       │             ││    │
-│    │      review m│▶  1  vibe      —      lead                               │             ││    │
+│    │      review m│▶  1  vibe      opus   lead                               │             ││    │
 │    │      [ ] grou│                                                          │             ││    │
 │    │      [ ] grou│                                                          │             ││    │
 │    │      [ ] grou│ ←→ provider · Enter model                   [ Esc ] Done │             ││    │

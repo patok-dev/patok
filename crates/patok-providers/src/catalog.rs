@@ -58,17 +58,17 @@ pub(crate) const CODEX: ProviderInfo = ProviderInfo {
 
 /// Mistral's Vibe CLI (config alias `mistral`, see `ProviderName`).
 ///
-/// `supports_model_selection` is false because the Vibe CLI has no model flag. That one
-/// flag excludes Vibe from model passing, from discovery and from the settings overlay's
-/// model row; there is no Vibe-specific check anywhere. Vibe model selection is out of
-/// scope.
+/// `supports_model_selection` is true: the CLI takes `--model <name>`, and discovery
+/// reads the model list from the unknown-model error's `Available:` line (Vibe has no
+/// list command), so Vibe takes part in model passing, discovery and the settings
+/// overlay's model picker like the other providers.
 pub(crate) const VIBE: ProviderInfo = ProviderInfo {
     kind: ProviderKind::Vibe,
     provider_name: "Mistral",
     harness_name: "Vibe",
     slug: "vibe",
     binary: "vibe",
-    supports_model_selection: false,
+    supports_model_selection: true,
 };
 
 /// Every provider, one entry per `ProviderKind`, in `ProviderKind` declaration order.
@@ -137,6 +137,6 @@ mod tests {
             .iter()
             .map(|i| (i.binary, i.supports_model_selection))
             .collect();
-        assert_eq!(facts, [("claude", true), ("codex", true), ("vibe", false)]);
+        assert_eq!(facts, [("claude", true), ("codex", true), ("vibe", true)]);
     }
 }

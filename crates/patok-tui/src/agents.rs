@@ -863,10 +863,13 @@ mod tests {
     }
 
     #[test]
-    fn pair_identity_collapses_aliases_and_ignores_a_unsupported_model() {
-        // `mistral` is `vibe`, and vibe has no model selection: any model
-        // collapses to the default pair.
-        assert_eq!(pair_identity("mistral", "x"), pair_identity("vibe", ""));
+    fn pair_identity_collapses_aliases_and_trims_the_model() {
+        // `mistral` is `vibe`; with model selection the model is part of the pair.
+        assert_eq!(
+            pair_identity("mistral", "x"),
+            ("vibe".to_string(), "x".to_string())
+        );
+        assert_ne!(pair_identity("mistral", "x"), pair_identity("vibe", ""));
         assert_eq!(
             pair_identity("claude", " opus "),
             pair_identity("claude", "opus")
@@ -1095,13 +1098,17 @@ mod tests {
     }
 
     #[test]
-    fn a_provider_without_model_selection_has_no_picker() {
+    fn vibe_opens_the_picker_an_unknown_provider_has_none() {
+        // Vibe supports model selection: Enter opens the picker and asks for
+        // discovery when no catalog is loaded.
         let mut app = open_app(&[("builder_provider", str("vibe"))]);
         open_dialog(&mut app, "builder_provider");
-        assert_eq!(press(&mut app, KeyCode::Enter), Action::None);
-        assert!(!app.model_picker_open());
-        assert!(app.overlay.drafts.is_empty());
-        // An unknown provider has no picker either.
+        assert_eq!(
+            press(&mut app, KeyCode::Enter),
+            Action::DiscoverModels("vibe".into())
+        );
+        assert!(app.model_picker_open());
+        // An unknown provider has no picker.
         let mut app = open_app(&[("builder_provider", str("bogus"))]);
         open_dialog(&mut app, "builder_provider");
         assert_eq!(press(&mut app, KeyCode::Enter), Action::None);

@@ -48,7 +48,7 @@ pub struct MockProvider {
     /// for different provider kinds apart (`None`: "mock").
     slug: Option<&'static str>,
     /// Whether `supports_model_selection()` reports true, so tests can script
-    /// either answer; defaults to false, like Vibe.
+    /// either answer; defaults to false.
     supports_model_selection: bool,
     /// Whether every session reports a rate limit.
     rate_limited: bool,

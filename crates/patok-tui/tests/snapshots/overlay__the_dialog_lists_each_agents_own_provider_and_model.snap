@@ -18,9 +18,9 @@ expression: screen
 │    │      run mode  ‹ sprint ›                                                             █│    │
 │    │      [ ] plan┌──────────────────── Reviewer agents ────────────── [ x ] ┐             ││    │
 │    │      [ ] skip│    provider  model                                       │             ││    │
-│    │      [ ] skip│▶  1  claude    sonnet  lead                              │             ││    │
+│    │      [ ] skip│▶  1  claude    sonnet            lead                    │             ││    │
 │    │      review c│   2  codex     gpt-5                                     │             ││    │
-│    │      review m│   3  vibe      —                                         │             ││    │
+│    │      review m│   3  vibe      Provider default                          │             ││    │
 │    │      [ ] grou│  + Add agent                                             │             ││    │
 │    │      [ ] grou│                                                          │             ││    │
 │    │      [ ] grou│All agents run in parallel, then agent 1 merges the       │             ││    │

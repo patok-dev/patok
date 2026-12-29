@@ -115,11 +115,11 @@ values, and edits made while a non-default profile is selected are saved into th
 | ----------- | --------------- | ------------------------ |
 | Claude Code | yes (`--model`) | the `initialize` request |
 | Codex       | yes (`-m`)      | `codex debug models`     |
-| Vibe        | no              | none                     |
+| Vibe        | yes (`--model`) | the `Available:` list from an unknown-model error |
 
-Vibe has no model flag, so patok never passes it a model. A non-empty `<role>_model` for a
-Vibe role produces a config warning ("ignored: Vibe does not support model selection"),
-and the role dialog shows `—` instead of a model for that provider, with no picker.
+A model configured for a Vibe role, previously ignored, is now passed to Vibe as
+`--model <name>`. Vibe has no list command, so discovery provokes its unknown-model
+error and reads the model names from the `Available:` list the error prints on stderr.
 
 ### Choosing a model in the role dialog
 
@@ -148,14 +148,13 @@ Opening an agent row's picker starts discovery for the role's provider, includin
 provider that is only changed in the unsaved overlay draft, when its models are not known
 yet or the last discovery failed. The picker stays open and fills in when discovery
 finishes. A saved settings change or an edited config file that assigns a provider
-still discovers it in the background. The same cache, timeout and failure rules apply, and
-providers without model selection are never asked.
+still discovers it in the background. The same cache, timeout and failure rules apply.
 
 ### Model check at startup
 
 When the daemon starts, it checks the configured models in the background and does not
-wait for the check. Only providers that some role uses and that support model selection
-are asked. They are asked in parallel, with 10 s each.
+wait for the check. Only providers that some role uses are asked. They are asked in
+parallel, with 10 s each.
 
 A model the harness does not report gets a warning ("... is not among the models ...
 reports; it is passed ... unchanged"), and patok still passes it to the harness. The check

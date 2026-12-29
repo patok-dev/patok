@@ -176,9 +176,8 @@ fn failed(kind: ProviderKind, reason: &str) -> ProviderCatalog {
     }
 }
 
-/// The distinct providers in the `*_provider` settings that support model selection
-/// (Vibe never does: its catalog entry has no model selection, so there is nothing to
-/// discover or validate), in role order.
+/// The distinct providers in the `*_provider` settings that support model selection,
+/// in role order.
 fn model_selection_kinds(settings: &DaemonSettings) -> Vec<ProviderKind> {
     let mut kinds: Vec<ProviderKind> = vec![];
     for kind in role_models(settings)
@@ -542,12 +541,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn vibe_is_never_asked() {
-        let vibe = mock(&[]);
+    async fn vibe_is_asked_and_an_unknown_model_warns() {
+        let vibe = mock(&["mistral-large"]);
         let r = resolver(mock(&[]), mock(&[]), vibe.clone());
         let settings = builder(ProviderName::Vibe, "nope");
-        assert!(validate(&settings, &r).await.is_empty());
-        assert_eq!(vibe.discovery_calls(), 0);
+        assert_eq!(
+            validate(&settings, &r).await,
+            [unknown("builder_model", "nope", "Vibe")]
+        );
+        assert_eq!(vibe.discovery_calls(), 1);
     }
 
     #[tokio::test]

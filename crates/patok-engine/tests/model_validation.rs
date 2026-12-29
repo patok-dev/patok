@@ -241,17 +241,22 @@ async fn a_failed_provider_is_rediscovered_on_reassignment() {
 }
 
 #[tokio::test]
-async fn assigning_vibe_discovers_nothing() {
+async fn assigning_vibe_discovers_its_models() {
     let fixture = Fixture::new("");
     let mock = discovering("opus");
     let engine = fixture.engine_configured(mock.clone(), ALL_CLAUDE);
     let mut attachment = engine.attach().unwrap();
     assign(&engine, "reviewer_provider", "vibe");
-    let events = collect_until(&mut attachment.events, is_config("reviewer_provider")).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(catalog_events(&events).is_empty(), "{events:?}");
-    assert!(attachment.events.try_recv().is_err());
-    assert_eq!(mock.discovery_calls(), 0);
+    let events = collect_until(
+        &mut attachment.events,
+        is_catalog("vibe", ModelCatalogStatus::Ready),
+    )
+    .await;
+    assert_eq!(
+        statuses(&events, "vibe"),
+        [ModelCatalogStatus::Pending, ModelCatalogStatus::Ready]
+    );
+    assert_eq!(mock.discovery_calls(), 1);
 }
 
 #[tokio::test]
@@ -291,6 +296,9 @@ async fn a_cached_codex_catalog_survives_restarts_and_reassignment() {
     assert_eq!(catalog.models[0].id, "gpt-5");
 
     // A restart that does not use codex, then a settings change assigning it.
+    // Vibe is selectable too, so the startup check asks for it -- but the mock's
+    // slug ("codex") keys the same cache entry, so the models are served from
+    // the cache and discovery is not called again.
     let fixture = Fixture::new("");
     let engine = fixture.engine_configured(mock.clone(), ALL_VIBE);
     let mut attachment = engine.attach().unwrap();
@@ -384,14 +392,32 @@ async fn a_failed_provider_is_rediscovered_on_demand() {
 }
 
 #[tokio::test]
-async fn discover_models_rejects_unknown_and_unselectable_providers() {
+async fn discover_models_rejects_an_unknown_provider() {
     let fixture = Fixture::new("");
     let mock = discovering("gpt");
     let engine = fixture.engine_configured(mock.clone(), ALL_CLAUDE);
     assert!(engine.discover_models("nope").is_err());
-    assert!(engine.discover_models("vibe").is_err());
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(mock.discovery_calls(), 0);
+}
+
+#[tokio::test]
+async fn discover_models_discovers_vibe_on_demand() {
+    let fixture = Fixture::new("");
+    let mock = discovering("mistral-large");
+    let engine = fixture.engine_configured(mock.clone(), ALL_CLAUDE);
+    let mut attachment = engine.attach().unwrap();
+    engine.discover_models("vibe").unwrap();
+    let events = collect_until(
+        &mut attachment.events,
+        is_catalog("vibe", ModelCatalogStatus::Ready),
+    )
+    .await;
+    assert_eq!(
+        statuses(&events, "vibe"),
+        [ModelCatalogStatus::Pending, ModelCatalogStatus::Ready]
+    );
+    assert_eq!(mock.discovery_calls(), 1);
 }
 
 #[tokio::test]

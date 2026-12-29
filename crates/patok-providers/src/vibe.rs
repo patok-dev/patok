@@ -1,5 +1,7 @@
 //! The Mistral provider: drives the `vibe` CLI in programmatic mode and normalises its
-//! newline-delimited JSON stream (`--output streaming`).
+//! newline-delimited JSON stream (`--output streaming`). A configured model is passed as
+//! `--model <name>`; discovery provokes the unknown-model error and reads the `Available:`
+//! list from it, because the CLI has no list command.
 
 use async_trait::async_trait;
 use patok_core::event::{AgentEvent, preview};
@@ -7,8 +9,10 @@ use serde_json::Value;
 
 use crate::catalog::VIBE;
 use crate::cli::{self, CliSpec};
-use crate::process::Parsed;
-use crate::{Provider, ProviderError, ProviderInfo, SessionRequest, SessionResult, Tool};
+use crate::process::{self, Parsed, ProcessSpec};
+use crate::{
+    DiscoveredModel, Provider, ProviderError, ProviderInfo, SessionRequest, SessionResult, Tool,
+};
 
 pub struct Vibe;
 
@@ -33,9 +37,6 @@ impl Provider for Vibe {
         VIBE.slug
     }
 
-    // False (see `VIBE` in the catalog): the CLI has no model flag. Vibe therefore keeps
-    // the default `discover_models` and `harness_version`, which return
-    // `DiscoveryUnsupported`.
     fn supports_model_selection(&self) -> bool {
         VIBE.supports_model_selection
     }
@@ -46,6 +47,14 @@ impl Provider for Vibe {
 
     async fn run_session(&self, request: SessionRequest) -> Result<SessionResult, ProviderError> {
         cli::run_session::<Vibe>(request).await
+    }
+
+    async fn discover_models(&self) -> Result<Vec<DiscoveredModel>, ProviderError> {
+        discover_with(discovery_spec()).await
+    }
+
+    async fn harness_version(&self) -> Result<String, ProviderError> {
+        cli::harness_version_with(cli::version_spec(&VIBE), VIBE.slug).await
     }
 }
 
@@ -62,11 +71,80 @@ fn build_args(request: &SessionRequest) -> Vec<String> {
         // No human answers approval prompts; the tool allowlist is the safety boundary.
         "--auto-approve".into(),
     ];
+    if let Some(model) = request.model.as_deref().filter(|m| !m.is_empty()) {
+        args.extend(["--model".into(), model.into()]);
+    }
     // With `-p`, `--enabled-tools` disables every tool not listed.
     for tool in vibe_tools(&request.allowed_tools) {
         args.extend(["--enabled-tools".into(), tool.into()]);
     }
     args
+}
+
+/// The sentinel model name discovery passes to provoke the unknown-model error.
+const UNKNOWN_MODEL: &str = "patok-nonexistent-model";
+
+/// The discovery invocation (SPEC section 9): an unknown model makes the CLI print its
+/// model list on stderr and exit 1. Vibe has no list command, so its error message is the
+/// only way to ask it for its models; the internal `~/.vibe/model_catalog_cache.json` is
+/// not used because it lists models that `--model` rejects.
+fn discovery_spec() -> ProcessSpec {
+    ProcessSpec {
+        program: VIBE.binary.into(),
+        args: vec![
+            "-p".into(),
+            "hi".into(),
+            "--model".into(),
+            UNKNOWN_MODEL.into(),
+            "--max-turns".into(),
+            "1".into(),
+            "--trust".into(),
+        ],
+        env: vec![],
+        stdin: String::new(),
+    }
+}
+
+/// Runs `spec` as the discovery process; tests substitute the spec to mock the spawn.
+async fn discover_with(spec: ProcessSpec) -> Result<Vec<DiscoveredModel>, ProviderError> {
+    // A fresh empty private directory, not the shared temp dir: with `--trust` the CLI
+    // would load config another user planted in a shared directory.
+    let dir = tempfile::tempdir().map_err(|source| ProviderError::Discovery {
+        provider: VIBE.slug.into(),
+        reason: format!("cannot create a discovery directory: {source}"),
+    })?;
+    let (code, stderr) = process::exit_and_stderr(&spec, dir.path()).await?;
+    parse_discovery(code, &stderr).ok_or_else(|| ProviderError::Discovery {
+        provider: VIBE.slug.into(),
+        reason: "the harness did not report its models".into(),
+    })
+}
+
+/// The model list from the unknown-model error, when the outcome is the one discovery
+/// expects: exit code 1 and a stderr line `Error: Unknown model: <name>. Available: a, b,
+/// c` (lines before it are allowed). Every other outcome, an empty list included, is
+/// `None` and becomes a discovery failure.
+fn parse_discovery(code: Option<i32>, stderr: &[String]) -> Option<Vec<DiscoveredModel>> {
+    if code != Some(1) {
+        return None;
+    }
+    let list = stderr.iter().find_map(|line| {
+        let rest = line.trim().strip_prefix("Error: Unknown model: ")?;
+        rest.split_once(". Available: ").map(|(_, list)| list)
+    })?;
+    let mut models: Vec<DiscoveredModel> = vec![];
+    for name in list.split(',') {
+        let name = name.trim();
+        if name.is_empty() || models.iter().any(|m| m.id == name) {
+            continue;
+        }
+        models.push(DiscoveredModel {
+            id: name.into(),
+            display_name: None,
+            listed: true,
+        });
+    }
+    (!models.is_empty()).then_some(models)
 }
 
 /// Maps role allowlist tools to Vibe's built-in tool names.
@@ -318,6 +396,20 @@ mod tests {
     }
 
     #[test]
+    fn args_pass_the_model_only_when_one_is_configured() {
+        let (mut request, _rx) = crate::test_util::request("do it", None, &[]);
+        request.model = Some("mistral-small".into());
+        let args = build_args(&request);
+        let model = args.windows(2).find(|w| w[0] == "--model").unwrap();
+        assert_eq!(model[1], "mistral-small");
+        // An empty model or none passes no flag: the CLI picks its default.
+        request.model = Some(String::new());
+        assert!(!build_args(&request).contains(&"--model".to_string()));
+        request.model = None;
+        assert!(!build_args(&request).contains(&"--model".to_string()));
+    }
+
+    #[test]
     fn availability_check_uses_a_fake_path() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
@@ -334,5 +426,126 @@ mod tests {
         assert!(Vibe::check_available_in(Some(&path)).is_err());
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         Vibe::check_available_in(Some(&path)).unwrap();
+    }
+
+    fn fake_vibe(script: &'static str, output: &'static str) -> ProcessSpec {
+        ProcessSpec {
+            program: "sh".into(),
+            args: vec!["-c".into(), script.into()],
+            env: vec![("OUTPUT", output)],
+            ..discovery_spec()
+        }
+    }
+
+    fn assert_discovery_failure(result: Result<Vec<DiscoveredModel>, ProviderError>) {
+        match result {
+            Err(ProviderError::Discovery { provider, .. }) => assert_eq!(provider, "vibe"),
+            other => panic!("unexpected result: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn discovery_reads_the_models_from_the_unknown_model_error() {
+        let spec = fake_vibe(
+            r#"printf '%s\n' "$OUTPUT" >&2; exit 1"#,
+            include_str!("../tests/fixtures/vibe-unknown-model.txt"),
+        );
+        let models = discover_with(spec).await.unwrap();
+        let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["mistral-large-mock", "mistral-small-mock", "codestral-mock"]
+        );
+        assert!(
+            models.iter().all(|m| m.listed && m.display_name.is_none()),
+            "{models:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn discovery_fails_without_the_expected_exit_code() {
+        for script in [
+            r#"printf '%s\n' "$OUTPUT" >&2; exit 0"#,
+            r#"printf '%s\n' "$OUTPUT" >&2; exit 2"#,
+        ] {
+            let spec = fake_vibe(
+                script,
+                include_str!("../tests/fixtures/vibe-unknown-model.txt"),
+            );
+            assert_discovery_failure(discover_with(spec).await);
+        }
+    }
+
+    #[tokio::test]
+    async fn discovery_fails_when_the_list_is_on_stdout_only() {
+        let spec = fake_vibe(
+            r#"printf '%s\n' "$OUTPUT"; exit 1"#,
+            include_str!("../tests/fixtures/vibe-unknown-model.txt"),
+        );
+        assert_discovery_failure(discover_with(spec).await);
+    }
+
+    #[tokio::test]
+    async fn discovery_fails_without_the_list_line() {
+        let spec = fake_vibe(r#"echo 'Error: something else' >&2; exit 1"#, "");
+        assert_discovery_failure(discover_with(spec).await);
+    }
+
+    #[tokio::test]
+    async fn discovery_fails_on_an_empty_available_list() {
+        let spec = fake_vibe(
+            r#"echo 'Error: Unknown model: x. Available: , ,' >&2; exit 1"#,
+            "",
+        );
+        assert_discovery_failure(discover_with(spec).await);
+    }
+
+    #[tokio::test]
+    async fn discovery_is_not_held_open_by_a_background_process() {
+        // A grandchild that inherits stderr would keep the pipe open after the
+        // CLI exits; killing the process group must close it.
+        let spec = fake_vibe(
+            r#"printf '%s\n' "$OUTPUT" >&2; sleep 30 & exit 1"#,
+            include_str!("../tests/fixtures/vibe-unknown-model.txt"),
+        );
+        let models = tokio::time::timeout(std::time::Duration::from_secs(5), discover_with(spec))
+            .await
+            .expect("the process group was killed, not waited on")
+            .unwrap();
+        assert_eq!(models.len(), 3, "{models:?}");
+    }
+
+    #[tokio::test]
+    async fn discovery_of_a_missing_cli_is_cli_not_found() {
+        let spec = ProcessSpec {
+            program: "patok-no-such-cli".into(),
+            ..discovery_spec()
+        };
+        let err = discover_with(spec).await.unwrap_err();
+        assert!(matches!(err, ProviderError::CliNotFound { .. }), "{err}");
+    }
+
+    #[test]
+    fn the_discovery_spec_provokes_the_unknown_model_error() {
+        let spec = discovery_spec();
+        assert_eq!(spec.program, "vibe");
+        assert_eq!(
+            spec.args.join(" "),
+            "-p hi --model patok-nonexistent-model --max-turns 1 --trust"
+        );
+        assert!(spec.stdin.is_empty());
+        assert!(spec.env.is_empty());
+    }
+
+    #[tokio::test]
+    async fn harness_version_reads_the_version_line() {
+        let spec = ProcessSpec {
+            program: "sh".into(),
+            args: vec!["-c".into(), r#"echo "vibe 3.2.9""#.into()],
+            env: vec![],
+            stdin: String::new(),
+        };
+        let version = cli::harness_version_with(spec, VIBE.slug).await.unwrap();
+        assert_eq!(version, "vibe 3.2.9");
     }
 }

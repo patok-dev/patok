@@ -4086,7 +4086,7 @@ async fn reviewer_provider_claude_runs_the_reviewer_on_the_claude_provider_with_
     );
     // The starting events name each session's actual provider and model:
     // the reviewer runs on claude with the reviewer model, the builder on
-    // the configured vibe with no model.
+    // the configured vibe (no `builder_model` is set).
     assert!(
         started(&events).contains(&("reviewer".into(), "claude".into(), Some("opus".into()))),
         "{:#?}",
@@ -4112,10 +4112,10 @@ async fn reviewer_provider_claude_runs_the_reviewer_on_the_claude_provider_with_
     assert!(build.model.is_none());
 }
 
-/// A role on a provider without model selection never receives its model, even
-/// when the resolved mock claims to accept one: the catalog gate drops it.
+/// A vibe role receives its configured model when the resolved provider accepts
+/// one: since T9.1 the catalog gate passes vibe through like the other providers.
 #[tokio::test]
-async fn a_vibe_role_never_receives_its_model_even_when_the_mock_accepts_one() {
+async fn a_vibe_role_receives_its_model_when_the_provider_accepts_one() {
     let fixture = Fixture::new("- [ ] T1.1: add the greeting file\n");
     let provider = MockProvider::per_session(vec![
         builder_with_claims("greeting.txt", "hello\n", "none"),
@@ -4145,7 +4145,11 @@ async fn a_vibe_role_never_receives_its_model_even_when_the_mock_accepts_one() {
     let events = collect_until(&mut attachment.events, is_phase_startup).await;
 
     assert!(
-        started(&events).contains(&("builder".into(), "vibe".into(), None)),
+        started(&events).contains(&(
+            "builder".into(),
+            "vibe".into(),
+            Some("mistral-small".into())
+        )),
         "{:#?}",
         started(&events)
     );
@@ -4154,7 +4158,7 @@ async fn a_vibe_role_never_receives_its_model_even_when_the_mock_accepts_one() {
         .iter()
         .find(|s| s.label == "T1.1")
         .expect("the builder session ran");
-    assert!(build.model.is_none());
+    assert_eq!(build.model.as_deref(), Some("mistral-small"));
     let review = sessions
         .iter()
         .find(|s| s.label == "review")
@@ -4213,8 +4217,7 @@ async fn a_codex_role_receives_its_model() {
 }
 
 /// The vibe reviewer provider (including its `mistral` alias spelling) routes
-/// the reviewer onto the vibe provider with no model (the provider picks
-/// its default).
+/// the reviewer onto the vibe provider with the reviewer's model.
 #[tokio::test]
 async fn reviewer_provider_vibe_runs_the_reviewer_on_the_vibe_provider() {
     use patok_providers::ProviderKind;
@@ -4238,7 +4241,10 @@ async fn reviewer_provider_vibe_runs_the_reviewer_on_the_vibe_provider() {
         move |kind| {
             resolver_picked.lock().unwrap().push(kind);
             Ok(std::sync::Arc::new(
-                provider.clone().with_slug(kind.as_str()),
+                provider
+                    .clone()
+                    .with_slug(kind.as_str())
+                    .with_model_selection(true),
             ))
         },
     );
@@ -4253,7 +4259,7 @@ async fn reviewer_provider_vibe_runs_the_reviewer_on_the_vibe_provider() {
         picked.lock().unwrap()
     );
     assert!(
-        started(&events).contains(&("reviewer".into(), "vibe".into(), None)),
+        started(&events).contains(&("reviewer".into(), "vibe".into(), Some("opus".into()))),
         "{:#?}",
         started(&events)
     );
@@ -4262,7 +4268,7 @@ async fn reviewer_provider_vibe_runs_the_reviewer_on_the_vibe_provider() {
         .iter()
         .find(|s| s.label == "review")
         .expect("the review session ran");
-    assert!(review.model.is_none());
+    assert_eq!(review.model.as_deref(), Some("opus"));
 }
 
 /// A stored config carrying a daemon key the schema no longer knows keeps

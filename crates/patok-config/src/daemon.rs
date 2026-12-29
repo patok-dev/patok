@@ -2213,29 +2213,18 @@ mod tests {
     }
 
     #[test]
-    fn a_vibe_role_model_warns_that_it_is_ignored() {
+    fn a_vibe_role_model_does_not_warn() {
         let loaded = load_project(
             "[daemon]\nbuilder_provider = \"vibe\"\nbuilder_model = \"mistral-small\"\n",
         );
-        assert_eq!(loaded.warnings.len(), 1, "{:?}", loaded.warnings);
-        let w = &loaded.warnings[0];
-        assert!(w.contains("builder_model"), "{w}");
-        assert!(w.contains("mistral-small"), "{w}");
-        assert!(w.contains("Vibe does not support model selection"), "{w}");
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
     }
 
     #[test]
-    fn the_mistral_alias_warns_with_the_vibe_harness_name() {
+    fn the_mistral_alias_does_not_warn_either() {
         let loaded =
             load_project("[daemon]\nreviewer_provider = \"mistral\"\nreviewer_model = \"x\"\n");
-        assert!(
-            loaded
-                .warnings
-                .iter()
-                .any(|w| w.contains("reviewer_model") && w.contains("Vibe")),
-            "{:?}",
-            loaded.warnings
-        );
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
     }
 
     #[test]

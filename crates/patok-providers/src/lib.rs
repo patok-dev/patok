@@ -118,8 +118,8 @@ pub trait Provider: Send + Sync {
     fn slug(&self) -> &'static str;
 
     /// Whether the harness accepts a model choice, i.e. whether the engine passes
-    /// a role's configured model to sessions on this provider. Claude (`--model`)
-    /// and Codex (`-m`) do; Vibe has no model flag.
+    /// a role's configured model to sessions on this provider. Claude (`--model`),
+    /// Codex (`-m`) and Vibe (`--model`) do.
     fn supports_model_selection(&self) -> bool;
 
     /// The availability check: `Err(CliNotFound)` when the CLI is not on PATH.
@@ -207,12 +207,12 @@ mod tests {
         assert_eq!(REVIEWER_TOOLS, &[Tool::Read, Tool::Glob, Tool::Grep]);
     }
 
-    /// Claude and Codex accept a model choice; Vibe and the default mock do not.
+    /// Every catalog provider accepts a model choice; the default mock does not.
     #[test]
-    fn claude_and_codex_support_model_selection() {
+    fn all_catalog_providers_support_model_selection() {
         assert!(claude::Claude.supports_model_selection());
         assert!(codex::Codex.supports_model_selection());
-        assert!(!vibe::Vibe.supports_model_selection());
+        assert!(vibe::Vibe.supports_model_selection());
         assert!(!mock::MockProvider::new(vec![]).supports_model_selection());
         assert!(
             mock::MockProvider::new(vec![])
@@ -221,15 +221,44 @@ mod tests {
         );
     }
 
-    /// Vibe never implements discovery, so it keeps the trait default.
+    /// A provider that overrides neither discovery method keeps the trait
+    /// defaults, which report `DiscoveryUnsupported`.
+    struct NoDiscovery;
+
+    #[async_trait]
+    impl Provider for NoDiscovery {
+        fn slug(&self) -> &'static str {
+            "nodiscovery"
+        }
+
+        fn supports_model_selection(&self) -> bool {
+            false
+        }
+
+        fn check_available(&self) -> Result<(), ProviderError> {
+            Ok(())
+        }
+
+        async fn run_session(
+            &self,
+            _request: SessionRequest,
+        ) -> Result<SessionResult, ProviderError> {
+            unreachable!("no session runs in this test")
+        }
+    }
+
     #[tokio::test]
     async fn discovery_is_unsupported_by_default() {
-        match vibe::Vibe.discover_models().await {
-            Err(ProviderError::DiscoveryUnsupported { provider }) => assert_eq!(provider, "vibe"),
+        match NoDiscovery.discover_models().await {
+            Err(ProviderError::DiscoveryUnsupported { provider }) => {
+                assert_eq!(provider, "nodiscovery")
+            }
             other => panic!("unexpected result: {other:?}"),
         }
-        match vibe::Vibe.harness_version().await {
-            Err(ProviderError::DiscoveryUnsupported { provider }) => assert_eq!(provider, "vibe"),
+        match NoDiscovery.harness_version().await {
+            Err(ProviderError::DiscoveryUnsupported { provider }) => {
+                assert_eq!(provider, "nodiscovery")
+            }
             other => panic!("unexpected result: {other:?}"),
         }
     }
