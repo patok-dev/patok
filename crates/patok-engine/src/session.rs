@@ -210,15 +210,16 @@ impl Session {
     }
 
     /// One discovery round: [`DiscoveryPipeline`] owns the round's
-    /// flow -- the discovery agent session and, when it completed, the
-    /// post-session append validation -- on the session's settings
-    /// snapshot in the context. `before` is the task file as it was before
-    /// the round, with the task-file lock free for the round's whole
-    /// duration (T77.1). Returns how many tasks the round appended once it
-    /// completes, or `None` when it did not run to completion (error,
-    /// cancelled or failed); only completed rounds move the schedule. A
-    /// round whose session completed but was rejected still counts as
-    /// completed, with zero tasks appended, so the schedule records it.
+    /// flow -- the discovery agent session and the post-session append
+    /// validation, which runs on every exit, completed or not -- on the
+    /// session's settings snapshot in the context. `before` is the task
+    /// file as it was before the round, with the task-file lock free for
+    /// the round's whole duration (T77.1). Returns how many tasks the
+    /// round appended once it completes, or `None` when it did not run to
+    /// completion (error, cancelled or failed); only completed rounds move
+    /// the schedule. A round whose session completed but was rejected still
+    /// counts as completed, with zero tasks appended, so the schedule
+    /// records it.
     async fn run_discovery_round(ctx: &SessionContext, before: &str) -> Option<usize> {
         let added = DiscoveryPipeline::new(ctx).run(before).await;
         ctx.discovery_ended(added);

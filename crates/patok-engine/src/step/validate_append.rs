@@ -3,12 +3,12 @@
 use patok_core::event::{AgentRole, NoticeLevel};
 
 use crate::context::SessionContext;
-use crate::task_list::AppendMode;
+use crate::task_list::{AppendMode, AppendRejection};
 
 /// The shared post-run check of an append-style run (T180.4, section 9 of
 /// docs/private/engine-restructure.md): the validation the planner,
-/// queue-creation and discovery runs share after their session completed.
-/// This step runs no agent.
+/// queue-creation and discovery runs share after their session. This step
+/// runs no agent.
 pub(crate) struct ValidateAppendStep<'a> {
     ctx: &'a SessionContext,
 }
@@ -49,17 +49,34 @@ impl<'a> ValidateAppendStep<'a> {
                 Ok(ids)
             }
             Err(rejection) => {
-                let restored = if rejection.restored {
-                    "the previous task file was restored"
-                } else {
-                    "restoring the previous task file failed"
-                };
-                self.ctx.notice(
-                    NoticeLevel::Error,
-                    format!("{role} result rejected: {}; {restored}.", rejection.reason),
-                );
+                self.report_rejection(role, &rejection);
                 Err(rejection.reason)
             }
         }
+    }
+
+    /// The check-only variant for a round that did not run to completion
+    /// (error, cancelled or failed): the same read, validate and, on a
+    /// violation, restore as [`run`], but silent on a pass -- a failed round
+    /// with an untouched file reports nothing -- and it records no UI-added
+    /// IDs. The caller still treats the round as not completed.
+    pub(crate) async fn run_unfinished(&self, before: &str, mode: AppendMode, role: AgentRole) {
+        if let Err(rejection) = self.ctx.check_appended(before, mode, role).await {
+            self.report_rejection(role, &rejection);
+        }
+    }
+
+    /// The rejection notice of a failed check: the reason, and whether the
+    /// previous task file was restored.
+    fn report_rejection(&self, role: AgentRole, rejection: &AppendRejection) {
+        let restored = if rejection.restored {
+            "the previous task file was restored"
+        } else {
+            "restoring the previous task file failed"
+        };
+        self.ctx.notice(
+            NoticeLevel::Error,
+            format!("{role} result rejected: {}; {restored}.", rejection.reason),
+        );
     }
 }

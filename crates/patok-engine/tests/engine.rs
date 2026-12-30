@@ -3107,6 +3107,74 @@ async fn an_invalid_discovery_result_is_rolled_back_with_an_error() {
     }
 }
 
+/// A discovery round whose session rewrites an existing task line and then
+/// fails: the failed round still runs the append check, so the rewritten
+/// line is restored and the rejection is reported, while the round still
+/// returns `None` (no tasks counted, the cooldown schedule unchanged).
+#[tokio::test]
+async fn a_failed_discovery_round_restores_a_rewritten_task_line() {
+    let fixture = Fixture::new(TASKS);
+    let provider = discovery_writing(&TASKS.replace("- [ ] T1.1: add", "- [x] T1.1: add"))
+        .ending_with(ExitKind::Failed);
+    let engine = fixture.engine(provider);
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_discovery().unwrap();
+    // Collect up to the end of the round, not the first Error notice: the
+    // session's own "discovery: …" failure notice comes before the rejection.
+    let events = collect_until(&mut attachment.events, |e| {
+        matches!(e, EngineEvent::DiscoveryChanged { discovering: false })
+    })
+    .await;
+
+    assert_eq!(fixture.tasks_file(), TASKS);
+    let rejections: Vec<_> = notices(&events)
+        .into_iter()
+        .filter(|(level, text)| {
+            *level == NoticeLevel::Error
+                && text.contains("discovery result rejected")
+                && text.contains("restored")
+        })
+        .collect();
+    assert_eq!(rejections.len(), 1, "{rejections:?}");
+    assert!(
+        !notices(&events)
+            .iter()
+            .any(|(_, text)| text.contains("No tasks added")),
+        "a failed round with a rejected file stays quiet on a pass wording"
+    );
+}
+
+/// A discovery round whose session appends a valid task and then fails: the
+/// append check keeps the valid line and reports nothing.
+#[tokio::test]
+async fn a_failed_discovery_round_keeps_valid_appended_tasks() {
+    let fixture = Fixture::new(TASKS);
+    let written = format!("{TASKS}- [ ] D2.1: follow-up\n");
+    let provider = discovery_writing(&written).ending_with(ExitKind::Failed);
+    let engine = fixture.engine(provider);
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_discovery().unwrap();
+    let events = collect_until(&mut attachment.events, |e| {
+        matches!(e, EngineEvent::DiscoveryChanged { discovering: false })
+    })
+    .await;
+
+    assert_eq!(fixture.tasks_file(), written);
+    assert!(
+        !notices(&events).iter().any(|(_, text)| {
+            text.contains("rejected") || text.contains("tasks added") || text.contains("task added")
+        }),
+        "{}",
+        notices(&events)
+            .iter()
+            .map(|(_, text)| text.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ")
+    );
+}
+
 #[tokio::test]
 async fn a_discovery_round_that_adds_nothing_reports_no_tasks_added() {
     let tasks = "# Tasks\n- [x] T1.1: already done\n";

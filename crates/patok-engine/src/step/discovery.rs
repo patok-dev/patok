@@ -12,7 +12,7 @@ use crate::step::fanout::{ProposalConfig, Proposals, announce_members, run_propo
 /// discovery agent is the active agent for the whole round (T11.1). The exit
 /// is returned: the caller runs the post-run append validation
 /// ([`ValidateAppendStep`](crate::step::validate_append::ValidateAppendStep))
-/// only when the session completed.
+/// on every exit, completed or not.
 pub(crate) struct DiscoveryStep<'a> {
     ctx: &'a SessionContext,
 }
