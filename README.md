@@ -494,6 +494,16 @@ message never takes focus. When a focused message frame disappears -- `[x]`,
 Enter, or the run it describes ending -- the focus returns to the frame that
 held it before.
 
+In the compact view -- when the terminal is short enough that the frames
+collapse to single lines -- the unfocused message frame collapses too: one
+rule line with the start of the text (newlines and repeated whitespace
+flattened, the tail cut with `…`) and the `[x]` button at its right end.
+Clicking the line or tabbing to it opens the frame, which then takes all the
+free space while the output and task frames collapse to one line each. The
+compact decision is made from the frames' height before the message is carved
+out and never depends on the focus, so opening and closing the frame does not
+flip the view between compact and roomy.
+
 ## Review
 
 Reviewers are read-only: they can read, list and search files, but they change

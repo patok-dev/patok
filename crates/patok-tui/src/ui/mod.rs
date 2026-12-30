@@ -94,15 +94,35 @@ pub fn render(frame: &mut Frame, app: &App) {
     // shows, it sits below the task list and above the minimized session
     // line and the button bar, carved off the bottom of the frames rect so
     // the output and task frames give up its rows. With no message nothing
-    // changes. The split and the collapse below read the reduced height, so
-    // the rows the message takes are gone from the other frames' budget.
+    // changes.
     let text_width = usize::from(frames.width.saturating_sub(2));
-    let unfocused_h = message_height(app, text_width, frames.height);
-    // T20.3: the focused message frame takes the room for the whole text.
-    let message_h = if app.focus == FrameFocus::Message {
-        focused_message_height(app, text_width, frames.height, unfocused_h)
+    // T20.4: one compact decision for the whole view (SPEC section 14),
+    // taken from the frames rect *before* the message is carved out and
+    // from the *unfocused* message height, so it never depends on the
+    // focus -- a click or Tab must not flip the view between compact and
+    // roomy under the pointer.
+    let avail = frames.height;
+    let full_h = message_height(app, text_width, avail);
+    let compact = collapses_to_line(avail.saturating_sub(full_h));
+    // The message frame's rows. In the compact view (T20.4) the unfocused
+    // frame collapses to a single line and the focused one takes all the
+    // free space, leaving one row each for the output and task frames;
+    // outside it the unfocused frame takes its wrapped height (T20.1) and
+    // the focused one the room for the whole text (T20.3).
+    let message_h = if app.status.is_none() {
+        0
+    } else if compact {
+        if app.focus == FrameFocus::Message {
+            avail.saturating_sub(2)
+        } else {
+            // Never a row the unfocused height did not allow: a terminal
+            // too short for any message row still shows none.
+            full_h.min(1)
+        }
+    } else if app.focus == FrameFocus::Message {
+        focused_message_height(app, text_width, avail, full_h)
     } else {
-        unfocused_h
+        full_h
     };
     let message = Rect::new(
         frames.x,
@@ -133,11 +153,15 @@ pub fn render(frame: &mut Frame, app: &App) {
     // short terminal. The shrink or collapse follows the height that remains,
     // so a minimized session's line is never grown into a frame. T20.3: while
     // the message frame holds the focus, the split follows the layout focus.
-    let [output, tasks] =
-        Layout::vertical(frame_constraints(layout_focus, frames.height)).areas(frames);
+    // T20.4: the collapse decision is the view's own compact decision when
+    // one was made -- the rows a collapsed message frees must not un-collapse
+    // the frames -- and otherwise the remaining height, as before, so a
+    // focused message longer than the free space still squeezes them.
+    let collapse = compact || collapses_to_line(frames.height);
+    let [output, tasks] = Layout::vertical(split_frames(layout_focus, collapse)).areas(frames);
     app.layout.output_area.set(output);
     app.layout.tasks_area.set(tasks);
-    let line_only = collapses_to_line(frames.height);
+    let line_only = collapse;
     render_output(
         frame,
         app,
@@ -190,15 +214,18 @@ pub fn collapses_to_line(height: u16) -> bool {
     height.saturating_sub(SHRUNK_HEIGHT) < ROOMY_CONTENT_LINES + 2
 }
 
-/// The merged body's vertical split for a body `height` rows tall: the agent
-/// output frame above the task list frame, with the focused frame taking all
-/// the free space and the other fixed at 7 rows (5 content lines plus its
-/// border), or at one row when [`collapses_to_line`] — never an equal
+/// The merged body's vertical split for a collapse decision `compact`: the
+/// agent output frame above the task list frame, with the focused frame
+/// taking all the free space and the other fixed at 7 rows (5 content lines
+/// plus its border), or at one row when `compact` — never an equal
 /// percentage split. T20.3: the `Message` arm lays the two frames out like
 /// the task list focus does; `render` passes the layout focus, so the arm
-/// only serves direct callers.
-pub fn frame_constraints(focus: FrameFocus, height: u16) -> [Constraint; 2] {
-    let other = Constraint::Length(if collapses_to_line(height) {
+/// only serves direct callers. T20.4: the collapse decision is the caller's
+/// — `render` passes its own focus-independent compact decision so the rows
+/// a collapsed message frees do not un-collapse the frames, while
+/// [`frame_constraints`] derives it from the height alone.
+fn split_frames(focus: FrameFocus, compact: bool) -> [Constraint; 2] {
+    let other = Constraint::Length(if compact {
         COLLAPSED_HEIGHT
     } else {
         SHRUNK_HEIGHT
@@ -207,6 +234,15 @@ pub fn frame_constraints(focus: FrameFocus, height: u16) -> [Constraint; 2] {
         FrameFocus::Output => [Constraint::Min(1), other],
         FrameFocus::Tasks | FrameFocus::Message => [other, Constraint::Min(1)],
     }
+}
+
+/// The merged body's vertical split for a body `height` rows tall, with the
+/// collapse decided from the height alone (see [`split_frames`]). Test
+/// surface only: `render` passes its own collapse decision to
+/// [`split_frames`] directly (T20.4).
+#[cfg(any(test, feature = "test-support"))]
+pub fn frame_constraints(focus: FrameFocus, height: u16) -> [Constraint; 2] {
+    split_frames(focus, collapses_to_line(height))
 }
 
 #[cfg(test)]

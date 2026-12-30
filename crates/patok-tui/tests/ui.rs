@@ -358,21 +358,23 @@ fn no_message_frame_without_a_message() {
 /// A long message wraps inside the message frame to at most three text
 /// lines, the last one ending in `…` when there is more (SPEC section 14,
 /// T20.1); the frame sits directly below the task list and directly above
-/// the button bar, which keeps its buttons.
+/// the button bar, which keeps its buttons. At 80x30 the view is roomy --
+/// at 80x24 a message this long puts the view in the compact regime and
+/// the frame collapses to its one line (T20.4), covered below.
 #[test]
 fn the_message_frame_wraps_to_three_lines_and_ends_in_an_ellipsis() {
     let mut app = app();
     // Six wrapped lines at the frame's 78-column text width.
     let message = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty";
     app.status = Some(message.into());
-    let buffer = draw_buffer_of(&app, 80, 24);
+    let buffer = draw_buffer_of(&app, 80, 30);
     let area = app.layout.message_area.get();
     // Three text rows plus the two border rows.
     assert_eq!(area.height, 5, "{area:?}");
     assert_eq!(area.width, 80, "{area:?}");
     // Directly below the task list, directly above the button bar.
     assert_eq!(app.layout.tasks_area.get().bottom(), area.y, "{area:?}");
-    assert_eq!(area.bottom(), 23, "{area:?}");
+    assert_eq!(area.bottom(), 29, "{area:?}");
     let row = |y: u16| -> String {
         (area.x..area.right())
             .map(|x| buffer[(x, y)].symbol())
@@ -385,7 +387,7 @@ fn the_message_frame_wraps_to_three_lines_and_ends_in_an_ellipsis() {
     assert!(!row(area.y + 2).contains('…'), "{area:?}");
     assert!(row(area.y + 3).contains('…'), "{area:?}");
     // The button bar below keeps its buttons while the message shows.
-    let bottom: String = (0..80).map(|x| buffer[(x, 23)].symbol()).collect();
+    let bottom: String = (0..80).map(|x| buffer[(x, 29)].symbol()).collect();
     assert!(bottom.contains(" [ m ] menu"), "{bottom}");
 }
 
@@ -774,14 +776,16 @@ fn a_state_flip_keeps_the_message_focus_and_moves_the_return_frame() {
 /// The focused message frame takes the room for the whole text (SPEC
 /// section 14, T20.3): a long message the unfocused frame cuts at three
 /// lines shows in full when focused, and still ends in `…` when even the
-/// focused frame cannot hold it.
+/// focused frame cannot hold it. At 80x30 the view is roomy -- at 80x24 a
+/// message this long is the compact view, where focusing opens the frame
+/// to all the free space instead (T20.4), covered below.
 #[test]
 fn the_focused_message_frame_shows_the_whole_text() {
     let mut fit = app();
     // Five or six wrapped lines at the frame's 78-column text width.
     let message = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty";
     fit.status = Some(message.into());
-    draw(&fit, 80, 24);
+    draw(&fit, 80, 30);
     let unfocused = fit.layout.message_area.get();
     assert_eq!(
         unfocused.height, 5,
@@ -790,7 +794,7 @@ fn the_focused_message_frame_shows_the_whole_text() {
     // Tab into the message: Tasks -> Message.
     press(&mut fit, KeyCode::Tab);
     assert_eq!(fit.focus, FrameFocus::Message);
-    let buffer = draw_buffer_of(&fit, 80, 24);
+    let buffer = draw_buffer_of(&fit, 80, 30);
     let area = fit.layout.message_area.get();
     assert!(
         area.height > unfocused.height,
@@ -813,12 +817,180 @@ fn the_focused_message_frame_shows_the_whole_text() {
     huge.status = Some(message.repeat(8));
     press(&mut huge, KeyCode::Tab);
     assert_eq!(huge.focus, FrameFocus::Message);
-    let buffer = draw_buffer_of(&huge, 80, 24);
+    let buffer = draw_buffer_of(&huge, 80, 30);
     let area = huge.layout.message_area.get();
     let last: String = (area.x + 1..area.right() - 1)
         .map(|x| buffer[(x, area.bottom() - 2)].symbol())
         .collect();
     assert!(last.contains('…'), "the focused frame still cuts: {last:?}");
+}
+
+/// A message long enough to wrap past three lines at the frame's
+/// 78-column text width, for the compact-view tests (T20.4).
+const LONG_MESSAGE: &str = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty";
+
+/// The compact view (SPEC section 14, T20.4): when the frames collapse to
+/// single lines, the unfocused message frame is one rule line with the
+/// start of the text and the `[x]` button at its right end. At 80x24 a
+/// message longer than one wrapped line puts the view in the compact
+/// regime -- the frames would collapse under its full five-row height --
+/// while a one-line message still gets its three-row frame.
+#[test]
+fn the_compact_view_collapses_the_unfocused_message_to_one_line() {
+    let mut messaged = app();
+    messaged.status = Some(LONG_MESSAGE.into());
+    let buffer = draw_buffer_of(&messaged, 80, 24);
+    let area = messaged.layout.message_area.get();
+    assert_eq!(area.height, 1, "{area:?}");
+    // One borderless rule line: the text's start, ellipsized, then the
+    // button at the right end.
+    let line: String = (area.x..area.right())
+        .map(|x| buffer[(x, area.y)].symbol())
+        .collect();
+    assert!(line.starts_with("─ one two three four"), "{line:?}");
+    assert!(line.contains('…'), "{line:?}");
+    assert!(line.ends_with("─ [ x ] ─"), "{line:?}");
+    assert_eq!(line.chars().count(), 80, "{line:?}");
+    assert!(!line.contains('│'), "{line:?}");
+    // The button's hit rect is the line's right end.
+    let close = messaged.layout.message_close.get();
+    assert_eq!(close.y, area.y, "{close:?} in {area:?}");
+    assert_eq!(close.width, 5, "{close:?}");
+    assert_eq!(close.right(), area.right() - 2, "{close:?} in {area:?}");
+    // The frames above still collapse: the unfocused output frame is one
+    // line, the focused task list takes the rest.
+    assert_eq!(messaged.layout.output_area.get().height, 1);
+    assert_eq!(messaged.layout.tasks_area.get().height, 20);
+    // A one-line message at the same size is not compact: three frame rows
+    // beside it stay roomy.
+    let mut short = app();
+    short.status = Some("A short notice.".into());
+    draw(&short, 80, 24);
+    assert_eq!(short.layout.message_area.get().height, 3);
+}
+
+/// Clicking the compact message line, off its `[x]` button, opens the
+/// frame (SPEC section 14, T20.4): the focused message takes all the free
+/// space and the output and task frames collapse to one line each.
+#[test]
+fn clicking_the_compact_message_line_opens_the_frame() {
+    let mut app = app();
+    app.status = Some(LONG_MESSAGE.into());
+    draw(&app, 80, 24);
+    let area = app.layout.message_area.get();
+    assert_eq!(area.height, 1, "{area:?}");
+    // The line's left end, far from the button at the right end.
+    let action = app.on_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        area.x + 2,
+        area.y,
+    ));
+    assert_eq!(action, Action::None);
+    assert_eq!(app.focus, FrameFocus::Message);
+    assert_eq!(
+        app.status.as_deref(),
+        Some(LONG_MESSAGE),
+        "the click hides nothing"
+    );
+    draw(&app, 80, 24);
+    // The opened frame takes all the free space (avail - 2 = 20 rows);
+    // both other frames are single lines.
+    assert_eq!(app.layout.message_area.get().height, 20);
+    assert_eq!(app.layout.output_area.get().height, 1);
+    assert_eq!(app.layout.tasks_area.get().height, 1);
+}
+
+/// Tabbing to the compact message line opens it the same way a click does
+/// (SPEC section 14, T20.4), and tabbing away collapses it back to its
+/// line.
+#[test]
+fn tabbing_to_the_compact_message_line_opens_it() {
+    let mut app = app();
+    app.status = Some(LONG_MESSAGE.into());
+    draw(&app, 80, 24);
+    assert_eq!(app.focus, FrameFocus::Tasks);
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.focus, FrameFocus::Message);
+    draw(&app, 80, 24);
+    assert_eq!(app.layout.message_area.get().height, 20);
+    assert_eq!(app.layout.output_area.get().height, 1);
+    assert_eq!(app.layout.tasks_area.get().height, 1);
+    // Tab on to the output frame: the message collapses back to its line.
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.focus, FrameFocus::Output);
+    draw(&app, 80, 24);
+    assert_eq!(app.layout.message_area.get().height, 1);
+    assert_eq!(app.layout.output_area.get().height, 20);
+    assert_eq!(app.layout.tasks_area.get().height, 1);
+}
+
+/// The `[x]` button on the compact line hides the message and changes no
+/// other state (SPEC section 14, T20.4) -- the focus stays where it was.
+#[test]
+fn the_compact_line_close_button_hides_the_message() {
+    let mut app = app();
+    app.status = Some(LONG_MESSAGE.into());
+    draw(&app, 80, 24);
+    let close = app.layout.message_close.get();
+    assert_eq!(close.width, 5, "{close:?}");
+    let focus = app.focus;
+    let action = app.on_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        close.x + 1,
+        close.y,
+    ));
+    assert_eq!(action, Action::None);
+    assert_eq!(app.status, None, "the click hides the message");
+    assert_eq!(app.focus, focus, "the focus is unchanged");
+    let screen = draw(&app, 80, 24);
+    assert_eq!(
+        app.layout.message_area.get(),
+        ratatui::layout::Rect::default()
+    );
+    assert_eq!(
+        app.layout.message_close.get(),
+        ratatui::layout::Rect::default()
+    );
+    assert!(!screen.contains("one two three four"), "{screen}");
+}
+
+/// The compact decision sits at the height where the frames would collapse
+/// under the message's full unfocused height (SPEC section 14, T20.4), and
+/// it does not depend on the focus: with a message needing five rows, 23
+/// frame rows (18 beside the message) collapse it to one line while 24
+/// (19 beside) keep the framed three-line form; a one-line message
+/// collapses one row earlier, at 21 frame rows.
+#[test]
+fn the_compact_threshold_sits_at_the_frames_collapse_height() {
+    let mut messaged = app();
+    messaged.status = Some(LONG_MESSAGE.into());
+    // 80x25: 23 frame rows, 18 beside the message's full 5 -- compact.
+    draw(&messaged, 80, 25);
+    assert_eq!(messaged.layout.message_area.get().height, 1);
+    // 80x26: 24 frame rows, 19 beside -- roomy, the framed form returns.
+    draw(&messaged, 80, 26);
+    assert_eq!(messaged.layout.message_area.get().height, 5);
+    // The decision is focus-independent: focusing at 80x25 opens the frame
+    // to all the free space without flipping the view out of compact...
+    messaged.focus = FrameFocus::Message;
+    messaged.message_return = FrameFocus::Tasks;
+    draw(&messaged, 80, 25);
+    assert_eq!(messaged.layout.message_area.get().height, 21);
+    assert_eq!(messaged.layout.output_area.get().height, 1);
+    assert_eq!(messaged.layout.tasks_area.get().height, 1);
+    // ...and returning the focus to the task list brings the one-line form
+    // back at the same size.
+    messaged.focus = FrameFocus::Tasks;
+    draw(&messaged, 80, 25);
+    assert_eq!(messaged.layout.message_area.get().height, 1);
+    // A one-line message (full height 3) collapses one row earlier:
+    // compact at 80x22 (17 rows beside), roomy at 80x24 (19 beside).
+    let mut short = app();
+    short.status = Some("A short notice.".into());
+    draw(&short, 80, 22);
+    assert_eq!(short.layout.message_area.get().height, 1);
+    draw(&short, 80, 24);
+    assert_eq!(short.layout.message_area.get().height, 3);
 }
 
 #[test]
@@ -3927,9 +4099,15 @@ mod explore {
             "{screen}"
         );
         // The transient warning shows in the message frame above the button
-        // bar (T20.1).
+        // bar (T20.1) -- at 14 rows the view is compact, so the unfocused
+        // message frame is its one rule line with the start of the text and
+        // the [x] button at the right end (T20.4).
         assert!(screen.contains("transient warning"), "{screen}");
-        assert!(screen.contains("┌ Message "), "{screen}");
+        let area = app.layout.message_area.get();
+        assert_eq!(area.height, 1, "{area:?}");
+        let line = screen.lines().nth(area.y as usize).unwrap();
+        assert!(line.contains("transient warning"), "{line:?}");
+        assert!(line.ends_with("[ x ] ─"), "{line:?}");
         insta::assert_snapshot!(screen);
     }
 

@@ -10,6 +10,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 
+use super::common::{collapsed_title_width, render_collapsed};
 use super::text::{ellipsize, wrap_words};
 use crate::app::App;
 use crate::hit::{close_button_line, close_button_rect, maximize_button_rect};
@@ -39,10 +40,11 @@ pub(crate) fn message_lines(text: &str, width: usize, max: usize) -> Vec<String>
 /// [`MAX_TEXT_LINES`] lines plus its two border rows, never more than
 /// `avail - 2` rows so the output and task frames keep at least two rows
 /// between them. When that clamp would leave the frame shorter than three
-/// rows (border, one text line, border), it collapses to a single
-/// borderless line instead -- one row while `avail` allows it, none when it
-/// does not. `width` is the text width inside the frame's borders and
-/// `avail` the frames rect's height before the message is carved out.
+/// rows (border, one text line, border), it collapses to a single line
+/// instead -- one row while `avail` allows it, none when it does not
+/// (rendered as the compact view's rule line, see [`render_message`]).
+/// `width` is the text width inside the frame's borders and `avail` the
+/// frames rect's height before the message is carved out.
 pub(crate) fn message_height(app: &App, width: usize, avail: u16) -> u16 {
     let Some(message) = &app.status else {
         return 0;
@@ -80,17 +82,20 @@ pub(crate) fn focused_message_height(app: &App, width: usize, avail: u16, unfocu
 /// Draws the message frame into `area`: a bordered `Message` frame like the
 /// task list and agent output frames, its text left-aligned in the
 /// highlighted-text colour, with as many wrapped lines as the inner height
-/// holds and the last one ellipsized when there is more. A one-row area is
-/// a single borderless ellipsized line -- the tiny-terminal fallback
-/// [`message_height`] can pick.
+/// holds and the last one ellipsized when there is more.
+///
+/// A one-row area is the compact view's single line (SPEC section 14,
+/// T20.4) -- a collapsed-frame rule line like the output and task frames'
+/// collapsed lines, with the start of the text and the `[ x ]` button at
+/// the right end. One-row areas only ever come from the compact view: the
+/// height functions never pick one row outside it.
 ///
 /// The frame's top-right corner carries the clickable `[x]` button (SPEC
 /// section 14, T20.2) -- the shared [`close_button_line`] right-aligned on
 /// the title row, hit-tested through [`close_button_rect`], exactly like
-/// every modal's close button. The one-row fallback puts `[ x ]` at the
-/// line's right end instead, in the columns [`maximize_button_rect`]
-/// reserves there, with the text shortened so it never runs under the
-/// button. Either way the drawn button's rect is recorded in
+/// every modal's close button. The compact line carries `[ x ]` at its
+/// right end instead, in the columns [`maximize_button_rect`] reserves
+/// there. Either way the drawn button's rect is recorded in
 /// `app.layout.message_close` for the mouse hit-test; a frame too narrow
 /// to hold the button draws none and records the zero rect, which no
 /// position falls inside.
@@ -108,21 +113,28 @@ pub(crate) fn render_message(frame: &mut Frame, app: &App, area: Rect) {
         )
     };
     if area.height <= 1 {
-        // The one-row fallback: no borders, one ellipsized line shortened
-        // to the columns before the `[ x ]` button at the line's right end.
+        // The compact line (T20.4): the text flattened to one line --
+        // newlines and repeated whitespace collapse to single spaces -- and
+        // ellipsized into the title budget the shared collapsed renderer
+        // reserves, wrapped in the spanning spaces, so the `[ x ]` button
+        // lands exactly in [`maximize_button_rect`]'s columns. The button
+        // is repainted into that rect, as the minimized session's line
+        // does, so it survives lines too narrow for the shared renderer to
+        // reach it whole. A line too narrow for any text draws the rule
+        // and the button alone.
+        let flat = message.split_whitespace().collect::<Vec<_>>().join(" ");
+        let budget = collapsed_title_width(area.width).saturating_sub(2);
+        let left = if budget == 0 {
+            Vec::new()
+        } else {
+            vec![Span::styled(
+                format!(" {} ", ellipsize(&flat, budget)),
+                style,
+            )]
+        };
+        render_collapsed(frame, area, left, Vec::new(), "x", app.theme());
         let button = maximize_button_rect(area);
         app.layout.message_close.set(button);
-        // The text keeps the columns before the button; with no button (a
-        // line under five columns wide) it keeps the whole line.
-        let text_cols = if button.width > 0 {
-            button.x.saturating_sub(area.x)
-        } else {
-            area.width
-        };
-        frame.render_widget(
-            paragraph(usize::from(text_cols), 1),
-            Rect::new(area.x, area.y, text_cols, 1),
-        );
         if button.width > 0 {
             frame.render_widget(
                 Paragraph::new(Line::from(Span::styled("[ x ]", style))),
@@ -302,20 +314,34 @@ mod tests {
     }
 
     #[test]
-    fn render_message_one_row_is_a_borderless_ellipsized_line() {
+    fn render_message_one_row_is_the_compact_rule_line() {
+        // T20.4: a one-row area is the compact view's single line -- a
+        // collapsed-frame rule with the start of the text, ellipsized into
+        // the title budget, and the `[ x ]` button at the right end.
         let app = app_with_message("aaa bbb ccc ddd eee");
-        let area = Rect::new(0, 0, 10, 1);
-        let mut terminal = Terminal::new(TestBackend::new(10, 1)).unwrap();
+        let area = Rect::new(0, 0, 30, 1);
+        let mut terminal = Terminal::new(TestBackend::new(30, 1)).unwrap();
         terminal
             .draw(|frame| render_message(frame, &app, area))
             .unwrap();
         let rows = rows(&terminal, area);
         assert_eq!(rows.len(), 1);
-        // The text is ellipsized into the columns before the `[ x ]`
-        // button at the line's right end (T20.2).
-        assert!(rows[0].starts_with("aa…"), "{rows:?}");
-        assert!(rows[0].contains("[ x ]"), "{rows:?}");
+        assert!(rows[0].starts_with("─ aaa bbb ccc ddd e… "), "{rows:?}");
+        assert!(rows[0].ends_with("─ [ x ] ─"), "{rows:?}");
+        assert_eq!(rows[0].chars().count(), 30, "{rows:?}");
         assert!(!rows[0].contains('│'), "{rows:?}");
+    }
+
+    #[test]
+    fn render_message_one_row_flattens_newlines_and_repeated_whitespace() {
+        let app = app_with_message("aaa\n\n   bbb   ccc");
+        let area = Rect::new(0, 0, 30, 1);
+        let mut terminal = Terminal::new(TestBackend::new(30, 1)).unwrap();
+        terminal
+            .draw(|frame| render_message(frame, &app, area))
+            .unwrap();
+        let rows = rows(&terminal, area);
+        assert!(rows[0].starts_with("─ aaa bbb ccc "), "{rows:?}");
     }
 
     #[test]
@@ -350,13 +376,31 @@ mod tests {
         let close = app.layout.message_close.get();
         assert_eq!(close, maximize_button_rect(area));
         let rows = rows(&terminal, area);
-        // The button sits at the line's right end, the text before it.
-        assert!(rows[0].ends_with("[ x ]  "), "{rows:?}");
+        // The button sits at the line's right end, the rule and the
+        // ellipsized text before it.
+        assert!(rows[0].ends_with("─ [ x ] ─"), "{rows:?}");
         let text: String = (area.x..close.x)
             .map(|x| terminal.backend().buffer()[(x, area.y)].symbol())
             .collect();
         assert!(!text.contains("[ x ]"), "{text:?}");
-        assert!(text.ends_with('…'), "{text:?}");
+        assert!(text.starts_with("─ aaa bbb… "), "{text:?}");
+    }
+
+    #[test]
+    fn render_message_one_row_too_narrow_for_text_draws_the_rule_and_button() {
+        // Ten columns reserve no title budget (the collapsed chrome takes
+        // ten), so the line is the rule and the button alone -- and the
+        // button still lands exactly in its hit rect.
+        let app = app_with_message("aaa bbb ccc");
+        let area = Rect::new(0, 0, 10, 1);
+        let mut terminal = Terminal::new(TestBackend::new(10, 1)).unwrap();
+        terminal
+            .draw(|frame| render_message(frame, &app, area))
+            .unwrap();
+        let close = app.layout.message_close.get();
+        assert_eq!(close, maximize_button_rect(area));
+        let rows = rows(&terminal, area);
+        assert_eq!(rows[0], "── [ x ] ─", "{rows:?}");
     }
 
     #[test]
