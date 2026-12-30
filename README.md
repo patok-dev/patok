@@ -240,7 +240,8 @@ Make sure that directory is on your `PATH`.
 
 ## Task list
 
-The interactive task list shows one line per task. A left click on a row
+The interactive task list shows one line per task. A row too long for the
+frame ends in `…`; the task reader shows the full text. A left click on a row
 selects it, focusing the list first if another frame has the focus, and a
 click on the already selected row opens the task reader. `Space` with the
 task list focused opens the task reader on the selected task -- done, running
