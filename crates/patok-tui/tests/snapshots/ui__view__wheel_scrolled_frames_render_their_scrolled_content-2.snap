@@ -23,6 +23,6 @@ expression: output_scrolled
 │○ T9.24  later thing 24                                                       │
 │○ T9.25  later thing 25                                                       │
 │○ T9.26  later thing 26                                                       │
-│ a add · e edit · d delete · Enter start · ↑↓ select · HJKL move · Tab output │
+│ a add · e edit · Space read · d delete · Enter start · ↑↓ select · HJKL move │
 └──────────────────────────────────────────────────────────────────────────────┘
                                                     [ Enter ] start  [ m ] menu

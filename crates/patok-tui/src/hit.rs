@@ -186,6 +186,10 @@ pub(crate) fn footer_button_code(
     match buttons[index].0 {
         "Enter" => Some(KeyCode::Enter),
         "Esc" => Some(KeyCode::Esc),
+        // The task reader's buttons (SPEC section 13, T18.1).
+        "e" => Some(KeyCode::Char('e')),
+        "←" => Some(KeyCode::Left),
+        "→" => Some(KeyCode::Right),
         _ => None,
     }
 }

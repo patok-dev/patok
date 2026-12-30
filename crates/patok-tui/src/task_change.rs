@@ -52,6 +52,16 @@ impl App {
         }
     }
 
+    /// Whether task `i` may be edited (T18.1): the one rule the `e` key, the
+    /// edit dialog's opener and the reader's Edit button and `e` key all
+    /// share -- pending only: not done, not running, not malformed.
+    pub(crate) fn editable(&self, i: usize) -> bool {
+        self.run
+            .tasks
+            .get(i)
+            .is_some_and(|_| self.refusal(i, "edited").is_none())
+    }
+
     /// The `d` key (T7.2): opens the delete confirmation for the selected
     /// task. A refused row (none, malformed, done, running) opens no dialog
     /// and sets the usual status; the removal itself waits for the dialog.

@@ -12,6 +12,7 @@ use patok_core::output::{LineKind, LineOrigin, OutLine, event_lines};
 
 use crate::app::App;
 use crate::modal::Modal;
+use crate::reader::follow_task;
 use crate::view::FrameFocus;
 
 impl App {
@@ -90,6 +91,16 @@ impl App {
                 for task in &tasks {
                     if !self.run.tasks.iter().any(|t| t.id == task.id) {
                         self.run.new_tasks.push(task.id.clone());
+                    }
+                }
+                // The open reader stays on its task while the list changes
+                // underneath (SPEC section 13): follow it through edits,
+                // moves and renumbering, and close it when the task was
+                // removed.
+                if self.modals.contains(Modal::Reader) {
+                    match follow_task(&self.run.tasks, &tasks, self.reader.index) {
+                        Some(index) => self.reader.index = index,
+                        None => self.modals.pop(Modal::Reader),
                     }
                 }
                 self.run.tasks = tasks;

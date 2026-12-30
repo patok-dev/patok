@@ -23,6 +23,6 @@ expression: "draw(&app, 80, 24)"
 │            │ ↑↓/jk previews      [ Enter ] Save  [ Esc ] Cancel │            │
 │            └────────────────────────────────────────────────────┘            │
 │                                                                              │
-│ a add · e edit · d delete · Enter start · ↑↓ select · HJKL move · Tab output │
+│ a add · e edit · Space read · d delete · Enter start · ↑↓ select · HJKL move │
 └──────────────────────────────────────────────────────────────────────────────┘
                                                     [ Enter ] start  [ m ] menu

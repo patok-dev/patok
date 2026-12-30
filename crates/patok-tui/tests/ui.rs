@@ -4591,7 +4591,7 @@ mod hints {
     use super::*;
     use crossterm::event::{KeyEvent, KeyModifiers};
     use patok_config::Theme as ThemeKey;
-    use patok_tui::{Action, FrameFocus, TaskChange, Theme, fitted_hints};
+    use patok_tui::{Action, FrameFocus, Modal, TaskChange, Theme, fitted_hints};
     use ratatui::layout::Rect;
 
     const W: u16 = 80;
@@ -4657,9 +4657,11 @@ mod hints {
 
     /// The idle task list strip with every hint that fits the 80-column
     /// frame (T75.1 dropped the idle `q quit` entry; T4.4 shortened the labels
-    /// and added the edit, delete, select and move hints).
+    /// and added the edit, delete, select and move hints; T18.1 added the
+    /// reader's Space hint, which pushes the trailing `Tab output` off the
+    /// strip at this width).
     const TASKS_STRIP: &str =
-        " a add · e edit · d delete · Enter start · ↑↓ select · HJKL move · Tab output";
+        " a add · e edit · Space read · d delete · Enter start · ↑↓ select · HJKL move";
     /// The focused output frame's strip with every hint that fits the
     /// 80-column frame (T124.1 dropped the leading `v rail view` entry,
     /// which makes the trailing `Tab tasks` hint fit; T125.1 removed the
@@ -4686,8 +4688,9 @@ mod hints {
             !rendered.contains("quit"),
             "the tasks strip lists no quit label"
         );
-        // The tasks strip advertises the task edit keys (T4.4)...
-        for hint in ["e edit", "d delete", "HJKL move"] {
+        // The tasks strip advertises the task edit keys (T4.4) and the
+        // reader's key (T18.1)...
+        for hint in ["e edit", "Space read", "d delete", "HJKL move"] {
             assert!(rendered.contains(hint), "the tasks strip lists {hint}");
         }
         // ...and the removed inject key (T5.4) is advertised nowhere.
@@ -4804,6 +4807,15 @@ mod hints {
             app.on_key(key(KeyCode::Esc));
             assert!(!app.dialog_open());
         }
+        // `Space` opens the task reader on the selected task (T18.1), and
+        // Esc closes it again.
+        {
+            let mut app = app();
+            assert_eq!(app.on_key(key(KeyCode::Char(' '))), Action::None);
+            assert!(app.open_modals().contains(&Modal::Reader));
+            app.on_key(key(KeyCode::Esc));
+            assert!(!app.open_modals().contains(&Modal::Reader));
+        }
         {
             let mut app = app();
             assert_eq!(app.on_key(key(KeyCode::Enter)), Action::StartBuild);
@@ -4904,7 +4916,7 @@ mod hints {
         let rendered = row_text(&buffer, bottom_row(app.layout.tasks_area.get()));
         assert!(!rendered.contains("d delete"), "{rendered}");
         assert!(
-            rendered.starts_with(" a add · e edit · ↑↓ select"),
+            rendered.starts_with(" a add · e edit · Space read · ↑↓ select"),
             "{rendered}"
         );
     }
@@ -4942,7 +4954,7 @@ mod hints {
     #[test]
     fn a_narrow_frame_drops_trailing_hints_inside_its_borders() {
         // 50 columns leave the focused task list 48 inner columns: the first
-        // four hints fit and everything from `↑↓ select` drops.
+        // four hints fit and everything from `Enter start` drops.
         let app = app();
         let mut terminal = Terminal::new(TestBackend::new(50, H)).unwrap();
         terminal.draw(|frame| render(frame, &app)).unwrap();
@@ -4952,7 +4964,7 @@ mod hints {
         let rendered = row_text(buffer, row);
         assert_eq!(
             rendered.trim_end(),
-            " a add · e edit · d delete · Enter start"
+            " a add · e edit · Space read · d delete"
         );
         // The strip never reaches the frame's borders.
         assert_eq!(buffer[(tasks.x, row.y)].symbol(), "│");

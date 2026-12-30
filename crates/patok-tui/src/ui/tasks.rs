@@ -18,14 +18,15 @@ use crate::view::FrameFocus;
 /// narrow frame. Every label matches what `App::on_key` does with the key
 /// while no modal holds the keyboard and the task list frame has the focus:
 /// `a` opens the add-task dialog (T74.1), `e` edits the selected pending task
-/// (T4.3), `d` deletes the selected task (T4.2) -- except during a pending
-/// soft stop, where `d` detaches, so the hint is left out --, Enter starts the
-/// build loop, bootstraps the queue (NeedsQueue) or runs a discovery round
-/// while the engine is idle, the arrow
+/// (T4.3), Space opens the task reader on the selected task (SPEC section
+/// 13, T18.1), `d` deletes the selected task (T4.2) -- except during a
+/// pending soft stop, where `d` detaches, so the hint is left out --, Enter
+/// starts the build loop, bootstraps the queue (NeedsQueue) or runs a
+/// discovery round while the engine is idle, the arrow
 /// keys (and `j`/`k`) move the selection (T4.1), Shift+H/J/K/L move, indent or
 /// outdent the selected task (T4.2), Tab moves the keys to the other frame.
 pub(super) fn task_hints(app: &App) -> Vec<&'static str> {
-    let mut hints = vec!["a add", "e edit"];
+    let mut hints = vec!["a add", "e edit", "Space read"];
     if !app.run.stopping {
         hints.push("d delete");
     }

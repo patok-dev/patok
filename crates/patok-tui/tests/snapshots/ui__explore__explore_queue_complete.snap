@@ -13,6 +13,6 @@ expression: screen
 │                                                                              │
 │                                                                              │
 │                                                                              │
-│ a add · e edit · d delete · Enter run discovery · ↑↓ select · HJKL move      │
+│ a add · e edit · Space read · d delete · Enter run discovery · ↑↓ select     │
 └──────────────────────────────────────────────────────────────────────────────┘
                                                                transient warning

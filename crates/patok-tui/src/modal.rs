@@ -25,7 +25,8 @@ use crate::overlay::{
     Entry, FieldKind, PROFILE_DELETE_CHOICES, ProfileDeleteChoice, ProfileDeleteDialog,
     ProfileNameDialog, ProfileNameKind, SETTINGS_CHOICES, StatusLevel, header_fold,
 };
-use crate::ui::{agents, dialogs, model_picker, settings};
+use crate::reader::{reader_key, reader_mouse};
+use crate::ui::{agents, dialogs, model_picker, reader, settings};
 use crate::view::{DELETE_CHOICES, DeleteChoice, STOP_CHOICES, StopChoice};
 
 /// Which modal is open (finding 20): one enum over the modals plus the
@@ -61,6 +62,8 @@ pub enum Modal {
     InteractivePicker,
     /// The embedded provider terminal (T2.3).
     Terminal,
+    /// The task reader popup (SPEC section 13, T18.1).
+    Reader,
 }
 
 /// The open modals, one stack (finding 20, the rest): the bottom modal first,
@@ -271,6 +274,9 @@ impl ModalLayer for Modal {
                 dialogs::interactive_picker_area(screen, app.run.phase == Phase::Running)
             }
             Modal::Terminal => dialogs::terminal_area(screen),
+            // The reader uses the shared dialog area, so its size does not
+            // depend on the shown task's text (SPEC section 13).
+            Modal::Reader => dialogs::dialog_area(screen),
         }
     }
 
@@ -289,6 +295,17 @@ impl ModalLayer for Modal {
             Modal::ProfileDelete => Cow::Borrowed(&PROFILE_DELETE_BUTTONS),
             Modal::InteractivePicker => Cow::Borrowed(&PICKER_BUTTONS),
             Modal::Terminal => Cow::Borrowed(&TERMINAL_BUTTONS),
+            // The reader's buttons are computed (SPEC section 13): Edit
+            // joins only while the shown task is pending -- for a done or
+            // running task it is inactive and not advertised.
+            Modal::Reader => {
+                let mut buttons = vec![("←", "Prev"), ("→", "Next")];
+                if app.editable(app.reader.index) {
+                    buttons.push(("e", "Edit"));
+                }
+                buttons.push(("Esc", "Close"));
+                Cow::Owned(buttons)
+            }
         }
     }
 
@@ -309,6 +326,7 @@ impl ModalLayer for Modal {
             Modal::ProfileDelete => profile_delete_key(app, key),
             Modal::InteractivePicker => picker_key(app, key),
             Modal::Terminal => app.terminal_key(key),
+            Modal::Reader => reader_key(app, key, ctrl),
         }
     }
 
@@ -327,6 +345,7 @@ impl ModalLayer for Modal {
             Modal::ProfileDelete => profile_delete_mouse(app, mouse),
             Modal::InteractivePicker => picker_mouse(app, mouse),
             Modal::Terminal => app.terminal_mouse(mouse),
+            Modal::Reader => reader_mouse(app, mouse),
         }
     }
 
@@ -350,6 +369,7 @@ impl ModalLayer for Modal {
             Modal::ProfileDelete => settings::render_profile_delete(frame, app),
             Modal::InteractivePicker => dialogs::render_interactive_picker(frame, app),
             Modal::Terminal => dialogs::render_terminal(frame, app),
+            Modal::Reader => reader::render_reader(frame, app),
         }
     }
 }
@@ -1353,7 +1373,7 @@ mod tests {
     use patok_core::pipeline::PipelineState;
 
     /// Every modal, in no meaningful order; the stack test matrix iterates it.
-    const ALL_MODALS: [Modal; 13] = [
+    const ALL_MODALS: [Modal; 14] = [
         Modal::Overlay,
         Modal::Dialog,
         Modal::Menu,
@@ -1367,6 +1387,7 @@ mod tests {
         Modal::Theme,
         Modal::InteractivePicker,
         Modal::Terminal,
+        Modal::Reader,
     ];
 
     /// A minimal idle app, the pattern the other in-crate test modules use.

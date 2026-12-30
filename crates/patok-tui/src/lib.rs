@@ -19,6 +19,7 @@ mod monitor;
 mod mouse;
 mod overlay;
 mod pipeline;
+mod reader;
 mod run;
 mod settings;
 mod status;

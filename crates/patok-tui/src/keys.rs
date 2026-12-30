@@ -127,6 +127,11 @@ impl App {
                 }
                 Action::None
             }
+            // The task reader's key (SPEC section 13, T18.1): Space on the
+            // focused task list opens the reader on the selected task. It
+            // sits above the soft-stop guard because reading changes
+            // nothing, so it stays available while a stop is pending.
+            KeyCode::Char(' ') if !ctrl && self.focus == FrameFocus::Tasks => self.open_reader(),
             _ if self.run.stopping => match key.code {
                 // A second q interrupts: the current task is cancelled and the
                 // loop stops, but the app keeps running.
@@ -495,5 +500,52 @@ mod tests {
         assert!(app.modals.is_empty());
         app.on_key(ev('i', KeyModifiers::SHIFT));
         assert_ne!(app.modals.top(), Some(Modal::Dialog));
+    }
+
+    #[test]
+    fn space_opens_the_reader_on_the_focused_task_list() {
+        let mut app = tasks_app();
+        assert_eq!(app.on_key(ev(' ', KeyModifiers::NONE)), Action::None);
+        assert_eq!(app.modals.top(), Some(Modal::Reader));
+        assert_eq!(app.reader.index, 2, "the reader opens on the selected task");
+        // Esc closes again, leaving the cursor on the shown task.
+        assert_eq!(
+            app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+            Action::None
+        );
+        assert_eq!(app.modals.top(), None);
+        assert_eq!(app.task_cursor, Some(2));
+        assert_eq!(app.focus, FrameFocus::Tasks);
+        // Enter keeps its own meaning and opens no reader.
+        let mut app = tasks_app();
+        assert_eq!(
+            app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            Action::StartBuild
+        );
+        assert_eq!(app.modals.top(), None);
+    }
+
+    #[test]
+    fn space_does_nothing_with_the_output_focused_or_an_empty_list() {
+        let mut app = tasks_app();
+        app.focus = FrameFocus::Output;
+        assert_eq!(app.on_key(ev(' ', KeyModifiers::NONE)), Action::None);
+        assert_eq!(app.modals.top(), None);
+        let mut empty = self::app();
+        empty.focus = FrameFocus::Tasks;
+        assert_eq!(empty.on_key(ev(' ', KeyModifiers::NONE)), Action::None);
+        assert_eq!(empty.modals.top(), None);
+        // Ctrl+Space is not the reader's key either.
+        let mut app = tasks_app();
+        assert_eq!(app.on_key(ev(' ', KeyModifiers::CONTROL)), Action::None);
+        assert_eq!(app.modals.top(), None);
+    }
+
+    #[test]
+    fn space_opens_the_reader_during_a_pending_soft_stop() {
+        let mut app = tasks_app();
+        app.run.stopping = true;
+        assert_eq!(app.on_key(ev(' ', KeyModifiers::NONE)), Action::None);
+        assert_eq!(app.modals.top(), Some(Modal::Reader));
     }
 }

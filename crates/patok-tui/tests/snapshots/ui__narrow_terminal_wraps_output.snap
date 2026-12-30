@@ -11,6 +11,6 @@ expression: "draw(&app, 40, 12)"
 │                                      │
 │                                      │
 │                                      │
-│ a add · e edit · d delete            │
+│ a add · e edit · Space read          │
 └──────────────────────────────────────┘
             [ Enter ] start  [ m ] menu

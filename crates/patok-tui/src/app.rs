@@ -22,6 +22,7 @@ use crate::model_picker::{ModelPicker, PickerOutcome};
 use crate::overlay::{
     Entry, Row, Schema, SettingsOverlay, StatusLevel, clamp_focus, group_entries, truecolor_choice,
 };
+use crate::reader::ReaderState;
 use crate::terminal::TerminalState;
 use crate::theme::{Theme, theme_modal_groups};
 use crate::view::FrameFocus;
@@ -642,6 +643,8 @@ pub struct App {
     pub theme_modal: ThemeModal,
     /// The model picker's state while its modal is open (T4.4).
     pub(crate) model_picker: Option<ModelPickerState>,
+    /// The task reader popup's state (SPEC section 13, T18.1).
+    pub(crate) reader: ReaderState,
     /// The shell's tui-schema settings as the overlay renders them; refreshed by the
     /// driver after every load, reload and apply.
     pub tui: TuiSettings,
@@ -724,6 +727,7 @@ impl App {
             overlay: SettingsOverlay::default(),
             theme_modal: ThemeModal::default(),
             model_picker: None,
+            reader: ReaderState::default(),
             tui: TuiSettings::default(),
             settings: snapshot.settings,
             daemon_overrides: snapshot.overrides.clone(),

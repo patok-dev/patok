@@ -7,9 +7,11 @@ pub(crate) mod dialogs;
 pub(crate) mod modal;
 pub(crate) mod model_picker;
 pub(crate) mod output;
+pub(crate) mod reader;
 pub(crate) mod settings;
 mod status;
 mod tasks;
+mod text;
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
