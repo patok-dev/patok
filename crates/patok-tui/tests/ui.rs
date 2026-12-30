@@ -443,6 +443,132 @@ fn the_message_frame_survives_tiny_terminals() {
     }
 }
 
+/// The message frame's `[x]` button (SPEC section 14, T20.2) is drawn in
+/// the frame's top-right corner, and the recorded hit rect agrees with the
+/// drawn button by construction.
+#[test]
+fn the_message_frame_draws_its_close_button_in_the_top_right_corner() {
+    let mut app = app();
+    app.status = Some("A short notice.".into());
+    let buffer = draw_buffer_of(&app, 80, 24);
+    let area = app.layout.message_area.get();
+    let close = app.layout.message_close.get();
+    // On the frame's title row, inside its top-right corner.
+    assert_eq!(close.y, area.y, "{close:?} in {area:?}");
+    assert_eq!(close.height, 1, "{close:?}");
+    assert!(close.right() < area.right(), "{close:?} in {area:?}");
+    assert!(close.x > area.x, "{close:?} in {area:?}");
+    // The rect's columns spell the drawn button.
+    let drawn: String = (close.x..close.right())
+        .map(|x| buffer[(x, close.y)].symbol())
+        .collect();
+    assert_eq!(drawn, " [ x ] ", "{drawn:?}");
+    let title_row: String = (area.x..area.right())
+        .map(|x| buffer[(x, area.y)].symbol())
+        .collect();
+    assert!(title_row.starts_with("┌ Message "), "{title_row}");
+    assert!(title_row.ends_with("[ x ] ┐"), "{title_row}");
+}
+
+/// Clicking the message frame's `[x]` button (SPEC section 14, T20.2) hides
+/// the message and changes no other state -- the focus, the run flags and
+/// the open modals stay as they were -- and assigning the same text again
+/// shows the frame again, because hiding is clearing.
+#[test]
+fn the_message_close_button_hides_the_message_and_the_next_one_shows_it_again() {
+    let mut app = app();
+    app.status = Some("A short notice.".into());
+    draw(&app, 80, 24);
+    let close = app.layout.message_close.get();
+    assert!(close.width > 0, "the button is drawn: {close:?}");
+    // The state the click must not touch.
+    let focus = app.focus;
+    let stopping = app.run.stopping;
+    let phase = app.run.phase;
+    let modals = app.open_modals();
+    let action = app.on_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        close.x + 1,
+        close.y,
+    ));
+    assert_eq!(action, patok_tui::Action::None);
+    assert_eq!(app.status, None, "the click hides the message");
+    assert_eq!(app.focus, focus, "the focus is unchanged");
+    assert_eq!(app.run.stopping, stopping, "the run flags are unchanged");
+    assert_eq!(app.run.phase, phase, "the run flags are unchanged");
+    assert_eq!(app.open_modals(), modals, "no modal opened or closed");
+    // The next render records no frame and no button, and draws neither.
+    let screen = draw(&app, 80, 24);
+    assert_eq!(
+        app.layout.message_area.get(),
+        ratatui::layout::Rect::default()
+    );
+    assert_eq!(
+        app.layout.message_close.get(),
+        ratatui::layout::Rect::default()
+    );
+    assert!(!screen.contains("Message"), "{screen}");
+    assert!(!screen.contains("A short notice."), "{screen}");
+    // Assigning the same text shows the frame again, button included.
+    app.status = Some("A short notice.".into());
+    let screen = draw(&app, 80, 24);
+    assert!(app.layout.message_area.get().height > 0);
+    assert!(app.layout.message_close.get().width > 0);
+    assert!(screen.contains("┌ Message "), "{screen}");
+    assert!(screen.contains("A short notice."), "{screen}");
+}
+
+/// A click inside the message frame but off the `[x]` button hides nothing
+/// (T20.2): the button is the frame's only hide control, and it is a mouse
+/// button, not a key binding.
+#[test]
+fn a_click_inside_the_message_frame_off_the_button_hides_nothing() {
+    let mut app = app();
+    app.status = Some("A short notice.".into());
+    draw(&app, 80, 24);
+    let area = app.layout.message_area.get();
+    // The text row, on the far left, away from the button.
+    let action = app.on_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        area.x + 2,
+        area.y + 1,
+    ));
+    assert_eq!(action, patok_tui::Action::None);
+    assert_eq!(app.status.as_deref(), Some("A short notice."));
+}
+
+/// The one-row fallback a tiny terminal picks puts `[ x ]` at the line's
+/// right end with the text shortened before it, and the button hides the
+/// message there too (T20.2).
+#[test]
+fn the_one_row_message_line_carries_the_close_button_at_its_right_end() {
+    let mut app = app();
+    app.status = Some("one two three four five six seven eight nine ten".into());
+    let buffer = draw_buffer_of(&app, 20, 6);
+    let area = app.layout.message_area.get();
+    assert_eq!(area.height, 1, "{area:?}");
+    let close = app.layout.message_close.get();
+    assert_eq!(close.width, 5, "{close:?}");
+    assert_eq!(close.y, area.y, "{close:?} in {area:?}");
+    let drawn: String = (close.x..close.right())
+        .map(|x| buffer[(x, close.y)].symbol())
+        .collect();
+    assert_eq!(drawn, "[ x ]", "{drawn:?}");
+    // The text never runs under the button.
+    let text: String = (area.x..close.x)
+        .map(|x| buffer[(x, area.y)].symbol())
+        .collect();
+    assert!(!text.contains("[ x ]"), "{text:?}");
+    // The button hides the message like the framed one.
+    let action = app.on_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        close.x + 1,
+        close.y,
+    ));
+    assert_eq!(action, patok_tui::Action::None);
+    assert_eq!(app.status, None, "the click hides the message");
+}
+
 #[test]
 fn header_and_frame_title_show_the_active_agent_of_the_plan_stage() {
     let mut app = app();

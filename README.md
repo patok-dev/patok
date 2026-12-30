@@ -480,6 +480,11 @@ The text wraps to the frame width. The frame shows at most 3 text lines and
 ends the last one in `…` when there is more. The button bar below always
 keeps its buttons, with or without a message.
 
+The frame's top-right corner carries a clickable `[x]` button -- a mouse
+button, not a key binding. It only hides the message and changes no other
+state; the next message shows the frame again, even when its text is
+identical to the hidden one.
+
 ## Review
 
 Reviewers are read-only: they can read, list and search files, but they change

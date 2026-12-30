@@ -465,6 +465,12 @@ pub struct LayoutCache {
     /// mouse hit-testing reads it. The zero rect a message-less render
     /// records contains no position, so a click misses naturally.
     pub message_area: Cell<Rect>,
+    /// The message frame's `[x]` button rect at the last render (SPEC
+    /// section 14, T20.2); a left click on it hides the message without
+    /// changing any other state. The zero rect a button-less render records
+    /// -- no message, or a frame too narrow to hold the button -- contains
+    /// no position, so a click misses naturally.
+    pub message_close: Cell<Rect>,
     /// The status bar's m menu chip rect at the last render (T133.1); a left
     /// click on it opens the m menu (the m key's action) and a click while
     /// the menu is open closes it. The zero rect a chip-less render records

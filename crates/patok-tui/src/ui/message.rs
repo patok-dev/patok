@@ -12,6 +12,7 @@ use ratatui::widgets::{Block, Borders, Paragraph};
 
 use super::text::{ellipsize, wrap_words};
 use crate::app::App;
+use crate::hit::{close_button_line, close_button_rect, maximize_button_rect};
 
 /// The most text lines the unfocused message frame shows (SPEC section 14).
 const MAX_TEXT_LINES: usize = 3;
@@ -63,6 +64,17 @@ pub(crate) fn message_height(app: &App, width: usize, avail: u16) -> u16 {
 /// holds and the last one ellipsized when there is more. A one-row area is
 /// a single borderless ellipsized line -- the tiny-terminal fallback
 /// [`message_height`] can pick.
+///
+/// The frame's top-right corner carries the clickable `[x]` button (SPEC
+/// section 14, T20.2) -- the shared [`close_button_line`] right-aligned on
+/// the title row, hit-tested through [`close_button_rect`], exactly like
+/// every modal's close button. The one-row fallback puts `[ x ]` at the
+/// line's right end instead, in the columns [`maximize_button_rect`]
+/// reserves there, with the text shortened so it never runs under the
+/// button. Either way the drawn button's rect is recorded in
+/// `app.layout.message_close` for the mouse hit-test; a frame too narrow
+/// to hold the button draws none and records the zero rect, which no
+/// position falls inside.
 pub(crate) fn render_message(frame: &mut Frame, app: &App, area: Rect) {
     let Some(message) = &app.status else {
         return;
@@ -77,14 +89,41 @@ pub(crate) fn render_message(frame: &mut Frame, app: &App, area: Rect) {
         )
     };
     if area.height <= 1 {
-        // The one-row fallback: no borders, one ellipsized line across the
-        // full width.
-        frame.render_widget(paragraph(usize::from(area.width), 1), area);
+        // The one-row fallback: no borders, one ellipsized line shortened
+        // to the columns before the `[ x ]` button at the line's right end.
+        let button = maximize_button_rect(area);
+        app.layout.message_close.set(button);
+        // The text keeps the columns before the button; with no button (a
+        // line under five columns wide) it keeps the whole line.
+        let text_cols = if button.width > 0 {
+            button.x.saturating_sub(area.x)
+        } else {
+            area.width
+        };
+        frame.render_widget(
+            paragraph(usize::from(text_cols), 1),
+            Rect::new(area.x, area.y, text_cols, 1),
+        );
+        if button.width > 0 {
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled("[ x ]", style))),
+                button,
+            );
+        }
         return;
     }
+    let close = close_button_rect(area);
+    app.layout.message_close.set(close);
     let block = Block::default()
         .borders(Borders::ALL)
         .title(Line::from(" Message "));
+    // The `[x]` button on the title row, skipped when the frame is too
+    // narrow to hold it inside its borders (the zero rect).
+    let block = if close.width > 0 {
+        block.title_top(close_button_line(app.theme()).right_aligned())
+    } else {
+        block
+    };
     let inner = block.inner(area);
     frame.render_widget(block, area);
     frame.render_widget(
@@ -253,7 +292,67 @@ mod tests {
             .unwrap();
         let rows = rows(&terminal, area);
         assert_eq!(rows.len(), 1);
-        assert!(rows[0].ends_with('…'), "{rows:?}");
+        // The text is ellipsized into the columns before the `[ x ]`
+        // button at the line's right end (T20.2).
+        assert!(rows[0].starts_with("aa…"), "{rows:?}");
+        assert!(rows[0].contains("[ x ]"), "{rows:?}");
         assert!(!rows[0].contains('│'), "{rows:?}");
+    }
+
+    #[test]
+    fn render_message_draws_the_close_button_in_the_top_right_corner() {
+        let app = app_with_message("hello world");
+        let area = Rect::new(0, 0, 30, 5);
+        let mut terminal = Terminal::new(TestBackend::new(30, 5)).unwrap();
+        terminal
+            .draw(|frame| render_message(frame, &app, area))
+            .unwrap();
+        // The recorded hit rect is the shared close-button rect, and the
+        // drawn button fills exactly its columns on the title row.
+        let close = app.layout.message_close.get();
+        assert_eq!(close, close_button_rect(area));
+        let rows = rows(&terminal, area);
+        let drawn: String = (close.x..close.right())
+            .map(|x| terminal.backend().buffer()[(x, close.y)].symbol())
+            .collect();
+        assert_eq!(drawn, " [ x ] ", "{drawn:?}");
+        assert!(rows[0].ends_with("[ x ] ┐"), "{rows:?}");
+        assert!(rows[0].starts_with("┌ Message "), "{rows:?}");
+    }
+
+    #[test]
+    fn render_message_one_row_records_the_button_at_the_right_end() {
+        let app = app_with_message("aaa bbb ccc ddd eee");
+        let area = Rect::new(0, 0, 20, 1);
+        let mut terminal = Terminal::new(TestBackend::new(20, 1)).unwrap();
+        terminal
+            .draw(|frame| render_message(frame, &app, area))
+            .unwrap();
+        let close = app.layout.message_close.get();
+        assert_eq!(close, maximize_button_rect(area));
+        let rows = rows(&terminal, area);
+        // The button sits at the line's right end, the text before it.
+        assert!(rows[0].ends_with("[ x ]  "), "{rows:?}");
+        let text: String = (area.x..close.x)
+            .map(|x| terminal.backend().buffer()[(x, area.y)].symbol())
+            .collect();
+        assert!(!text.contains("[ x ]"), "{text:?}");
+        assert!(text.ends_with('…'), "{text:?}");
+    }
+
+    #[test]
+    fn render_message_too_narrow_for_the_button_records_the_zero_rect() {
+        // Eight columns cannot hold the seven-column button inside the
+        // borders: nothing is drawn and the zero rect lets every click
+        // miss naturally.
+        let app = app_with_message("hi");
+        let area = Rect::new(0, 0, 8, 3);
+        let mut terminal = Terminal::new(TestBackend::new(8, 3)).unwrap();
+        terminal
+            .draw(|frame| render_message(frame, &app, area))
+            .unwrap();
+        assert_eq!(app.layout.message_close.get(), Rect::default());
+        let rows = rows(&terminal, area);
+        assert!(!rows[0].contains("[ x ]"), "{rows:?}");
     }
 }

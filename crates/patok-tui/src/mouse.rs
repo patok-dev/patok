@@ -160,6 +160,16 @@ impl App {
                     self.status = None;
                     self.open_stop();
                     Action::None
+                } else if left_click_in(&mouse, self.layout.message_close.get()) {
+                    // The message frame's [x] button (SPEC section 14,
+                    // T20.2): a mouse button, not a key binding. It only
+                    // hides the message -- hiding is clearing
+                    // (`status = None`), so no other state changes and the
+                    // next message shows the frame again even with the same
+                    // text. The zero rect a button-less render records
+                    // contains no position, so the click misses naturally.
+                    self.status = None;
+                    Action::None
                 } else if self.layout.output_bar.get().contains(position) {
                     // A click on the output frame's scroll bar (T19.1) jumps
                     // the view proportionally to the clicked track row -- the

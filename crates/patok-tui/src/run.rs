@@ -832,6 +832,15 @@ pub fn shutdown_progress(
     // While a SOFT stop is pending, the two-keys message stays on screen for
     // the whole pending window; the engine's generic progress text does not
     // overwrite it. The Complete update still carries its own message.
+    //
+    // Each progress update re-assigns the text on purpose, and that stays
+    // correct now that the message frame's [x] button hides a message by
+    // clearing it (T20.2): every assignment counts as a next message, so it
+    // shows the frame again even after [x] hid it. The engine sends these
+    // updates only right when the stop starts -- the Started and, for a busy
+    // soft stop, the single InProgress update (patok-engine/src/server.rs
+    // `shutdown`) -- so a re-show is a genuine fresh report, not a stream of
+    // repeats fighting the button.
     if scope == shutdown_request::Scope::Soft
         && update.phase != shutdown_update::Phase::Complete as i32
     {

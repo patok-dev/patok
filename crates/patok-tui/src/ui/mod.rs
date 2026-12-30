@@ -108,6 +108,10 @@ pub fn render(frame: &mut Frame, app: &App) {
     } else {
         Rect::default()
     });
+    // The `[x]` button's hit rect (T20.2): `render_message` records the
+    // button it actually draws; a message-less render records the zero
+    // rect here, which contains no position, so a click misses naturally.
+    app.layout.message_close.set(Rect::default());
     // One merged view (T30.1): the agent output frame stacked above the task list
     // frame, sized by the frame focus — the focused frame takes all the free space,
     // the other shrinks to 5 content lines, or to a single line on a short

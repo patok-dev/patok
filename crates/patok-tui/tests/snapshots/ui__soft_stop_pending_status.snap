@@ -10,7 +10,7 @@ expression: "draw(&app, 80, 14)"
 │ ↑↓ scroll · PgUp/PgDn page · End follow · Tab tasks                          │
 └──────────────────────────────────────────────────────────────────────────────┘
 ─ Tasks | 1/3 - 2 left | T1.2 ────────────────────────────────────────── [ ↑ ] ─
-┌ Message ─────────────────────────────────────────────────────────────────────┐
+┌ Message ────────────────────────────────────────────────────────────── [ x ] ┐
 │Soft stop requested -- the build stops after the current task and the app     │
 │keeps running; press Esc to cancel the stop or q to cancel the current task   │
 │now. [d] detach instead                                                       │
