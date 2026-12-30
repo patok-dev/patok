@@ -3175,6 +3175,123 @@ async fn a_failed_discovery_round_keeps_valid_appended_tasks() {
     );
 }
 
+/// A pending task removed through the engine while a discovery round runs
+/// survives the round's post-session check: the round then fails, and the
+/// check -- which used to reject the file as changed, restore the removed
+/// line and lose the round's valid append -- now accounts for the removal in
+/// its rebased baseline.
+#[tokio::test]
+async fn a_removal_during_a_failed_discovery_round_survives() {
+    let fixture = Fixture::new(TASKS);
+    let written = format!("{TASKS}- [ ] D2.1: follow-up\n");
+    // The mock writes its append, then sleeps so the removal lands mid-round,
+    // then the session fails. Nothing is written after the removal: a later
+    // WriteFile would bring the removed line back.
+    let provider = MockProvider::new(vec![
+        Step::WriteFile {
+            path: PathBuf::from("TASKS.md"),
+            contents: written,
+        },
+        Step::Sleep(Duration::from_secs(1)),
+    ])
+    .ending_with(ExitKind::Failed);
+    let engine = fixture.engine(provider);
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_discovery().unwrap();
+    // Wait for the mock's write, then remove a pending task mid-round.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if fixture.tasks_file().contains("D2.1") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the mock wrote the task file");
+    engine.remove_task("T1.2").await.unwrap();
+
+    let events = collect_until(&mut attachment.events, |e| {
+        matches!(e, EngineEvent::DiscoveryChanged { discovering: false })
+    })
+    .await;
+
+    // The removal survives and the round's valid append is kept.
+    assert_eq!(
+        fixture.tasks_file(),
+        "# Tasks\n\n## Group 1\n- [ ] T1.1: add the greeting file\n- [ ] D2.1: follow-up\n"
+    );
+    assert!(
+        !notices(&events)
+            .iter()
+            .any(|(_, text)| text.contains("rejected")),
+        "{}",
+        notices(&events)
+            .iter()
+            .map(|(_, text)| text.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ")
+    );
+}
+
+/// The same mid-round removal, but the round's write also rewrote an existing
+/// line: the agent's own edit is still rejected and restored, while the
+/// accepted removal survives the restore.
+#[tokio::test]
+async fn a_removal_during_a_failed_discovery_round_survives_the_restore() {
+    let fixture = Fixture::new(TASKS);
+    // The mock ticks T1.1 (an edit of an existing line) and appends D2.1.
+    let written = format!(
+        "{}- [ ] D2.1: follow-up\n",
+        TASKS.replace("- [ ] T1.1", "- [x] T1.1")
+    );
+    let provider = MockProvider::new(vec![
+        Step::WriteFile {
+            path: PathBuf::from("TASKS.md"),
+            contents: written,
+        },
+        Step::Sleep(Duration::from_secs(1)),
+    ])
+    .ending_with(ExitKind::Failed);
+    let engine = fixture.engine(provider);
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_discovery().unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if fixture.tasks_file().contains("- [x] T1.1") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the mock wrote the task file");
+    engine.remove_task("T1.2").await.unwrap();
+
+    let events = collect_until(&mut attachment.events, |e| {
+        matches!(e, EngineEvent::DiscoveryChanged { discovering: false })
+    })
+    .await;
+
+    // The agent's edit is rejected and restored, but the removed task stays
+    // removed: the restore's baseline accounts for the removal.
+    let rejections: Vec<_> = notices(&events)
+        .into_iter()
+        .filter(|(level, text)| {
+            *level == NoticeLevel::Error
+                && text.contains("discovery result rejected")
+                && text.contains("restored")
+        })
+        .collect();
+    assert_eq!(rejections.len(), 1, "{rejections:?}");
+    assert_eq!(
+        fixture.tasks_file(),
+        "# Tasks\n\n## Group 1\n- [ ] T1.1: add the greeting file\n"
+    );
+}
+
 #[tokio::test]
 async fn a_discovery_round_that_adds_nothing_reports_no_tasks_added() {
     let tasks = "# Tasks\n- [x] T1.1: already done\n";

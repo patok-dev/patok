@@ -697,6 +697,20 @@ pub enum RemoveOutcome {
 /// file lock). Every line that is neither deleted nor renumbered survives
 /// byte-identical, CRLF and unterminated last lines included.
 pub fn remove_text(text: &str, id: &str, running: Option<&str>) -> Result<String, RemoveOutcome> {
+    remove_lines(text, id, running).map(|(updated, _)| updated)
+}
+
+/// Like [`remove_text`], but also returns the per-line deletion mask, indexed
+/// by `text.split_inclusive('\n')` (a pruned heading and the blank lines its
+/// removal collapsed are deleted too). `renumber_pending` only rewrites id
+/// digits, so line `i` of `text`, when not deleted, is line (the number of
+/// kept lines before `i`) of the returned text -- the correspondence
+/// [`rebase_removal`] relies on.
+pub(crate) fn remove_lines(
+    text: &str,
+    id: &str,
+    running: Option<&str>,
+) -> Result<(String, Vec<bool>), RemoveOutcome> {
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     // Per-line deletion mask. A line matches when, after leading whitespace
     // and the checkbox, its ID is well-formed and equals `id`; a checked
@@ -731,7 +745,7 @@ pub fn remove_text(text: &str, id: &str, running: Option<&str>) -> Result<String
             updated.push_str(line);
         }
     }
-    Ok(renumber_pending(&updated, running))
+    Ok((renumber_pending(&updated, running), deleted))
 }
 
 /// Applies [`remove_text`] to the file at `path`, atomically rewriting it on
@@ -749,6 +763,175 @@ pub fn remove_task(path: &Path, id: &str, running: Option<&str>) -> io::Result<R
             Ok(RemoveOutcome::Removed)
         }
     }
+}
+
+/// Rebases an append-style run's recorded task-file baseline and the
+/// injected-chunk ledger onto an accepted engine removal, so the removal
+/// survives the run's post-session check and any restore the way an injected
+/// line is accounted for. Pure: the caller has already written `updated`.
+///
+/// `old` is the live file text before the removal, `updated` the text after
+/// it, and `deleted` the mask [`remove_lines`] returned for `old`. `baseline`
+/// is the run's currently effective baseline (`None` when no run has
+/// snapshotted the file); the new baseline and the rebased ledger are
+/// returned.
+///
+/// The baseline moves only in the clean case -- `old` still starts with it
+/// and the baseline's last line is not left hanging -- meaning the agent has
+/// not touched the existing lines and the run can still pass. The new
+/// baseline is then the lines of `updated` the first `k` lines of `old`
+/// became, `k` being the baseline's line count. It is taken from the result
+/// of removing the task from the *live* file, not replayed on the baseline:
+/// a heading the removed task shared with the agent's appends stays alive in
+/// the live file and must stay in the baseline. Otherwise the agent has
+/// already changed existing lines, so the run is rejected either way; the
+/// baseline then just loses the removed line ([`remove_text`] on it, or
+/// unchanged when that refuses), so a restore still omits the task.
+///
+/// Each ledger chunk is relocated in `old` -- the last match of its lines
+/// (leading separator newline stripped) as consecutive unclaimed lines,
+/// searched from line `k` on in the clean case and over the whole file
+/// otherwise -- and replaced by the corresponding surviving, possibly
+/// renumbered, lines of `updated`, each ending in `\n`. A chunk whose lines
+/// did not survive, that sat in the baseline's region (injected before the
+/// run), or whose task id is the removed one is dropped, so a restore neither
+/// duplicates a renumbered line nor brings a removed one back. A chunk found
+/// nowhere is kept unchanged: the agent deleted it, and a restore should
+/// bring it back. With no baseline only the ledger is updated, which stops an
+/// inject, then remove, then later rejected round from bringing the line
+/// back.
+pub(crate) fn rebase_removal(
+    old: &str,
+    updated: &str,
+    deleted: &[bool],
+    id: &str,
+    running: Option<&str>,
+    baseline: Option<&str>,
+    injected: &[String],
+) -> (Option<String>, Vec<String>) {
+    let old_lines: Vec<&str> = old.split_inclusive('\n').collect();
+    let updated_lines: Vec<&str> = updated.split_inclusive('\n').collect();
+    debug_assert_eq!(deleted.len(), old_lines.len());
+    // The updated line index of each old line; only kept lines are read
+    // through it.
+    let mut updated_index = vec![0usize; old_lines.len()];
+    let mut kept = 0usize;
+    for (i, _) in old_lines.iter().enumerate() {
+        updated_index[i] = kept;
+        if !deleted[i] {
+            kept += 1;
+        }
+    }
+    debug_assert_eq!(kept, updated_lines.len());
+
+    // The clean case: the agent has not changed the existing lines, so the
+    // run can still pass and the baseline moves with the removal. The last
+    // condition stops an agent's edit of an unterminated last line from being
+    // absorbed into the baseline.
+    let clean = baseline.is_some_and(|b| {
+        old.strip_prefix(b).is_some_and(|rest| {
+            b.is_empty() || b.ends_with('\n') || rest.is_empty() || rest.starts_with('\n')
+        })
+    });
+    let k = baseline.map_or(0, |b| b.split_inclusive('\n').count());
+    let new_baseline = baseline.map(|b| {
+        if clean {
+            let mut rebased = String::new();
+            let mut kept_before = 0usize;
+            for &was_deleted in deleted.iter().take(k.min(old_lines.len())) {
+                if was_deleted {
+                    continue;
+                }
+                rebased.push_str(updated_lines[kept_before]);
+                kept_before += 1;
+            }
+            rebased
+        } else {
+            // The agent already changed existing lines: the run is rejected
+            // either way, and the restore must still omit the removed task.
+            remove_text(b, id, running).unwrap_or_else(|_| b.to_string())
+        }
+    });
+
+    // The ledger: relocate each chunk in `old` and follow it into `updated`.
+    let search_from = if clean { k } else { 0 };
+    let baseline_lines = k.min(old_lines.len());
+    let mut claimed = vec![false; old_lines.len()];
+    let mut ledger: Vec<String> = Vec::with_capacity(injected.len());
+    for chunk in injected {
+        let body = chunk.strip_prefix('\n').unwrap_or(chunk.as_str());
+        let chunk_lines: Vec<&str> = body.split_inclusive('\n').collect();
+        let m = chunk_lines.len();
+        // The last match of the chunk's lines as consecutive unclaimed lines
+        // of `old`, searching from `search_from` on.
+        let mut found = None;
+        if m > 0 && old_lines.len() >= m {
+            for start in (search_from..=old_lines.len() - m).rev() {
+                if (0..m).all(|o| !claimed[start + o] && old_lines[start + o] == chunk_lines[o]) {
+                    found = Some(start);
+                    break;
+                }
+            }
+        }
+        if let Some(start) = found {
+            for o in 0..m {
+                claimed[start + o] = true;
+            }
+            // The corresponding surviving, possibly renumbered, lines of
+            // `updated`, each terminated.
+            let mut replacement = String::new();
+            for o in 0..m {
+                let i = start + o;
+                if deleted[i] {
+                    continue;
+                }
+                let line = updated_lines[updated_index[i]];
+                replacement.push_str(line);
+                if !line.ends_with('\n') {
+                    replacement.push('\n');
+                }
+            }
+            if replacement.is_empty() {
+                // None of the chunk's lines survived: drop it, so a restore
+                // does not bring the removed line back.
+                continue;
+            }
+            // A leading separator newline is kept only while the baseline it
+            // separated from still lacks its own trailing one.
+            let leading = chunk.starts_with('\n')
+                && new_baseline.as_deref().is_none_or(|b| !b.ends_with('\n'));
+            if leading {
+                ledger.push(format!("\n{replacement}"));
+            } else {
+                ledger.push(replacement);
+            }
+            continue;
+        }
+        // Not in the searched region. A chunk sitting in the baseline's
+        // region was injected before the run: it is part of the baseline, and
+        // keeping its old text would make a restore duplicate it after a
+        // renumber.
+        let in_baseline = m > 0
+            && baseline_lines >= m
+            && (0..=baseline_lines - m)
+                .any(|start| (0..m).all(|o| old_lines[start + o] == chunk_lines[o]));
+        if in_baseline {
+            continue;
+        }
+        // The removed task's own line, wherever the agent moved it: drop it.
+        let is_removed = chunk_lines.iter().any(|line| {
+            task::split_checkbox(line)
+                .and_then(|(_, rest)| split_id(rest))
+                .is_some_and(|(found, _, _)| found == id)
+        });
+        if is_removed {
+            continue;
+        }
+        // Found nowhere: the agent deleted the line, and a restore should
+        // bring it back.
+        ledger.push(chunk.clone());
+    }
+    (new_baseline, ledger)
 }
 
 /// The result of a pending-task edit (T1.1): the shared outcome of edit, remove, move, indent
@@ -2432,6 +2615,196 @@ mod tests {
             remove_text(text, "nope", None),
             Err(RemoveOutcome::NotFound)
         );
+    }
+
+    #[test]
+    fn remove_lines_returns_the_deletion_mask() {
+        let text = "# T\n\n## A\n- [ ] T1.1: x\n- [ ] T1.2: y\n";
+        let (updated, deleted) = remove_lines(text, "T1.1", None).unwrap();
+        assert_eq!(updated, "# T\n\n## A\n- [ ] T1.1: y\n");
+        assert_eq!(deleted, vec![false, false, false, true, false]);
+        // remove_text is the same operation without the mask.
+        assert_eq!(remove_text(text, "T1.1", None).unwrap(), updated);
+        // A pruned heading is deleted too, keeping the correspondence.
+        let text = "## A\n- [ ] T1.1: x\n## B\n- [ ] T2.1: y\n";
+        let (updated, deleted) = remove_lines(text, "T1.1", None).unwrap();
+        assert_eq!(updated, "## B\n- [ ] T2.1: y\n");
+        assert_eq!(deleted, vec![true, true, false, false]);
+    }
+
+    #[test]
+    fn rebase_moves_the_baseline_with_the_removal() {
+        // The agent appended under the last heading, which the removed task
+        // shared: the heading stays alive in the live file and so in the
+        // rebased baseline (replaying the removal on the baseline would prune
+        // it and fail the prefix check).
+        let baseline = "# Tasks\n\n## Last\n- [ ] T1.1: a\n";
+        let old = "# Tasks\n\n## Last\n- [ ] T1.1: a\n- [ ] D2.1: b\n";
+        let (updated, deleted) = remove_lines(old, "T1.1", None).unwrap();
+        let (new_baseline, ledger) =
+            rebase_removal(old, &updated, &deleted, "T1.1", None, Some(baseline), &[]);
+        assert_eq!(new_baseline.as_deref(), Some("# Tasks\n\n## Last\n"));
+        assert!(ledger.is_empty());
+        // The rebased baseline is a prefix of the live file, so the run's
+        // check still sees exactly the agent's append.
+        assert!(updated.starts_with(new_baseline.as_deref().unwrap()));
+    }
+
+    #[test]
+    fn rebase_keeps_the_removal_when_the_agent_edited_existing_lines() {
+        // The agent already ticked a line: the run is rejected either way,
+        // and the restore's baseline must still omit the removed task.
+        let baseline = "# Tasks\n- [ ] T1.1: a\n- [ ] T1.2: b\n";
+        let old = "# Tasks\n- [x] T1.1: a\n- [ ] T1.2: b\n- [ ] D2.1: c\n";
+        let (updated, deleted) = remove_lines(old, "T1.2", None).unwrap();
+        let (new_baseline, ledger) =
+            rebase_removal(old, &updated, &deleted, "T1.2", None, Some(baseline), &[]);
+        assert_eq!(new_baseline.as_deref(), Some("# Tasks\n- [ ] T1.1: a\n"));
+        assert!(ledger.is_empty());
+        // A removal the baseline does not contain leaves it unchanged.
+        let (new_baseline, _) =
+            rebase_removal(old, &updated, &deleted, "T9.9", None, Some(baseline), &[]);
+        assert_eq!(new_baseline.as_deref(), Some(baseline));
+    }
+
+    #[test]
+    fn rebase_follows_an_injected_chunk_into_its_renumbered_line() {
+        let baseline = "# Tasks\n- [ ] T1.1: a\n- [ ] T2.1: b\n- [ ] T3.1: c\n";
+        let old = "# Tasks\n- [ ] T1.1: a\n- [ ] T2.1: b\n- [ ] T3.1: c\n- [ ] T4.1: injected\n";
+        let chunk = "- [ ] T4.1: injected\n".to_string();
+        let (updated, deleted) = remove_lines(old, "T2.1", None).unwrap();
+        let (new_baseline, ledger) = rebase_removal(
+            old,
+            &updated,
+            &deleted,
+            "T2.1",
+            None,
+            Some(baseline),
+            &[chunk],
+        );
+        // The removed group shifts the later lines down, injected one included.
+        assert_eq!(
+            new_baseline.as_deref(),
+            Some("# Tasks\n- [ ] T1.1: a\n- [ ] T2.1: c\n")
+        );
+        assert_eq!(ledger, vec!["- [ ] T3.1: injected\n".to_string()]);
+    }
+
+    #[test]
+    fn rebase_drops_a_chunk_whose_line_is_gone() {
+        // The injected line itself was removed during the run: a restore must
+        // not bring it back.
+        let baseline = "# Tasks\n- [ ] T1.1: a\n";
+        let old = "# Tasks\n- [ ] T1.1: a\n- [ ] T2.1: injected\n";
+        let chunk = "- [ ] T2.1: injected\n".to_string();
+        let (updated, deleted) = remove_lines(old, "T2.1", None).unwrap();
+        let (new_baseline, ledger) = rebase_removal(
+            old,
+            &updated,
+            &deleted,
+            "T2.1",
+            None,
+            Some(baseline),
+            &[chunk],
+        );
+        assert_eq!(new_baseline.as_deref(), Some("# Tasks\n- [ ] T1.1: a\n"));
+        assert!(ledger.is_empty());
+
+        // Injected before the run, so inside the baseline's region: also
+        // dropped, or a restore would re-append the stale text.
+        let baseline = "# Tasks\n- [ ] T1.1: a\n- [ ] T2.1: early\n";
+        let chunk = "- [ ] T2.1: early\n".to_string();
+        let (updated, deleted) = remove_lines(baseline, "T2.1", None).unwrap();
+        let (new_baseline, ledger) = rebase_removal(
+            baseline,
+            &updated,
+            &deleted,
+            "T2.1",
+            None,
+            Some(baseline),
+            &[chunk],
+        );
+        assert_eq!(new_baseline.as_deref(), Some("# Tasks\n- [ ] T1.1: a\n"));
+        assert!(ledger.is_empty());
+
+        // A chunk carrying the removed id is dropped even when its old text
+        // is nowhere in the file (the agent rewrote the line).
+        let old = "# Tasks\n- [ ] T1.1: a\n- [ ] T2.1: rewritten\n";
+        let chunk = "- [ ] T2.1: original\n".to_string();
+        let (updated, deleted) = remove_lines(old, "T2.1", None).unwrap();
+        let (_, ledger) = rebase_removal(old, &updated, &deleted, "T2.1", None, None, &[chunk]);
+        assert!(ledger.is_empty());
+    }
+
+    #[test]
+    fn rebase_keeps_a_chunk_the_agent_deleted() {
+        // Found nowhere and not the removed id: the agent deleted the line,
+        // and a restore should bring it back.
+        let baseline = "# Tasks\n- [ ] T1.1: a\n";
+        let old = "# Tasks\n- [ ] T1.1: a\n- [ ] T2.1: b\n";
+        let chunk = "- [ ] T9.1: gone\n".to_string();
+        let (updated, deleted) = remove_lines(old, "T2.1", None).unwrap();
+        let (_, ledger) = rebase_removal(
+            old,
+            &updated,
+            &deleted,
+            "T2.1",
+            None,
+            Some(baseline),
+            std::slice::from_ref(&chunk),
+        );
+        assert_eq!(ledger, vec![chunk]);
+    }
+
+    #[test]
+    fn rebase_without_a_baseline_updates_only_the_ledger() {
+        let old = "# Tasks\n- [ ] T1.1: a\n- [ ] T2.1: injected\n";
+        let chunk = "- [ ] T2.1: injected\n".to_string();
+        let (updated, deleted) = remove_lines(old, "T2.1", None).unwrap();
+        let (new_baseline, ledger) =
+            rebase_removal(old, &updated, &deleted, "T2.1", None, None, &[chunk]);
+        assert_eq!(new_baseline, None);
+        assert!(ledger.is_empty());
+    }
+
+    #[test]
+    fn rebase_keeps_a_leading_newline_only_when_the_baseline_needs_it() {
+        // The baseline's unterminated last line gained its terminator from
+        // the injected chunk's separator; the rebased baseline ends in `\n`,
+        // so the separator is dropped.
+        let baseline = "# Tasks\n- [ ] T1.1: a";
+        let old = "# Tasks\n- [ ] T1.1: a\n- [ ] T2.1: x\n";
+        let chunk = "\n- [ ] T2.1: x\n".to_string();
+        let (updated, deleted) = remove_lines(old, "T1.1", None).unwrap();
+        let (new_baseline, ledger) = rebase_removal(
+            old,
+            &updated,
+            &deleted,
+            "T1.1",
+            None,
+            Some(baseline),
+            &[chunk],
+        );
+        assert_eq!(new_baseline.as_deref(), Some("# Tasks\n"));
+        assert_eq!(ledger, vec!["- [ ] T2.1: x\n".to_string()]);
+
+        // The agent edited an existing line, so the baseline is rebased by
+        // replay and stays unterminated: the separator is kept.
+        let baseline = "# Tasks\n- [ ] T1.1: a\n- [ ] T1.2: b";
+        let old = "# Tasks\n- [ ] T1.1: a\n- [ ] T1.2: B\n- [ ] T2.1: x\n";
+        let chunk = "\n- [ ] T2.1: x\n".to_string();
+        let (updated, deleted) = remove_lines(old, "T1.1", None).unwrap();
+        let (new_baseline, ledger) = rebase_removal(
+            old,
+            &updated,
+            &deleted,
+            "T1.1",
+            None,
+            Some(baseline),
+            &[chunk],
+        );
+        assert_eq!(new_baseline.as_deref(), Some("# Tasks\n- [ ] T1.1: b"));
+        assert_eq!(ledger, vec!["\n- [ ] T2.1: x\n".to_string()]);
     }
 
     #[test]

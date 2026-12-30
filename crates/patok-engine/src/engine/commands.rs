@@ -514,7 +514,11 @@ impl Engine {
     /// session's commit step `write_progress` reporting a missing line, a
     /// documented no-op warning. Other pending tasks may be renumbered and a
     /// `## ` heading left empty is pruned; the reconcile that follows picks
-    /// up the new ids. Errors are user-facing rejection reasons.
+    /// up the new ids. An accepted removal during a planner, queue-creation
+    /// or discovery run survives that run's post-session append check and any
+    /// restore -- the run's recorded baseline and injected-chunk ledger are
+    /// rebased by the removal -- while the agent's own changes to existing
+    /// lines are still rejected. Errors are user-facing rejection reasons.
     pub async fn remove_task(&self, id: &str) -> Result<(), String> {
         let id = id.trim();
         if id.is_empty() {
