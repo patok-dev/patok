@@ -406,6 +406,8 @@ where
                 .await
                 .context("could not request engine shutdown")?
                 .into_inner();
+            // R20.9: the engine accepted the soft stop, so one is really pending.
+            shutdown_accepted(app, shutdown_request::Scope::Soft);
             Ok(ShutdownFlow::Pending(
                 shutdown_request::Scope::Soft,
                 Box::new(stream),
@@ -421,18 +423,36 @@ where
         Action::Interrupt => {
             app.status = Some(interrupt_status(app));
             match request(shutdown_request::Scope::Now).await {
-                Ok(stream) => Ok(ShutdownFlow::Pending(
-                    shutdown_request::Scope::Now,
-                    Box::new(stream.into_inner()),
-                )),
+                Ok(stream) => {
+                    // R20.9: an accepted NOW stop replaces any pending soft stop.
+                    shutdown_accepted(app, shutdown_request::Scope::Now);
+                    Ok(ShutdownFlow::Pending(
+                        shutdown_request::Scope::Now,
+                        Box::new(stream.into_inner()),
+                    ))
+                }
                 Err(status) => {
                     app.status = Some(format!("interrupt failed: {}", status.message()));
+                    // R20.9: the buttons follow the stop that is really
+                    // pending -- a soft stop the failed interrupt did not
+                    // replace keeps its buttons, an in-flight NOW stop has none.
+                    app.run.stop_buttons =
+                        app.run.soft_stop_pending.then_some(StopButtons::SoftStop);
                     Ok(ShutdownFlow::Keep)
                 }
             }
         }
         _ => Ok(ShutdownFlow::Keep),
     }
+}
+
+/// Records an accepted shutdown request (R20.9): a SOFT accept means a soft
+/// stop is really pending from now on, a NOW accept replaces it. Its own
+/// function so the transition is unit-testable -- tonic's `Streaming` has no
+/// public constructor, so the Ok paths of [`run_shutdown_family`] cannot run
+/// in tests.
+fn shutdown_accepted(app: &mut App, scope: shutdown_request::Scope) {
+    app.run.soft_stop_pending = scope == shutdown_request::Scope::Soft;
 }
 
 /// Whether the shared submit dispatch consumed the action.
@@ -722,7 +742,9 @@ async fn event_loop(
                     // stop, so the loop continues with the next task; the
                     // pending SOFT shutdown stream delivers the cancelled
                     // Complete update that follows.
-                    Action::CancelSoftStop => cancel_soft_stop(client, app).await,
+                    Action::CancelSoftStop => {
+                        cancel_soft_stop(app, |command| client.submit_command(command)).await
+                    }
                     // The submit family (T144.1): the add-task dialog's
                     // Enter key -- and every mouse
                     // path that runs that key, the primary footer button's
@@ -840,7 +862,9 @@ async fn event_loop(
                     // Esc while a soft stop is pending, from the button bar's
                     // resume chip (T20.6): the same dispatch the key arm takes;
                     // the wildcard below would drop it silently.
-                    Action::CancelSoftStop => cancel_soft_stop(client, app).await,
+                    Action::CancelSoftStop => {
+                        cancel_soft_stop(app, |command| client.submit_command(command)).await
+                    }
                     Action::SaveTheme(theme) => save_theme(&mut shell_settings, app, theme),
                     action @ (Action::SubmitTasks(_)
                     | Action::InjectTask(_)
@@ -983,6 +1007,8 @@ pub fn shutdown_progress(
         // the shell stays open (a SOFT stop finishes the running task first,
         // a NOW interrupt cancels it).
         app.run.stopping = false;
+        // R20.9: no soft stop is pending anymore.
+        app.run.soft_stop_pending = false;
         // T20.6: the state's buttons are over with the state.
         app.run.stop_buttons = None;
     }
@@ -1036,23 +1062,35 @@ async fn run_discovery(client: &mut EngineClient<Channel>, app: &mut App) {
     .err();
 }
 
-/// Cancels a pending soft stop (Esc while one is pending). The app state was
+/// Cancels a pending soft stop (Esc while one is pending), generic over the
+/// submit RPC like [`change_task`] so tests pass fakes. The app state was
 /// already cleared optimistically by the key handler; a rejection (no soft
 /// stop pending, e.g. a NOW stop or restart in flight) or a transport failure
-/// puts it back -- the stop flag, its button-bar buttons (T20.6) and an error
-/// message: the stop is still in flight and its stream finishes the cleanup.
-async fn cancel_soft_stop(client: &mut EngineClient<Channel>, app: &mut App) {
-    if let Err(error) = crate::driver::submit(
-        |command| client.submit_command(command),
+/// puts the stop flag and an error message back, and the button-bar buttons
+/// follow the stop that is really pending (R20.9): a soft stop the cancel did
+/// not end keeps its buttons, an in-flight NOW stop gets none -- the stop is
+/// still in flight and its stream finishes the cleanup. On success the
+/// pending flag clears: the stop is really cancelled.
+async fn cancel_soft_stop<Req, Fut>(app: &mut App, submit: Req)
+where
+    Req: FnOnce(CommandRequest) -> Fut,
+    Fut: std::future::Future<Output = CommandCall>,
+{
+    match crate::driver::submit(
+        submit,
         command_request::Action::CancelSoftStop(CancelSoftStop {}),
         "cancel failed",
     )
     .await
     {
-        app.run.stopping = true;
-        // T20.6: the stop is still in flight, so its buttons return too.
-        app.run.stop_buttons = Some(StopButtons::SoftStop);
-        app.status = Some(error);
+        Ok(()) => app.run.soft_stop_pending = false,
+        Err(error) => {
+            app.run.stopping = true;
+            // R20.9: the buttons follow the real pending stop, not the key
+            // handler's optimistic clear.
+            app.run.stop_buttons = app.run.soft_stop_pending.then_some(StopButtons::SoftStop);
+            app.status = Some(error);
+        }
     }
 }
 
@@ -1222,8 +1260,9 @@ mod tests {
 
     use super::{
         Action, App, CommandCall, FrameFocus, Outcome, QueueRun, Schema, SettingsSubmit,
-        ShutdownCall, ShutdownFlow, SubmitFlow, change_profile, change_task, discover_models,
-        interrupt_status, research_queue, run_shutdown_family, run_submit_family, save_settings,
+        ShutdownCall, ShutdownFlow, StopButtons, SubmitFlow, cancel_soft_stop, change_profile,
+        change_task, discover_models, interrupt_status, research_queue, run_shutdown_family,
+        run_submit_family, save_settings, shutdown_accepted, shutdown_progress,
     };
     use super::{ModifyOtherKeys, shutdown_request};
     use crate::app::TaskChange;
@@ -1476,6 +1515,8 @@ mod tests {
             app.status.as_deref(),
             Some("interrupt failed: the engine is exiting")
         );
+        // R20.9: no soft stop was ever accepted, so no soft-stop buttons show.
+        assert_eq!(app.run.stop_buttons, None);
     }
 
     /// The interrupt status line is the true quit's stopping message while
@@ -1488,6 +1529,146 @@ mod tests {
             interrupt_status(&running()),
             "Interrupting -- the current task is cancelled and the app keeps running."
         );
+    }
+
+    /// A plain character key press, as `on_key` receives it.
+    fn key(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
+    }
+
+    /// R20.9: Esc during an in-flight NOW interrupt is rejected (no soft stop
+    /// is pending), and the failed cancel must not bring the soft-stop buttons
+    /// back -- the accepted NOW stop replaced the soft stop.
+    #[tokio::test]
+    async fn esc_during_a_now_interrupt_leaves_no_soft_stop_buttons() {
+        let mut app = running();
+        // The first q soft-stops; the engine accepts it.
+        assert_eq!(app.on_key(key('q')), Action::Quit);
+        shutdown_accepted(&mut app, shutdown_request::Scope::Soft);
+        assert!(app.run.soft_stop_pending);
+        // The second q interrupts; the engine accepts the NOW stop, which
+        // replaces the pending soft stop.
+        assert_eq!(app.on_key(key('q')), Action::Interrupt);
+        shutdown_accepted(&mut app, shutdown_request::Scope::Now);
+        assert!(!app.run.soft_stop_pending);
+        // Esc asks to cancel; the engine rejects it -- a NOW stop is in
+        // flight, no soft stop is pending.
+        assert_eq!(
+            app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+            Action::CancelSoftStop
+        );
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        cancel_soft_stop(
+            &mut app,
+            recording_submit(&commands, false, "no soft stop is pending"),
+        )
+        .await;
+        assert_eq!(
+            commands.lock().unwrap().as_slice(),
+            &[CommandRequest {
+                action: Some(command_request::Action::CancelSoftStop(
+                    patok_proto::CancelSoftStop {}
+                )),
+            }]
+        );
+        // The stop is still in flight, but it is the NOW stop: no buttons.
+        assert!(app.run.stopping);
+        assert_eq!(app.run.stop_buttons, None);
+        assert_eq!(app.status.as_deref(), Some("no soft stop is pending"));
+    }
+
+    /// R20.9: a failed interrupt during a pending soft stop leaves that stop
+    /// with its buttons -- the NOW request never replaced the soft stop.
+    #[tokio::test]
+    async fn a_failed_interrupt_keeps_the_pending_soft_stops_buttons() {
+        let mut app = running();
+        assert_eq!(app.on_key(key('q')), Action::Quit);
+        shutdown_accepted(&mut app, shutdown_request::Scope::Soft);
+        // The second q asks for a NOW interrupt; the key handler cleared the
+        // buttons optimistically, and the request fails.
+        assert_eq!(app.on_key(key('q')), Action::Interrupt);
+        assert_eq!(app.run.stop_buttons, None);
+        let scopes = Arc::new(Mutex::new(Vec::new()));
+        let flow = run_shutdown_family(
+            &mut app,
+            &Action::Interrupt,
+            failing_request(&scopes, "the engine is exiting"),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(flow, ShutdownFlow::Keep));
+        assert_eq!(*scopes.lock().unwrap(), vec![shutdown_request::Scope::Now]);
+        // The soft stop is still the real pending stop, so its buttons return.
+        assert!(app.run.stopping);
+        assert_eq!(app.run.stop_buttons, Some(StopButtons::SoftStop));
+        assert_eq!(
+            app.status.as_deref(),
+            Some("interrupt failed: the engine is exiting")
+        );
+    }
+
+    /// R20.9: a failed cancel of a real pending soft stop puts the stop flag
+    /// and the soft-stop buttons back.
+    #[tokio::test]
+    async fn a_failed_cancel_restores_the_real_pending_stops_buttons() {
+        let mut app = running();
+        assert_eq!(app.on_key(key('q')), Action::Quit);
+        shutdown_accepted(&mut app, shutdown_request::Scope::Soft);
+        assert_eq!(
+            app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+            Action::CancelSoftStop
+        );
+        // The key handler cleared the state optimistically; the cancel fails.
+        assert!(!app.run.stopping);
+        cancel_soft_stop(&mut app, failing_submit("gone")).await;
+        assert!(app.run.stopping);
+        assert_eq!(app.run.stop_buttons, Some(StopButtons::SoftStop));
+        assert!(
+            app.status
+                .as_deref()
+                .unwrap()
+                .starts_with("cancel failed: ")
+        );
+    }
+
+    /// R20.9: a successful cancel clears the pending flag -- the soft stop is
+    /// really cancelled.
+    #[tokio::test]
+    async fn a_successful_cancel_clears_the_pending_flag() {
+        let mut app = running();
+        assert_eq!(app.on_key(key('q')), Action::Quit);
+        shutdown_accepted(&mut app, shutdown_request::Scope::Soft);
+        assert!(app.run.soft_stop_pending);
+        assert_eq!(
+            app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+            Action::CancelSoftStop
+        );
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        cancel_soft_stop(&mut app, recording_submit(&commands, true, "")).await;
+        assert_eq!(commands.lock().unwrap().len(), 1);
+        assert!(!app.run.soft_stop_pending);
+        assert!(!app.run.stopping);
+        assert_eq!(app.run.stop_buttons, None);
+    }
+
+    /// R20.9: a Complete update through `shutdown_progress` clears the pending
+    /// flag -- the soft stop finished.
+    #[test]
+    fn a_completed_shutdown_clears_the_pending_flag() {
+        use patok_proto::{ShutdownUpdate, shutdown_update};
+
+        let mut app = running();
+        assert_eq!(app.on_key(key('q')), Action::Quit);
+        shutdown_accepted(&mut app, shutdown_request::Scope::Soft);
+        assert!(app.run.soft_stop_pending);
+        let update = ShutdownUpdate {
+            phase: shutdown_update::Phase::Complete as i32,
+            message: "Soft stop complete.".into(),
+        };
+        shutdown_progress(&mut app, shutdown_request::Scope::Soft, &update);
+        assert!(!app.run.soft_stop_pending);
+        assert!(!app.run.stopping);
+        assert_eq!(app.run.stop_buttons, None);
     }
 
     /// The model picker's discovery request (T8.1) carries the provider slug; a

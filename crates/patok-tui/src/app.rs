@@ -345,6 +345,11 @@ pub struct RunState {
     /// section 14, T20.6); `None` in every other state, including the idle
     /// quit and the interrupt that `stopping` also covers.
     pub stop_buttons: Option<StopButtons>,
+    /// The engine accepted this shell's soft stop, and it has not completed,
+    /// been cancelled or been replaced by an accepted NOW stop (R20.9). It
+    /// differs from `stopping`, which also covers the idle quit, interrupt
+    /// and restart: the soft-stop buttons show only while this flag is set.
+    pub soft_stop_pending: bool,
     /// The engine's active agent ("planner" during the plan stage, "builder" afterwards);
     /// announced by `AgentChanged` events and replayed with the recent events (T11.1).
     pub agent: String,
@@ -785,6 +790,7 @@ impl App {
                 discovering: false,
                 stopping: false,
                 stop_buttons: None,
+                soft_stop_pending: false,
                 agent: AgentRole::Builder.as_str().into(),
                 provider: snapshot.provider.clone(),
                 model: snapshot.model.clone(),
