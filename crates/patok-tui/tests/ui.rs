@@ -152,6 +152,87 @@ fn tasks_frame_title_counts_and_colours() {
     assert_title(&light, 1, 3, 2, resolved);
 }
 
+/// Renders `app` at 80x24 and returns the buffer with the task list's
+/// content rect, for cell-level row assertions.
+fn rendered_tasks(app: &App) -> (ratatui::buffer::Buffer, ratatui::layout::Rect) {
+    let buffer = draw_buffer(app);
+    (buffer, app.layout.task_rows.get())
+}
+
+/// The symbols of the content row `row`, one per column. Cell-level, because
+/// `draw` concatenates one symbol per cell and the cell following a wide
+/// character carries a padding space, so it cannot measure columns.
+fn row_cells(
+    buffer: &ratatui::buffer::Buffer,
+    content: ratatui::layout::Rect,
+    row: u16,
+) -> Vec<String> {
+    (0..content.width)
+        .map(|i| {
+            buffer[(content.x + i, content.y + row)]
+                .symbol()
+                .to_string()
+        })
+        .collect()
+}
+
+/// A task row whose text does not fit the frame ends in `…` (SPEC section
+/// 13, T18.3), measured in display columns so wide characters count double;
+/// a row that fits keeps its full text.
+#[test]
+fn long_task_rows_end_with_an_ellipsis() {
+    // A long ASCII description overflows the content rect, so the row fills
+    // every column and ends in the ellipsis on the last one.
+    let tasks = format!("- [ ] T1.1: {}\n- [ ] T1.2: short\n", "word ".repeat(40));
+    let app = support::app(&tasks, "", BTreeMap::new(), None);
+    let (buffer, content) = rendered_tasks(&app);
+    let cells = row_cells(&buffer, content, 0);
+    assert_eq!(cells.last().map(String::as_str), Some("…"), "{cells:?}");
+    // Every column is occupied: the kept text fills width - 1 columns.
+    let row: String = cells.concat();
+    assert_eq!(row.chars().count(), content.width as usize, "{row:?}");
+    // The border just past the content is intact: the row never spills.
+    assert_eq!(buffer[(content.x + content.width, content.y)].symbol(), "│");
+    // A short row that fits keeps its full text, with no ellipsis.
+    let cells = row_cells(&buffer, content, 1);
+    let row: String = cells.concat();
+    assert!(row.contains("○ T1.2  short"), "{row:?}");
+    assert!(!row.contains('…'), "{row:?}");
+}
+
+/// A wide character that would cross the row's width boundary is dropped
+/// whole, never halved (SPEC section 13, T18.3).
+#[test]
+fn a_wide_character_at_the_row_boundary_is_dropped_whole() {
+    // A long CJK description: each character is two columns wide, so the
+    // row keeps whole characters up to width - 1 columns and ends in the
+    // ellipsis without ever exceeding the content width.
+    let tasks = format!("- [ ] T1.1: {}\n", "你".repeat(100));
+    let app = support::app(&tasks, "", BTreeMap::new(), None);
+    let (buffer, content) = rendered_tasks(&app);
+    let cells = row_cells(&buffer, content, 0);
+    let ellipsis = cells
+        .iter()
+        .position(|c| c.as_str() == "…")
+        .expect("the row ends in an ellipsis");
+    // Everything after the ellipsis inside the frame is blank, and the
+    // border just past the content is intact: the row never spills.
+    assert!(
+        cells[ellipsis + 1..].iter().all(|c| c.trim().is_empty()),
+        "{cells:?}"
+    );
+    assert_eq!(buffer[(content.x + content.width, content.y)].symbol(), "│");
+    // The kept prefix is the 8-column mark and id plus whole two-column
+    // characters: (width - 1 - 8) / 2 of them, no more, so a character that
+    // would cross the boundary is dropped whole.
+    let kept = cells[..ellipsis]
+        .iter()
+        .filter(|c| c.as_str() == "你")
+        .count();
+    let expected = (content.width as usize).saturating_sub(9) / 2;
+    assert_eq!(kept, expected, "{cells:?}");
+}
+
 #[test]
 fn running_with_streamed_output() {
     let mut app = app();

@@ -5,6 +5,8 @@
 //! measurement uses ratatui's own grapheme iteration, so no new dependency
 //! is needed.
 
+use std::borrow::Cow;
+
 use ratatui::style::Style;
 use ratatui::text::Span;
 
@@ -89,6 +91,35 @@ pub(crate) fn wrap_words(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
+/// Shortens `text` to at most `width` columns, ending it in `…` when it does
+/// not fit (SPEC section 13, T18.3): a task row whose text is wider than the
+/// frame ends in an ellipsis instead of being cut off mid-word by the
+/// widget. The measurement is the same per-grapheme display width
+/// `wrap_words` uses, so wide (CJK) characters count double. Text that fits
+/// is returned borrowed, byte-identical; otherwise whole graphemes are kept
+/// up to `width - 1` columns and `…` is appended -- a wide character that
+/// would cross the boundary is dropped whole, never half-drawn. A width of
+/// zero gives an empty string.
+pub(crate) fn ellipsize(text: &str, width: usize) -> Cow<'_, str> {
+    if display_width(text) <= width {
+        return Cow::Borrowed(text);
+    }
+    if width == 0 {
+        return Cow::Owned(String::new());
+    }
+    let mut kept = String::new();
+    let mut used = 0usize;
+    for (symbol, symbol_width) in grapheme_widths(text) {
+        if used + symbol_width > width - 1 {
+            break;
+        }
+        kept.push_str(&symbol);
+        used += symbol_width;
+    }
+    kept.push('…');
+    Cow::Owned(kept)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,5 +189,46 @@ mod tests {
         // Every grapheme is wider than zero columns, so each takes its own
         // line and the wrap still terminates.
         assert_eq!(wrap_words("ab", 0), vec!["a", "b"]);
+    }
+
+    #[test]
+    fn ellipsize_returns_fitting_text_borrowed() {
+        // An exact fit and a comfortable fit both stay byte-identical, so
+        // fitting rows render exactly as before.
+        assert!(matches!(ellipsize("abc", 3), Cow::Borrowed("abc")));
+        assert!(matches!(ellipsize("abc", 10), Cow::Borrowed("abc")));
+        assert!(matches!(ellipsize("", 0), Cow::Borrowed("")));
+        assert!(matches!(ellipsize("你好", 4), Cow::Borrowed("你好")));
+    }
+
+    #[test]
+    fn ellipsize_one_column_over_ends_in_an_ellipsis() {
+        assert_eq!(ellipsize("abcd", 3), "ab…");
+        assert_eq!(ellipsize("abcde", 4), "abc…");
+        // The result never exceeds the width.
+        assert!(display_width(&ellipsize("abcdefghij", 4)) <= 4);
+    }
+
+    #[test]
+    fn ellipsize_drops_a_wide_character_whole() {
+        // Width 4 keeps three columns: "ab" fits, the two-column 你 would
+        // cross the boundary, so it is dropped whole rather than halved.
+        assert_eq!(ellipsize("ab你好", 4), "ab…");
+        // Width 5 keeps four columns, which "ab你" exactly fills.
+        assert_eq!(ellipsize("ab你好", 5), "ab你…");
+        assert!(display_width(&ellipsize("ab你好", 4)) <= 4);
+        assert!(display_width(&ellipsize("ab你好", 5)) <= 5);
+        // A wide character as the very first grapheme still leaves room for
+        // the ellipsis itself.
+        assert_eq!(ellipsize("你好", 1), "…");
+        assert_eq!(ellipsize("你好", 2), "…");
+        assert_eq!(ellipsize("你好", 3), "你…");
+    }
+
+    #[test]
+    fn ellipsize_handles_widths_zero_and_one() {
+        assert_eq!(ellipsize("abc", 0), "");
+        assert_eq!(ellipsize("abc", 1), "…");
+        assert_eq!(ellipsize("", 0), "");
     }
 }

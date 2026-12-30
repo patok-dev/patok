@@ -1,5 +1,7 @@
 //! The task list frame.
 
+use std::borrow::Cow;
+
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -10,6 +12,7 @@ use super::common::{
     collapsed_title_width, render_collapsed, render_hints_strip, selected_row_style,
     split_hints_row,
 };
+use super::text::ellipsize;
 use crate::app::App;
 use crate::view::FrameFocus;
 
@@ -160,10 +163,17 @@ pub(super) fn render_tasks(frame: &mut Frame, app: &App, area: Rect, collapsed: 
             } else {
                 style
             };
-            ListItem::new(Line::styled(
-                format!("{mark} {}  {}", task.id, task.description),
-                style,
-            ))
+            // A row whose text is wider than the frame ends in an ellipsis
+            // (SPEC section 13, T18.3) instead of being cut off mid-word by
+            // the list widget; the width is measured in display columns, so
+            // wide characters count double. The reader still shows the full
+            // text. A row that fits keeps its original string untouched.
+            let text = format!("{mark} {}  {}", task.id, task.description);
+            let row = match ellipsize(&text, usize::from(content.width)) {
+                Cow::Borrowed(_) => text,
+                Cow::Owned(short) => short,
+            };
+            ListItem::new(Line::styled(row, style))
         })
         .collect();
     frame.render_widget(block, area);
