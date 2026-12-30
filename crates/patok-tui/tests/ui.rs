@@ -1037,6 +1037,83 @@ fn tabbing_to_the_compact_message_line_opens_it() {
     assert_eq!(app.layout.tasks_area.get().height, 1);
 }
 
+/// A frame left with a single row is drawn as its collapsed line whatever
+/// the layout focus says (T20.3/T20.4): with the message frame focused both
+/// the output and the task frames get one row each, and neither may render
+/// as a bordered block squashed into that row -- the full task path would
+/// also rewrite the stored follow position, so the task list's scrolled view
+/// must survive the opened message untouched.
+#[test]
+fn one_row_frames_draw_as_collapsed_lines_and_keep_the_task_view() {
+    // A queue long enough to scroll at 80x24.
+    let mut queue = String::new();
+    for n in 1..=40 {
+        queue.push_str(&format!("- [ ] T9.{n}: pending thing {n}\n"));
+    }
+    let mut app = support::app(&queue, "", BTreeMap::new(), None);
+    // The task list's content rows as drawn, for the view comparisons.
+    let visible_rows = |app: &App| {
+        let buffer = draw_buffer_of(app, 80, 24);
+        let content = app.layout.task_rows.get();
+        (content.y..content.bottom())
+            .map(|y| {
+                (content.x..content.right())
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+    };
+    // The drawn row at `area`'s line must be the collapsed rule line, not a
+    // squashed bordered block.
+    let check_line = |app: &App, area: ratatui::layout::Rect, arrow: &str| {
+        let screen = draw(app, 80, 24);
+        let line = screen.lines().nth(usize::from(area.y)).unwrap();
+        assert!(line.starts_with("─ "), "{line:?}");
+        assert!(line.ends_with(&format!("─ [ {arrow} ] ─")), "{line:?}");
+        assert!(!line.contains('┌') && !line.contains('│'), "{line:?}");
+    };
+    // No message, the task list focused: scroll the cursor down the queue.
+    draw(&app, 80, 24);
+    for _ in 0..15 {
+        press(&mut app, KeyCode::Down);
+    }
+    draw(&app, 80, 24);
+    let follow = app.layout.task_follow.get();
+    let rows = visible_rows(&app);
+    assert!(follow > 0, "the list scrolled: follow = {follow}");
+
+    // The focused message takes all the free rows, leaving one row each for
+    // the output and task frames, with the layout focus on the task list.
+    app.status = Some(LONG_MESSAGE.into());
+    app.focus = FrameFocus::Message;
+    app.message_return = FrameFocus::Tasks;
+    draw(&app, 80, 24);
+    let output = app.layout.output_area.get();
+    let tasks = app.layout.tasks_area.get();
+    assert_eq!(output.height, 1, "{output:?}");
+    assert_eq!(tasks.height, 1, "{tasks:?}");
+    check_line(&app, output, "↓");
+    check_line(&app, tasks, "↑");
+
+    // The same one-row split with the layout focus on the output frame.
+    app.message_return = FrameFocus::Output;
+    draw(&app, 80, 24);
+    let output = app.layout.output_area.get();
+    let tasks = app.layout.tasks_area.get();
+    assert_eq!(output.height, 1, "{output:?}");
+    assert_eq!(tasks.height, 1, "{tasks:?}");
+    check_line(&app, output, "↓");
+    check_line(&app, tasks, "↑");
+
+    // Closing the message restores the task list's exact view: the collapsed
+    // draws moved neither the follow position nor the visible rows.
+    app.status = None;
+    app.focus = FrameFocus::Tasks;
+    draw(&app, 80, 24);
+    assert_eq!(app.layout.task_follow.get(), follow);
+    assert_eq!(visible_rows(&app), rows);
+}
+
 /// The `[x]` button on the compact line hides the message and changes no
 /// other state (SPEC section 14, T20.4) -- the focus stays where it was.
 #[test]

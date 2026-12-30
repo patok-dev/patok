@@ -161,18 +161,20 @@ pub fn render(frame: &mut Frame, app: &App) {
     let [output, tasks] = Layout::vertical(split_frames(layout_focus, collapse)).areas(frames);
     app.layout.output_area.set(output);
     app.layout.tasks_area.set(tasks);
-    let line_only = collapse;
+    // A bordered block cannot be drawn in one row, and the full task path
+    // would move the stored follow position, so a frame left with a single
+    // row is drawn as its collapsed line whatever the layout focus says.
     render_output(
         frame,
         app,
         output,
-        line_only && layout_focus == FrameFocus::Tasks,
+        (collapse && layout_focus == FrameFocus::Tasks) || output.height <= 1,
     );
     render_tasks(
         frame,
         app,
         tasks,
-        line_only && layout_focus == FrameFocus::Output,
+        (collapse && layout_focus == FrameFocus::Output) || tasks.height <= 1,
     );
     if message_h > 0 {
         render_message(frame, app, message);
