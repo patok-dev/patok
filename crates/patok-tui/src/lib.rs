@@ -44,7 +44,8 @@ pub use status::{DaemonStatus, RunState, StatusStream, StatusUpdate, TaskProgres
 // self dev-dependency in Cargo.toml.
 #[cfg(any(test, feature = "test-support"))]
 pub use app::{
-    Action, App, DialogKind, MenuChoice, QueueRun, SOFT_STOP_PENDING, TaskChange, menu_entries,
+    Action, App, DialogKind, MenuChoice, QueueRun, SOFT_STOP_PENDING, StopButtons, TaskChange,
+    menu_entries,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use hit::{
@@ -65,7 +66,7 @@ pub use patok_core::output::{finished_line, human_duration, started_line};
 #[cfg(any(test, feature = "test-support"))]
 pub use pipeline::{RailDetail, TileId, rail_detail, rail_tile_rects};
 #[cfg(any(test, feature = "test-support"))]
-pub use run::{restart, save_theme, shutdown_progress};
+pub use run::{restart, restart_with_input, save_theme, shutdown_progress};
 #[cfg(any(test, feature = "test-support"))]
 pub use settings::{ShellSettings, to_proto};
 #[cfg(any(test, feature = "test-support"))]

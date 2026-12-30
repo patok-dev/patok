@@ -2738,13 +2738,15 @@ fn second_q_interrupts_the_soft_stop() {
 
     assert_eq!(app.on_key(key('q')), Action::Quit);
     assert!(app.run.stopping);
+    // T20.6: the message says only what is happening; the keys that act on
+    // the pending stop are button-bar buttons, not instructions in the text.
+    assert_eq!(app.run.stop_buttons, Some(patok_tui::StopButtons::SoftStop));
     let status = app.status.as_deref().unwrap();
     assert!(status.contains("stops after the current task"));
-    assert!(status.contains("press Esc"));
-    assert!(status.contains("q to cancel the current task"));
-    assert!(status.contains("[d] detach instead"));
+    assert!(status.contains("the app keeps running"));
 
     assert_eq!(app.on_key(key('q')), Action::Interrupt);
+    assert_eq!(app.run.stop_buttons, None);
     // Every other key stays swallowed while stopping.
     assert_eq!(app.on_key(key('a')), Action::None);
     assert_eq!(

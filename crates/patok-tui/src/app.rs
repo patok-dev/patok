@@ -216,9 +216,26 @@ pub fn menu_entries(running: bool) -> Vec<MenuChoice> {
 }
 
 /// The status shown while a soft stop is pending (the first `q` or the stop
-/// dialog's soft-stop choice, before the running task finishes): it names the
-/// two keys that act on the pending stop.
-pub const SOFT_STOP_PENDING: &str = "Soft stop requested -- the build stops after the current task and the app keeps running; press Esc to cancel the stop or q to cancel the current task now. [d] detach instead";
+/// dialog's soft-stop choice, before the running task finishes). It says only
+/// what is happening: the keys that act on the pending stop are clickable
+/// buttons in the button bar while the state lasts (SPEC section 14, T20.6),
+/// not instructions inside the message.
+pub const SOFT_STOP_PENDING: &str =
+    "Soft stop requested -- the build stops after the current task; the app keeps running.";
+
+/// Which state's buttons the button bar shows while a stop-family state lasts
+/// (SPEC section 14, T20.6). `run.stopping` also covers the idle quit and the
+/// interrupt, whose messages carry no buttons, so the buttons need their own
+/// state field: it is set when the state starts and cleared when it ends,
+/// independent of the message (which `[x]` can hide while the state lasts).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopButtons {
+    /// A soft stop is pending: the bar shows `Esc resume`, `q interrupt` and
+    /// `d detach`.
+    SoftStop,
+    /// An engine restart is in flight: the bar shows `d detach`.
+    Restart,
+}
 
 /// Which modal the shared dialog input drives: the modals are the
 /// same input box -- same styling, same cursor and multi-line editing, same
@@ -316,6 +333,10 @@ pub struct RunState {
     /// A discovery round is running.
     pub discovering: bool,
     pub stopping: bool,
+    /// The button-bar buttons shown while a stop-family state lasts (SPEC
+    /// section 14, T20.6); `None` in every other state, including the idle
+    /// quit and the interrupt that `stopping` also covers.
+    pub stop_buttons: Option<StopButtons>,
     /// The engine's active agent ("planner" during the plan stage, "builder" afterwards);
     /// announced by `AgentChanged` events and replayed with the recent events (T11.1).
     pub agent: String,
@@ -490,6 +511,24 @@ pub struct LayoutCache {
     /// records -- a pair dropped for width, any other engine state --
     /// contains no real position, so a click misses naturally.
     pub stop_chip: Cell<Rect>,
+    /// The status bar's soft-stop Esc resume chip rect at the last render
+    /// (SPEC section 14, T20.6); a left click on it runs the Esc key's action
+    /// while a soft stop is pending -- it cancels the stop. The zero rect a
+    /// chipless render records -- any state but a pending soft stop -- contains
+    /// no real position, so a click misses naturally.
+    pub resume_chip: Cell<Rect>,
+    /// The status bar's soft-stop q interrupt chip rect at the last render
+    /// (SPEC section 14, T20.6); a left click on it runs the q key's action
+    /// while a soft stop is pending -- a second q interrupts the run. The zero
+    /// rect a chipless render records contains no real position, so a click
+    /// misses naturally.
+    pub interrupt_chip: Cell<Rect>,
+    /// The status bar's detach chip rect at the last render (SPEC section 14,
+    /// T20.6); a left click on it runs the d key's action while a soft stop is
+    /// pending or an engine restart is in flight -- it detaches the shell. The
+    /// zero rect a chipless render records contains no real position, so a
+    /// click misses naturally.
+    pub detach_chip: Cell<Rect>,
     /// The rail's rect at the last render.
     pub pipeline_area: Cell<Rect>,
     /// The whole screen's rect at the last render; the terminal modal sizes
@@ -737,6 +776,7 @@ impl App {
                 planning: false,
                 discovering: false,
                 stopping: false,
+                stop_buttons: None,
                 agent: AgentRole::Builder.as_str().into(),
                 provider: snapshot.provider.clone(),
                 model: snapshot.model.clone(),

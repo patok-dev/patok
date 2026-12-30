@@ -930,6 +930,88 @@ async fn restart_stops_the_engine_spawns_a_fresh_one_and_reattaches() {
         .unwrap();
 }
 
+/// T20.6: the restart reads input while it drains the soft stop, so its
+/// detach button works -- a ready `d` press detaches before the spawn, and
+/// the spawner (which panics) is never called.
+#[tokio::test]
+async fn restart_with_input_detaches_on_d_without_spawning() {
+    use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+    use futures::{FutureExt, StreamExt};
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    let setup = setup();
+    std::fs::write(
+        setup.config.project_dir.join("TASKS.md"),
+        "- [ ] T1.1: add hello\n",
+    )
+    .unwrap();
+    let socket = setup.config.socket_path();
+    let engine = Engine::new(setup.config.clone(), Arc::new(MockProvider::new(vec![])));
+    let server = tokio::spawn(patok_engine::serve(engine));
+
+    let mut client = connect_retrying(&socket).await;
+    let mut updates = client
+        .attach(AttachRequest::default())
+        .await
+        .unwrap()
+        .into_inner();
+    let (version, snapshot) = snapshot_of(updates.message().await.unwrap().unwrap());
+    let mut app = patok_tui::App::new(snapshot, version);
+    app.check_version("0.0.0-older-shell");
+    assert!(app.version_mismatch);
+    // The `r` arm's state: the restart message and its detach button.
+    assert_eq!(
+        app.on_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE)),
+        patok_tui::Action::Restart
+    );
+    assert_eq!(app.run.stop_buttons, Some(patok_tui::StopButtons::Restart));
+
+    // A spawner that panics: the detach must happen before the spawn.
+    let spawn: patok_tui::Spawner = Arc::new(|| {
+        async move { panic!("the spawner must not run: the detach comes first") }.boxed()
+    });
+
+    // The input: one ready `d` press, then pending forever.
+    let input = futures::stream::iter(vec![Ok::<_, std::io::Error>(Event::Key(KeyEvent::new(
+        KeyCode::Char('d'),
+        KeyModifiers::NONE,
+    )))])
+    .chain(futures::stream::pending());
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 14)).unwrap();
+    let detached = tokio::time::timeout(
+        Duration::from_secs(20),
+        patok_tui::restart_with_input(
+            &mut terminal,
+            &mut app,
+            &mut client,
+            &mut updates,
+            &spawn,
+            input,
+        ),
+    )
+    .await
+    .expect("restart_with_input finishes")
+    .expect("restart_with_input succeeds");
+    assert!(detached, "the d key detaches during the soft drain");
+
+    // The engine is still ours to stop: the soft stop never finished.
+    let mut progress = client
+        .shutdown(ShutdownRequest {
+            scope: shutdown_request::Scope::Now as i32,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    while progress.message().await.unwrap().is_some() {}
+    tokio::time::timeout(Duration::from_secs(10), server)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
 #[tokio::test]
 async fn adding_tasks_through_the_dialog_shows_planner_output_and_the_new_tasks() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};

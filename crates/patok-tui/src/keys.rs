@@ -7,7 +7,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use patok_core::event::Phase;
 
-use crate::app::{Action, App, SOFT_STOP_PENDING, TaskChange};
+use crate::app::{Action, App, SOFT_STOP_PENDING, StopButtons, TaskChange};
 use crate::modal::{Modal, ModalLayer};
 use crate::view::FrameFocus;
 
@@ -76,7 +76,8 @@ impl App {
         }
         match key.code {
             // The task list's delete key (T4.2): only the focused Tasks frame deletes, and a
-            // pending soft stop (whose status line offers `[d] detach`) keeps `d` as detach.
+            // pending soft stop (whose button bar offers a `d detach` button, T20.6) keeps `d`
+            // as detach.
             // It opens the delete confirmation (T7.2); the dialog's Enter deletes.
             KeyCode::Char('d')
                 if !ctrl && self.focus == FrameFocus::Tasks && !self.run.stopping =>
@@ -149,12 +150,17 @@ impl App {
             KeyCode::Char(' ') if !ctrl && self.focus == FrameFocus::Tasks => self.open_reader(),
             _ if self.run.stopping => match key.code {
                 // A second q interrupts: the current task is cancelled and the
-                // loop stops, but the app keeps running.
-                KeyCode::Char('q') => Action::Interrupt,
+                // loop stops, but the app keeps running. The soft-stop
+                // buttons' state is over with the pending stop (T20.6).
+                KeyCode::Char('q') => {
+                    self.run.stop_buttons = None;
+                    Action::Interrupt
+                }
                 // Esc cancels a pending soft stop: the loop continues with the
                 // next task once the running one finishes.
                 KeyCode::Esc => {
                     self.run.stopping = false;
+                    self.run.stop_buttons = None;
                     self.status = Some("Soft stop cancelled -- the build continues.".into());
                     Action::CancelSoftStop
                 }
@@ -163,10 +169,11 @@ impl App {
             KeyCode::Char('q') => self.quit_action(),
             KeyCode::Char('r') if self.version_mismatch => {
                 self.run.stopping = true;
-                self.status = Some(
-                    "Restarting the engine -- it finishes the current task first. [d] detach instead"
-                        .into(),
-                );
+                // T20.6: the restart's detach button shows while the restart
+                // lasts; the message says only what is happening.
+                self.run.stop_buttons = Some(StopButtons::Restart);
+                self.status =
+                    Some("Restarting the engine -- it finishes the current task first.".into());
                 Action::Restart
             }
             // Esc while a build, planner or discovery run is active opens
@@ -244,10 +251,15 @@ impl App {
     /// so that branch serves the menu's path, where no guard runs first.
     pub(crate) fn quit_action(&mut self) -> Action {
         if self.run.stopping {
+            // The menu's path into the second q: the pending stop's buttons
+            // are over with it (T20.6).
+            self.run.stop_buttons = None;
             return Action::Interrupt;
         }
         self.run.stopping = true;
         if self.run.phase == Phase::Running || self.run.planning || self.run.discovering {
+            // T20.6: the soft-stop buttons show while the stop is pending.
+            self.run.stop_buttons = Some(StopButtons::SoftStop);
             self.status = Some(SOFT_STOP_PENDING.into());
             Action::Quit
         } else {

@@ -5,11 +5,11 @@
 //! modal stack swallows every event first; the modals' own mouse handling
 //! lives in `modal`.
 
-use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use patok_core::event::Phase;
 use ratatui::layout::{Position, Rect};
 
-use crate::app::{Action, App};
+use crate::app::{Action, App, StopButtons};
 use crate::hit::{chip_clicked, frame_at, left_click_in};
 use crate::modal::ModalLayer;
 use crate::view::FrameFocus;
@@ -90,7 +90,11 @@ impl App {
     /// interactive chips runs the action its key triggers -- the m menu chip
     /// opens the m menu (T133.1), the idle Enter chip starts the build loop,
     /// bootstraps the queue (NeedsQueue) or runs a discovery round,
-    /// and the running Esc stop chip opens the stop dialog (T134.1) -- and a
+    /// and the running Esc stop chip opens the stop dialog (T134.1) -- and
+    /// while a soft stop is pending or an engine restart is in flight the
+    /// state's buttons join them (SPEC section 14, T20.6): the soft stop's
+    /// Esc resume, q interrupt and d detach chips and the restart's d detach
+    /// chip each run their key through the key path -- and a
     /// wheel step scrolls the frame the pointer is over, one line per step,
     /// without moving the focus. A left click on a frame's scroll bar
     /// (T19.1) -- the bar on its right border column while the content
@@ -181,6 +185,31 @@ impl App {
                     // the dialog keeps the message (T20.5), like the key.
                     self.open_stop();
                     Action::None
+                } else if chip_clicked(&mouse, self.layout.resume_chip.get())
+                    && self.run.stop_buttons == Some(StopButtons::SoftStop)
+                {
+                    // The soft-stop state's Esc resume button (SPEC section
+                    // 14, T20.6): the Esc key's mouse alias -- the click runs
+                    // the key through the key path, so the state change and
+                    // the action match the key exactly. The state guard keeps
+                    // a stale rect inert outside the pending soft stop.
+                    self.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+                } else if chip_clicked(&mouse, self.layout.interrupt_chip.get())
+                    && self.run.stop_buttons == Some(StopButtons::SoftStop)
+                {
+                    // The soft-stop state's q interrupt button (T20.6): the
+                    // second q's mouse alias, run through the key path like
+                    // the resume button.
+                    self.on_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE))
+                } else if chip_clicked(&mouse, self.layout.detach_chip.get())
+                    && self.run.stop_buttons.is_some()
+                {
+                    // The state's d detach button (T20.6): the d key's mouse
+                    // alias, run through the key path. During a restart the
+                    // event loop is inside `restart_with_input`, which hit-
+                    // tests this same rect itself, so this branch serves the
+                    // pending soft stop in the main loop.
+                    self.on_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE))
                 } else if left_click_in(&mouse, self.layout.message_close.get()) {
                     // The message frame's [x] button (SPEC section 14,
                     // T20.2): a mouse button, not a key binding. It only

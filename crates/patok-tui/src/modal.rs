@@ -14,7 +14,9 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 
 use crate::agents::{open_role_dialog, role_dialog_key, role_dialog_mouse};
-use crate::app::{Action, App, DialogKind, MenuChoice, SOFT_STOP_PENDING, menu_entries};
+use crate::app::{
+    Action, App, DialogKind, MenuChoice, SOFT_STOP_PENDING, StopButtons, menu_entries,
+};
 use crate::choice::{ChoiceKey, ChoiceMouse, choice_area, choice_key, choice_mouse};
 use crate::hit::{
     chip_clicked, close_clicked, footer_button_code, left_click_in, menu_row_at, settings_row_at,
@@ -928,11 +930,16 @@ fn stop_key(app: &mut App, key: KeyEvent) -> Action {
             return match STOP_CHOICES[index] {
                 StopChoice::SoftStop => {
                     app.run.stopping = true;
+                    // T20.6: the soft-stop buttons show while the stop is
+                    // pending.
+                    app.run.stop_buttons = Some(StopButtons::SoftStop);
                     app.status = Some(SOFT_STOP_PENDING.into());
                     Action::Quit
                 }
                 StopChoice::Interrupt => {
                     app.run.stopping = true;
+                    // T20.6: no state buttons for an interrupt.
+                    app.run.stop_buttons = None;
                     app.status = Some(
                         "Interrupting -- the current task is cancelled and the app keeps running."
                             .into(),

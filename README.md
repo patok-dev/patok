@@ -41,7 +41,10 @@ open, nothing is forwarded to the child, and Tab switches between the Tasks,
 agent output and -- while one shows -- Message frames. `Ctrl+]` and `[ x ]` still end the session.
 Restarting the engine after a version mismatch (`r`) is not a close path: the
 session moves into the fresh app, still minimized, or keeps its final screen
-if the CLI has already exited.
+if the CLI has already exited. While the restart runs, the message frame says
+only that the engine is restarting, and the button bar carries a clickable
+`[ d ] detach` button for as long as the restart's soft-stop phase lasts;
+`d` and Ctrl+C keep working and leave the shell right away.
 
 patok does not answer or pre-seed a provider's trust or first-run prompts and
 never edits its config (for example `~/.claude.json`): answer them yourself in
@@ -482,6 +485,15 @@ stays until it is hidden, replaced, or what it describes ends.
 The text wraps to the frame width. Unfocused, the frame shows at most 3 text
 lines and ends the last one in `…` when there is more. The button bar below
 always keeps its buttons, with or without a message.
+
+While a soft stop is pending or an engine restart is in flight, the message
+says only what is happening -- the key instructions move out of the text into
+the button bar, which shows the state's own buttons for as long as the state
+lasts: a pending soft stop shows clickable `[ Esc ] resume`, `[ q ] interrupt`
+and `[ d ] detach` buttons, an engine restart shows `[ d ] detach`. The keys
+keep working exactly as the buttons do, and the buttons disappear when the
+state ends -- the stop is cancelled or completes, or the restart moves past
+its soft-stop phase.
 
 The frame's top-right corner carries a clickable `[x]` button -- a mouse
 button, not a key binding. It only hides the message and changes no other

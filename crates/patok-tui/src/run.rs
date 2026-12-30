@@ -6,9 +6,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow};
-use crossterm::event::{Event as TermEvent, EventStream};
-use futures::StreamExt;
+use crossterm::event::{Event as TermEvent, EventStream, KeyCode, KeyEventKind, KeyModifiers};
 use futures::future::BoxFuture;
+use futures::{Stream, StreamExt};
 use patok_config::{SettingValue, Theme as ThemeKey};
 use patok_core::event::Snapshot;
 use patok_core::settings::ProfileAction;
@@ -25,9 +25,10 @@ use ratatui::{DefaultTerminal, Terminal};
 use tonic::Streaming;
 use tonic::transport::Channel;
 
-use crate::app::{Action, App, QueueRun, TaskChange};
+use crate::app::{Action, App, QueueRun, StopButtons, TaskChange};
 use crate::driver::CommandCall;
 use crate::driver::Update;
+use crate::hit::{chip_clicked, left_click_in};
 use crate::interactive::PtyEvent;
 use crate::overlay::Schema;
 use crate::settings::{ShellSettings, to_proto};
@@ -171,6 +172,11 @@ pub(crate) async fn attach(
 }
 
 /// The restart command: soft-stop handshake, fresh engine, reattach. The shell stays open.
+/// This is [`restart_with_input`] with no input source, so the drain below
+/// never sees a key and the restart always runs to completion. It exists only
+/// on the test surface (like its re-export in `lib.rs`): the event loop calls
+/// [`restart_with_input`] directly, with the key stream as the input.
+#[cfg(any(test, feature = "test-support"))]
 pub async fn restart<B: Backend>(
     terminal: &mut Terminal<B>,
     app: &mut App,
@@ -181,6 +187,41 @@ pub async fn restart<B: Backend>(
 where
     B::Error: Send + Sync + 'static,
 {
+    restart_with_input(
+        terminal,
+        app,
+        client,
+        updates,
+        spawn,
+        futures::stream::pending(),
+    )
+    .await?;
+    Ok(())
+}
+
+/// The restart command that reads input while it drains the soft stop (SPEC
+/// section 14, T20.6). The event loop awaits the restart inline, so without
+/// reading input here the button bar's detach button -- and the `d` key --
+/// would be dead for the whole restart. Returns `Ok(true)` when the input
+/// asked to detach -- a non-release `d` without Ctrl, Ctrl+C, a click on the
+/// detach chip, or a closed or errored input stream, matching the main loop --
+/// and `Ok(false)` when the restart ran to completion.
+pub async fn restart_with_input<B: Backend, S>(
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+    client: &mut EngineClient<Channel>,
+    updates: &mut Streaming<patok_proto::EngineUpdate>,
+    spawn: &Spawner,
+    mut input: S,
+) -> anyhow::Result<bool>
+where
+    B::Error: Send + Sync + 'static,
+    S: Stream<Item = std::io::Result<TermEvent>> + Unpin,
+{
+    // Draw once before the first request: the drains below only redraw on
+    // progress updates and input events, so the restart message the `r` arm
+    // set -- with its detach button -- would never show without this draw.
+    terminal.draw(|frame| ui::render(frame, app))?;
     // A SOFT stop only winds the build loop down (the engine keeps serving), so a
     // second, NOW shutdown makes the old process actually exit before the fresh
     // one binds the socket. Nothing runs anymore at that point, so the NOW stop
@@ -196,13 +237,76 @@ where
         // The drain draws render with a fresh clock, so the timer does not sit on
         // the stale tick from before the restart.
         app.clock.now.set(Instant::now());
-        while let Some(update) = progress
-            .message()
-            .await
-            .context("lost the engine connection while restarting")?
-        {
-            app.status = Some(update.message);
-            terminal.draw(|frame| ui::render(frame, app))?;
+        if scope == shutdown_request::Scope::Soft {
+            // The soft drain listens to input as well as the progress stream
+            // (biased: input first), redrawing after each event, so the detach
+            // button and the `d` key work while the restart lasts. Only the
+            // soft drain reads input: the Now stop lands while the engine is
+            // idle and finishes immediately.
+            loop {
+                tokio::select! {
+                    biased;
+                    event = input.next() => match event {
+                        Some(Ok(TermEvent::Key(key))) => {
+                            let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+                            if key.kind != KeyEventKind::Release
+                                && ((key.code == KeyCode::Char('d') && !ctrl)
+                                    || (key.code == KeyCode::Char('c') && ctrl))
+                            {
+                                return Ok(true);
+                            }
+                            // Every other key is dropped: the fresh app the
+                            // restart builds starts empty, so keys pressed
+                            // during the restart are no longer replayed into
+                            // it.
+                            terminal.draw(|frame| ui::render(frame, app))?;
+                        }
+                        Some(Ok(TermEvent::Mouse(mouse))) => {
+                            if chip_clicked(&mouse, app.layout.detach_chip.get()) {
+                                return Ok(true);
+                            }
+                            if left_click_in(&mouse, app.layout.message_close.get()) {
+                                // The message frame's [x] button: it only hides
+                                // the message and changes no other state, like
+                                // in the main loop.
+                                app.status = None;
+                            }
+                            terminal.draw(|frame| ui::render(frame, app))?;
+                        }
+                        Some(Ok(_)) => {
+                            // Pastes, resizes and focus events are dropped like
+                            // the other keys; the redraw picks up a resize.
+                            terminal.draw(|frame| ui::render(frame, app))?;
+                        }
+                        // A closed or errored input stream detaches too,
+                        // matching the main loop's key arm.
+                        Some(Err(_)) | None => return Ok(true),
+                    },
+                    update = progress.message() => match update {
+                        Ok(Some(update)) => {
+                            app.status = Some(update.message);
+                            terminal.draw(|frame| ui::render(frame, app))?;
+                        }
+                        Ok(None) => break,
+                        Err(status) => {
+                            return Err(status)
+                                .context("lost the engine connection while restarting");
+                        }
+                    },
+                }
+            }
+            // The soft stop finished: the restart's detach button disappears
+            // before the Now stop and the spawn (T20.6).
+            app.run.stop_buttons = None;
+        } else {
+            while let Some(update) = progress
+                .message()
+                .await
+                .context("lost the engine connection while restarting")?
+            {
+                app.status = Some(update.message);
+                terminal.draw(|frame| ui::render(frame, app))?;
+            }
         }
     }
     app.status = Some("Starting a fresh engine...".into());
@@ -220,7 +324,7 @@ where
     // The fresh engine may see a different project state; rescan before drawing.
     let dir = std::path::PathBuf::from(app.project.clone());
     app.project_status = probe_status(&dir).await;
-    Ok(())
+    Ok(false)
 }
 
 /// Scans the project's files off the render path; a failed scan leaves whatever
@@ -624,7 +728,16 @@ async fn event_loop(
                         .await;
                     }
                     Action::Restart => {
-                        restart(terminal, app, client, &mut updates, spawn).await?;
+                        // T20.6: the restart reads the key and mouse stream
+                        // itself while it drains the soft stop, so its detach
+                        // button works; a detach leaves the shell here.
+                        if restart_with_input(terminal, app, client, &mut updates, spawn, &mut keys)
+                            .await?
+                        {
+                            return Ok(Outcome::Detached {
+                                completed: app.run.completed,
+                            });
+                        }
                         // The restart replaced the app; give it the shell's settings.
                         mirror_shell_settings(app, &shell_settings);
                         stopped_reason = None;
@@ -716,6 +829,10 @@ async fn event_loop(
                     Action::ResearchQueue(run) => {
                         research_queue(app, |command| client.submit_command(command), run).await
                     }
+                    // Esc while a soft stop is pending, from the button bar's
+                    // resume chip (T20.6): the same dispatch the key arm takes;
+                    // the wildcard below would drop it silently.
+                    Action::CancelSoftStop => cancel_soft_stop(client, app).await,
                     Action::SaveTheme(theme) => save_theme(&mut shell_settings, app, theme),
                     action @ (Action::SubmitTasks(_)
                     | Action::InjectTask(_)
@@ -858,6 +975,8 @@ pub fn shutdown_progress(
         // the shell stays open (a SOFT stop finishes the running task first,
         // a NOW interrupt cancels it).
         app.run.stopping = false;
+        // T20.6: the state's buttons are over with the state.
+        app.run.stop_buttons = None;
     }
 }
 
@@ -912,8 +1031,8 @@ async fn run_discovery(client: &mut EngineClient<Channel>, app: &mut App) {
 /// Cancels a pending soft stop (Esc while one is pending). The app state was
 /// already cleared optimistically by the key handler; a rejection (no soft
 /// stop pending, e.g. a NOW stop or restart in flight) or a transport failure
-/// puts it back: the stop is still in flight and its stream finishes the
-/// cleanup.
+/// puts it back -- the stop flag, its button-bar buttons (T20.6) and an error
+/// message: the stop is still in flight and its stream finishes the cleanup.
 async fn cancel_soft_stop(client: &mut EngineClient<Channel>, app: &mut App) {
     if let Err(error) = crate::driver::submit(
         |command| client.submit_command(command),
@@ -923,6 +1042,8 @@ async fn cancel_soft_stop(client: &mut EngineClient<Channel>, app: &mut App) {
     .await
     {
         app.run.stopping = true;
+        // T20.6: the stop is still in flight, so its buttons return too.
+        app.run.stop_buttons = Some(StopButtons::SoftStop);
         app.status = Some(error);
     }
 }
