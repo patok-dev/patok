@@ -223,6 +223,14 @@ pub fn menu_entries(running: bool) -> Vec<MenuChoice> {
 pub const SOFT_STOP_PENDING: &str =
     "Soft stop requested -- the build stops after the current task; the app keeps running.";
 
+/// The status shown while an engine restart lasts (the `r` key on a version
+/// mismatch, through the restart's soft-stop phase). It says only what is
+/// happening: the detach key is a clickable button in the button bar while
+/// the state lasts (SPEC section 14, T20.6), not an instruction inside the
+/// message. The restart's soft drain re-assigns it on every progress update
+/// (R20.8), so the engine's soft-stop progress text never replaces it.
+pub const RESTART_PENDING: &str = "Restarting the engine -- it finishes the current task first.";
+
 /// Which state's buttons the button bar shows while a stop-family state lasts
 /// (SPEC section 14, T20.6). `run.stopping` also covers the idle quit and the
 /// interrupt, whose messages carry no buttons, so the buttons need their own

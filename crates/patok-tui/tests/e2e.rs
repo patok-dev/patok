@@ -1012,6 +1012,150 @@ async fn restart_with_input_detaches_on_d_without_spawning() {
         .unwrap();
 }
 
+/// R20.8: while the restart's soft stop drains, the message keeps saying the
+/// engine is restarting -- the engine's soft-stop progress texts ("Soft stop
+/// requested -- ...", "Waiting for the running task to end...") must not
+/// replace it. A busy engine (a 30s task) makes the soft stop send its
+/// progress updates; the `d` press one second in detaches, and the status at
+/// that point must still be the restart message.
+#[tokio::test]
+async fn restart_with_input_keeps_the_restart_message_during_the_soft_stop() {
+    use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+    use futures::{FutureExt, StreamExt};
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    let setup = setup();
+    std::fs::write(
+        setup.config.project_dir.join("TASKS.md"),
+        "- [ ] T1.1: add hello\n",
+    )
+    .unwrap();
+    let socket = setup.config.socket_path();
+    // A busy engine: the task sleeps 30s, so the restart's soft stop stays
+    // pending and sends its progress updates.
+    let provider = MockProvider::new(vec![
+        Step::Sleep(Duration::from_secs(30)),
+        Step::Event(AgentEvent::Result {
+            text: "done".into(),
+        }),
+    ]);
+    let engine = Engine::new(setup.config.clone(), Arc::new(provider));
+    let server = tokio::spawn(patok_engine::serve(engine));
+
+    let mut client = connect_retrying(&socket).await;
+    let mut updates = client
+        .attach(AttachRequest::default())
+        .await
+        .unwrap()
+        .into_inner();
+    let (version, snapshot) = snapshot_of(updates.message().await.unwrap().unwrap());
+    let mut app = patok_tui::App::new(snapshot, version);
+
+    // Start the build and wait until the first task is running.
+    let response = client
+        .submit_command(CommandRequest {
+            action: Some(command_request::Action::StartBuild(StartBuild {
+                sprint: false,
+                profile: None,
+            })),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(response.accepted, "{}", response.error);
+    loop {
+        let update = tokio::time::timeout(Duration::from_secs(20), updates.message())
+            .await
+            .expect("build events arrive")
+            .unwrap()
+            .expect("stream open");
+        let Some(engine_update::Payload::Event(event)) = update.payload else {
+            continue;
+        };
+        let event = EngineEvent::from_payload(&event.payload).unwrap();
+        app.apply(event.clone());
+        if let EngineEvent::TaskStarted { ref id, .. } = event
+            && id == "T1.1"
+        {
+            break;
+        }
+    }
+
+    // The restart state: an older shell, the `r` key's message and button.
+    app.check_version("0.0.0-older-shell");
+    assert!(app.version_mismatch);
+    assert_eq!(
+        app.on_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE)),
+        patok_tui::Action::Restart
+    );
+    // A sentinel: the test fails unless a progress update was processed and
+    // replaced it with the restart message.
+    app.status = Some("sentinel".into());
+
+    // A spawner that panics: the detach must happen before the spawn.
+    let spawn: patok_tui::Spawner = Arc::new(|| {
+        async move { panic!("the spawner must not run: the detach comes first") }.boxed()
+    });
+
+    // The input: one `d` press a second in -- by then the soft stop's progress
+    // updates have arrived -- then pending forever. `.boxed()` because the
+    // input must be Unpin.
+    let input = futures::stream::once(async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        Ok::<_, std::io::Error>(Event::Key(KeyEvent::new(
+            KeyCode::Char('d'),
+            KeyModifiers::NONE,
+        )))
+    })
+    .chain(futures::stream::pending())
+    .boxed();
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 14)).unwrap();
+    let detached = tokio::time::timeout(
+        Duration::from_secs(20),
+        patok_tui::restart_with_input(
+            &mut terminal,
+            &mut app,
+            &mut client,
+            &mut updates,
+            &spawn,
+            input,
+        ),
+    )
+    .await
+    .expect("restart_with_input finishes")
+    .expect("restart_with_input succeeds");
+    assert!(detached, "the d key detaches during the soft drain");
+    // The message still says the engine is restarting, not the engine's
+    // soft-stop progress text.
+    assert_eq!(app.status.as_deref(), Some(patok_tui::RESTART_PENDING));
+
+    // Cleanup: a Now shutdown interrupts the sleeping task but keeps the
+    // engine running; a second one, now idle, quits it.
+    let mut progress = client
+        .shutdown(ShutdownRequest {
+            scope: shutdown_request::Scope::Now as i32,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    while progress.message().await.unwrap().is_some() {}
+    let mut progress = client
+        .shutdown(ShutdownRequest {
+            scope: shutdown_request::Scope::Now as i32,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    while progress.message().await.unwrap().is_some() {}
+    tokio::time::timeout(Duration::from_secs(10), server)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
 #[tokio::test]
 async fn adding_tasks_through_the_dialog_shows_planner_output_and_the_new_tasks() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};

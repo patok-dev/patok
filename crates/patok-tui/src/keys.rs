@@ -7,7 +7,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use patok_core::event::Phase;
 
-use crate::app::{Action, App, SOFT_STOP_PENDING, StopButtons, TaskChange};
+use crate::app::{Action, App, RESTART_PENDING, SOFT_STOP_PENDING, StopButtons, TaskChange};
 use crate::modal::{Modal, ModalLayer};
 use crate::view::FrameFocus;
 
@@ -172,8 +172,7 @@ impl App {
                 // T20.6: the restart's detach button shows while the restart
                 // lasts; the message says only what is happening.
                 self.run.stop_buttons = Some(StopButtons::Restart);
-                self.status =
-                    Some("Restarting the engine -- it finishes the current task first.".into());
+                self.status = Some(RESTART_PENDING.into());
                 Action::Restart
             }
             // Esc while a build, planner or discovery run is active opens

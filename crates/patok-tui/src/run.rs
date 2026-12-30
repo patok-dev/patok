@@ -25,7 +25,7 @@ use ratatui::{DefaultTerminal, Terminal};
 use tonic::Streaming;
 use tonic::transport::Channel;
 
-use crate::app::{Action, App, QueueRun, StopButtons, TaskChange};
+use crate::app::{Action, App, QueueRun, RESTART_PENDING, StopButtons, TaskChange};
 use crate::driver::CommandCall;
 use crate::driver::Update;
 use crate::hit::{chip_clicked, left_click_in};
@@ -283,8 +283,16 @@ where
                         Some(Err(_)) | None => return Ok(true),
                     },
                     update = progress.message() => match update {
-                        Ok(Some(update)) => {
-                            app.status = Some(update.message);
+                        Ok(Some(_)) => {
+                            // R20.8: the message keeps saying the engine is
+                            // restarting for the whole soft-stop phase -- the
+                            // engine's progress and Complete texts are not
+                            // shown here. Another client cancelling the soft
+                            // stop does not stop the restart either, since the
+                            // Now stop still follows. Re-assigning on every
+                            // update also re-shows a message hidden with [x],
+                            // like `shutdown_progress` does.
+                            app.status = Some(RESTART_PENDING.into());
                             terminal.draw(|frame| ui::render(frame, app))?;
                         }
                         Ok(None) => break,
