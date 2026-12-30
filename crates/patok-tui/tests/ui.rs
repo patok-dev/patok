@@ -3987,6 +3987,7 @@ mod view {
         KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
     };
     use patok_tui::FrameFocus;
+    use ratatui::layout::{Position, Rect};
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
@@ -4018,6 +4019,16 @@ mod view {
         }
         for n in 21..=40 {
             text.push_str(&format!("- [ ] T9.{n}: later thing {n}\n"));
+        }
+        text
+    }
+
+    /// 40 pending tasks and none done, so the auto view sits at the top and
+    /// only a scroll bar click reaches the rows below it (T19.1).
+    fn pending_tasks() -> String {
+        let mut text = String::new();
+        for n in 1..=40 {
+            text.push_str(&format!("- [ ] T9.{n}: pending thing {n}\n"));
         }
         text
     }
@@ -4657,6 +4668,196 @@ mod view {
         assert!(!screen.contains("Work is ready to continue."));
         assert!(!screen.contains("SPEC.md"));
         insta::assert_snapshot!(screen);
+    }
+
+    /// The scroll bars of T19.1 sit on the frame border's own column, one
+    /// column wide, with a `█` thumb on the track; at the live bottom the
+    /// output thumb reaches the track's last row.
+    #[test]
+    fn overflowing_frames_draw_a_bar_on_the_right_border_column() {
+        let app = long_app();
+        draw(&app, 80, 24);
+        let output = app.layout.output_area.get();
+        let tasks = app.layout.tasks_area.get();
+        let output_bar = app.layout.output_bar.get();
+        let task_bar = app.layout.task_bar.get();
+        assert_eq!(output_bar.x, output.right() - 1);
+        assert_eq!(task_bar.x, tasks.right() - 1);
+        assert_eq!(output_bar.width, 1);
+        assert_eq!(task_bar.width, 1);
+        let buffer = draw_buffer(&app);
+        let track = |bar: Rect| {
+            (bar.y..bar.bottom())
+                .map(|y| buffer[(bar.x, y)].symbol())
+                .collect::<String>()
+        };
+        assert!(track(output_bar).contains('█'), "the output thumb");
+        assert!(track(task_bar).contains('█'), "the task list thumb");
+        // The live bottom pins the output thumb to the track's bottom row.
+        assert_eq!(
+            buffer[(output_bar.x, output_bar.bottom() - 1)].symbol(),
+            "█"
+        );
+    }
+
+    /// Content that fits draws no bar: both rects are zero and the frames'
+    /// right border columns stay the plain `│` (T19.1).
+    #[test]
+    fn frames_whose_content_fits_show_no_bar() {
+        let app = app();
+        let screen = draw(&app, 80, 24);
+        assert_eq!(app.layout.output_bar.get(), Rect::default());
+        assert_eq!(app.layout.task_bar.get(), Rect::default());
+        assert!(!screen.contains('█'), "{screen}");
+        let buffer = draw_buffer(&app);
+        for area in [app.layout.output_area.get(), app.layout.tasks_area.get()] {
+            for y in area.y + 1..area.bottom() - 1 {
+                assert_eq!(buffer[(area.right() - 1, y)].symbol(), "│");
+            }
+        }
+    }
+
+    /// On a short terminal the unfocused frame collapses to a single line and
+    /// shows no bar, whichever frame holds the focus (T19.1).
+    #[test]
+    fn a_collapsed_frame_shows_no_bar() {
+        for focus in [FrameFocus::Tasks, FrameFocus::Output] {
+            let mut app = long_app();
+            app.focus = focus;
+            draw(&app, 80, 20);
+            let (area, bar) = match focus {
+                FrameFocus::Tasks => (app.layout.output_area.get(), app.layout.output_bar.get()),
+                FrameFocus::Output => (app.layout.tasks_area.get(), app.layout.task_bar.get()),
+            };
+            assert_eq!(area.height, 1, "{focus:?} collapses to one line");
+            assert_eq!(bar, Rect::default(), "{focus:?} collapsed bar rect");
+            let buffer = draw_buffer_of(&app, 80, 20);
+            let line: String = (0..80).map(|x| buffer[(x, area.y)].symbol()).collect();
+            assert!(!line.contains('█'), "{focus:?} collapsed line: {line}");
+        }
+    }
+
+    /// With the output focused and agent tabs present, the bar's track covers
+    /// the content rows only: the tab row and the focused frame's hints row
+    /// keep the plain border (T19.1).
+    #[test]
+    fn the_output_bar_excludes_the_tab_row_and_the_hints_row() {
+        let one = AgentSlot::Agent(1);
+        let two = AgentSlot::Agent(2);
+        let mut app = app();
+        app.apply(EngineEvent::DiscoveryChanged { discovering: true });
+        app.apply(started("claude", Some("claude-sonnet-5-5"), one));
+        app.apply(started("vibe", None, two));
+        let selected = app.run.tabs.as_ref().unwrap().selected;
+        for n in 1..=30 {
+            app.apply(EngineEvent::Agent {
+                event: AgentEvent::Text {
+                    text: format!("tab line {n}"),
+                },
+                slot: Some(selected),
+            });
+        }
+        assert_eq!(app.focus, FrameFocus::Output);
+        draw(&app, 80, 24);
+        let output = app.layout.output_area.get();
+        let bar = app.layout.output_bar.get();
+        assert_eq!(bar.x, output.right() - 1);
+        // Below the top border and the tab row...
+        assert_eq!(bar.y, output.y + 2);
+        // ...and above the hints row and the bottom border.
+        assert_eq!(bar.bottom(), output.bottom() - 2);
+        assert!(!bar.contains(Position::new(bar.x, output.y + 1)));
+        assert!(!bar.contains(Position::new(bar.x, output.bottom() - 2)));
+        let buffer = draw_buffer(&app);
+        assert_eq!(buffer[(bar.x, output.y + 1)].symbol(), "│", "the tab row");
+        assert_eq!(
+            buffer[(bar.x, output.bottom() - 2)].symbol(),
+            "│",
+            "the hints row"
+        );
+        assert!(
+            (bar.y..bar.bottom()).any(|y| buffer[(bar.x, y)].symbol() == "█"),
+            "the overflowing pane still shows its thumb"
+        );
+    }
+
+    /// A click on the output bar jumps proportionally -- the top row to the
+    /// oldest line, the bottom row to the live bottom -- without moving the
+    /// focus (T19.1).
+    #[test]
+    fn a_click_on_the_output_bar_jumps_without_moving_the_focus() {
+        let mut app = long_app();
+        draw(&app, 80, 24);
+        let bar = app.layout.output_bar.get();
+        let max_scroll = app.layout.max_scroll.get();
+        assert!(max_scroll > 0);
+        assert!(bar.height > 1);
+        assert_eq!(app.focus, FrameFocus::Tasks);
+        app.on_mouse(click(bar.x, bar.y));
+        assert_eq!(
+            app.scroll, max_scroll,
+            "the top row reaches the oldest line"
+        );
+        assert_eq!(app.focus, FrameFocus::Tasks);
+        app.on_mouse(click(bar.x, bar.bottom() - 1));
+        assert_eq!(app.scroll, 0, "the bottom row reaches the live bottom");
+        assert_eq!(app.focus, FrameFocus::Tasks);
+    }
+
+    /// On a fresh all-pending queue longer than the frame the follow view is
+    /// the top, so only the bar reaches the rows below it (T19.1): a
+    /// bottom-row click shows the last task, the wheel moves one row from
+    /// there, a row click keeps the same rows on screen without
+    /// underflowing, and a cursor key resets the below-follow scroll.
+    #[test]
+    fn the_task_list_bar_scrolls_below_the_follow_view() {
+        let mut app = app_with(&pending_tasks());
+        draw(&app, 80, 24);
+        assert_eq!(app.layout.task_follow.get(), 0);
+        let bar = app.layout.task_bar.get();
+        assert!(bar.height > 1);
+        let rows = app.layout.task_rows.get();
+        let last_offset = 40 - usize::from(rows.height);
+
+        // A bottom-row click jumps past the follow view to the last task.
+        app.on_mouse(click(bar.x, bar.bottom() - 1));
+        assert_eq!(app.task_scroll, 0);
+        assert_eq!(app.task_below, app.layout.task_below_max.get());
+        draw(&app, 80, 24);
+        assert_eq!(app.layout.task_offset.get(), last_offset);
+        assert!(draw(&app, 80, 24).contains("T9.40"));
+
+        // A wheel step up from there moves exactly one row.
+        app.on_mouse(wheel(MouseEventKind::ScrollUp, bar.x, bar.y));
+        draw(&app, 80, 24);
+        assert_eq!(app.layout.task_offset.get(), last_offset - 1);
+
+        // A row click keeps the same rows on screen and never underflows.
+        let rows = app.layout.task_rows.get();
+        let offset = app.layout.task_offset.get();
+        app.on_mouse(click(rows.x + 2, rows.y + 1));
+        draw(&app, 80, 24);
+        assert_eq!(app.layout.task_offset.get(), offset);
+
+        // A cursor key resets the below-follow scroll.
+        app.on_mouse(click(bar.x, bar.bottom() - 1));
+        assert!(app.task_below > 0);
+        app.on_key(key(KeyCode::Down));
+        assert_eq!(app.task_below, 0);
+    }
+
+    /// A click on the right border of a frame whose content fits -- no bar
+    /// drawn -- still focuses the frame like any border click (T19.1).
+    #[test]
+    fn a_border_click_without_a_bar_still_focuses_the_frame() {
+        let mut app = app();
+        draw(&app, 80, 24);
+        assert_eq!(app.layout.output_bar.get(), Rect::default());
+        assert_eq!(app.layout.task_bar.get(), Rect::default());
+        assert_eq!(app.focus, FrameFocus::Tasks);
+        let output = app.layout.output_area.get();
+        app.on_mouse(click(output.right() - 1, output.y + 2));
+        assert_eq!(app.focus, FrameFocus::Output);
     }
 }
 

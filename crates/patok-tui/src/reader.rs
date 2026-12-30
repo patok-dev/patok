@@ -69,6 +69,7 @@ fn close_reader(app: &mut App) -> Action {
     let last = app.run.tasks.len().checked_sub(1);
     app.task_cursor = last.map(|last| app.reader.index.min(last));
     app.task_scroll = 0;
+    app.task_below = 0;
     app.focus = FrameFocus::Tasks;
     Action::None
 }

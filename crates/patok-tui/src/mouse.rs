@@ -7,11 +7,25 @@
 
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use patok_core::event::Phase;
+use ratatui::layout::{Position, Rect};
 
 use crate::app::{Action, App};
 use crate::hit::{chip_clicked, frame_at, left_click_in};
 use crate::modal::ModalLayer;
 use crate::view::FrameFocus;
+
+/// The scroll target a left click on a frame's scroll bar jumps to (T19.1):
+/// the clicked track row mapped proportionally onto `0..=max_start`, rounded
+/// to the nearest row, so the top row reaches 0 and the bottom row reaches
+/// `max_start`. A one-row track has no travel and changes nothing.
+fn bar_target(position: Position, bar: Rect, max_start: usize) -> Option<usize> {
+    let height = usize::from(bar.height);
+    if height <= 1 {
+        return None;
+    }
+    let row = usize::from(position.y - bar.y);
+    Some((row * max_start + (height - 1) / 2) / (height - 1))
+}
 
 impl App {
     /// Scrolls one frame's content by `delta` visual lines, clamped at both ends by
@@ -25,10 +39,22 @@ impl App {
                     .min(self.layout.max_scroll.get());
             }
             FrameFocus::Tasks => {
-                self.task_scroll = self
-                    .task_scroll
-                    .saturating_add_signed(delta)
-                    .min(self.layout.task_max_scroll.get());
+                // Below the follow view (T19.1) -- where only a scroll bar
+                // click jumps -- the wheel moves one row either way from
+                // there; at or above it the wheel behaves as before,
+                // stopping at the follow view on the way down.
+                let below = self.task_below.min(self.layout.task_below_max.get());
+                if below > 0 {
+                    self.task_below = below
+                        .saturating_add_signed(-delta)
+                        .min(self.layout.task_below_max.get());
+                } else {
+                    self.task_below = 0;
+                    self.task_scroll = self
+                        .task_scroll
+                        .saturating_add_signed(delta)
+                        .min(self.layout.task_max_scroll.get());
+                }
             }
         }
     }
@@ -47,6 +73,7 @@ impl App {
                 let last = self.run.tasks.len() - 1;
                 self.task_cursor = Some(current.saturating_add_signed(delta).min(last));
                 self.task_scroll = 0;
+                self.task_below = 0;
             }
             None => self.task_cursor = None,
         }
@@ -62,7 +89,10 @@ impl App {
     /// bootstraps the queue (NeedsQueue) or runs a discovery round,
     /// and the running Esc stop chip opens the stop dialog (T134.1) -- and a
     /// wheel step scrolls the frame the pointer is over, one line per step,
-    /// without moving the focus. A minimized interactive session (T13.1)
+    /// without moving the focus. A left click on a frame's scroll bar
+    /// (T19.1) -- the bar on its right border column while the content
+    /// overflows -- jumps the view proportionally to the clicked track row,
+    /// again without moving the focus. A minimized interactive session (T13.1)
     /// shows as one line above the status bar: only its maximize button
     /// reacts, restoring the same session, and every other event on the line
     /// changes nothing. Events outside both frames and open modals change
@@ -130,6 +160,32 @@ impl App {
                     self.status = None;
                     self.open_stop();
                     Action::None
+                } else if self.layout.output_bar.get().contains(position) {
+                    // A click on the output frame's scroll bar (T19.1) jumps
+                    // the view proportionally to the clicked track row -- the
+                    // top row to the oldest line, the bottom row to the live
+                    // bottom -- without moving the focus, matching the wheel:
+                    // focusing would resize the frame and move the bar from
+                    // under the pointer, shifting the jump target.
+                    let bar = self.layout.output_bar.get();
+                    let max_start = self.layout.max_scroll.get();
+                    if let Some(target) = bar_target(position, bar, max_start) {
+                        self.scroll = max_start - target;
+                    }
+                    Action::None
+                } else if self.layout.task_bar.get().contains(position) {
+                    // The same jump on the task list frame's bar (T19.1):
+                    // above the follow view it scrolls up, below it -- which
+                    // the wheel never reaches -- it scrolls down past it. The
+                    // cursor stays put.
+                    let bar = self.layout.task_bar.get();
+                    let follow = self.layout.task_follow.get();
+                    let max_start = follow + self.layout.task_below_max.get();
+                    if let Some(target) = bar_target(position, bar, max_start) {
+                        self.task_scroll = follow.saturating_sub(target);
+                        self.task_below = target.saturating_sub(follow);
+                    }
+                    Action::None
                 } else {
                     // Read before the focus assignment: a click on the
                     // already selected row opens the reader only when the
@@ -159,10 +215,16 @@ impl App {
                             // sits above it (a wheel-scrolled view) and the
                             // scroll compensates, so the next render shows
                             // the same rows. `move_task_cursor` would reset
-                            // `task_scroll` and jump the view.
-                            let follow = self.layout.task_follow.get().min(index);
+                            // `task_scroll` and jump the view. After a bar
+                            // click the view can sit below the follow view
+                            // (T19.1), where `follow - offset` would
+                            // underflow; anchoring the follow at the current
+                            // offset keeps the same rows on screen there.
+                            let offset = self.layout.task_offset.get();
+                            let follow = self.layout.task_follow.get().min(index).max(offset);
                             self.layout.task_follow.set(follow);
-                            self.task_scroll = follow - self.layout.task_offset.get();
+                            self.task_scroll = follow - offset;
+                            self.task_below = 0;
                             self.task_cursor = Some(index);
                         }
                     }

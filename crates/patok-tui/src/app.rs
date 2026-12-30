@@ -446,6 +446,21 @@ pub struct LayoutCache {
     /// scroll (T18.2); a row click maps its content row through this offset
     /// to the task index.
     pub task_offset: Cell<usize>,
+    /// The largest scroll below the follow view at the last render (T19.1):
+    /// how far a scroll bar click on the task list frame can jump past the
+    /// auto view.
+    pub task_below_max: Cell<usize>,
+    /// The agent output frame's scroll bar rect at the last render (T19.1);
+    /// a left click on it jumps the view proportionally without moving the
+    /// focus. The zero rect a bar-less render records -- content that fits,
+    /// a collapsed frame -- contains no position, so a click misses
+    /// naturally.
+    pub output_bar: Cell<Rect>,
+    /// The task list frame's scroll bar rect at the last render (T19.1); a
+    /// left click on it jumps the view proportionally without moving the
+    /// focus. The zero rect a bar-less render records contains no position,
+    /// so a click misses naturally.
+    pub task_bar: Cell<Rect>,
     /// The status bar's m menu chip rect at the last render (T133.1); a left
     /// click on it opens the m menu (the m key's action) and a click while
     /// the menu is open closes it. The zero rect a chip-less render records
@@ -623,6 +638,11 @@ pub struct App {
     /// `task_cursor` is `None`, otherwise the view that keeps the cursor in sight;
     /// 0 follows.
     pub task_scroll: usize,
+    /// Task rows scrolled down past the follow view (T19.1): where a scroll
+    /// bar click on the task list frame jumps below the auto view, which the
+    /// wheel alone never reaches; 0 stays at or above it. At most one of
+    /// `task_scroll` and `task_below` is non-zero.
+    pub task_below: usize,
     /// The Tasks frame's selected row (T4.1), an index into `run.tasks`; `None`
     /// until the first j/k/Up/Down press in the focused Tasks frame. Until then
     /// the selection follows the first pending task.
@@ -694,6 +714,7 @@ impl App {
             status: None,
             scroll: 0,
             task_scroll: 0,
+            task_below: 0,
             task_cursor: None,
             run: RunState {
                 phase: snapshot.phase,

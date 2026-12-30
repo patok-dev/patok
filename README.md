@@ -241,7 +241,10 @@ Make sure that directory is on your `PATH`.
 ## Task list
 
 The interactive task list shows one line per task. A row too long for the
-frame ends in `…`; the task reader shows the full text. A left click on a row
+frame ends in `…`; the task reader shows the full text. While the list
+overflows the frame, a scroll bar appears on the frame's right border;
+clicking it jumps to that position without moving the focus, and it is hidden
+when the frame is collapsed to a single line. A left click on a row
 selects it, focusing the list first if another frame has the focus, and a
 click on the already selected row opens the task reader. `Space` with the
 task list focused opens the task reader on the selected task -- done, running
@@ -448,6 +451,10 @@ In headless mode, each agent output line of such a run starts with `[1]`, `[2]`
 or `[orchestrator]`, and is printed once the line is complete.
 
 ## Agent output
+
+While the output overflows its frame, a scroll bar appears on the frame's
+right border; clicking it jumps to that position without moving the focus,
+and it is hidden when the frame is collapsed to a single line.
 
 Each agent's started line (`Builder started (mock)`, ...) is followed by the
 full prompt the session was sent, printed in the theme's notice colour (yellow

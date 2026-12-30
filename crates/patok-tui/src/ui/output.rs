@@ -13,7 +13,8 @@ use ratatui::widgets::{Block, Borders, Paragraph};
 use std::time::Duration;
 
 use super::common::{
-    collapsed_title_width, fitted_prefix, render_collapsed, render_hints_strip, split_hints_row,
+    collapsed_title_width, fitted_prefix, render_collapsed, render_frame_scrollbar,
+    render_hints_strip, split_hints_row,
 };
 use crate::app::App;
 use crate::geom::wrap_chunks;
@@ -233,6 +234,7 @@ pub(super) fn render_output(frame: &mut Frame, app: &App, area: Rect, collapsed:
     if collapsed {
         // A single line has no pane: nothing to scroll while it is hidden.
         app.layout.max_scroll.set(0);
+        app.layout.output_bar.set(Rect::default());
         render_collapsed(frame, area, left, right, "↓", theme);
         return;
     }
@@ -272,6 +274,12 @@ pub(super) fn render_output(frame: &mut Frame, app: &App, area: Rect, collapsed:
         content,
     );
     app.layout.max_scroll.set(max_scroll);
+    // The scroll bar on the frame's right border column (T19.1), over the
+    // content rows only -- the tab row and the hints row keep the plain
+    // border -- recorded for the mouse hit-testing.
+    let start = max_scroll - app.scroll.min(max_scroll);
+    let bar = render_frame_scrollbar(frame, theme, area, content, start, max_scroll);
+    app.layout.output_bar.set(bar);
     let mut hints = output_hints();
     if tabs.is_some() {
         hints.insert(0, "←→ agents");

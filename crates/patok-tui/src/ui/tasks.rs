@@ -9,8 +9,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, Paragraph};
 
 use super::common::{
-    collapsed_title_width, render_collapsed, render_hints_strip, selected_row_style,
-    split_hints_row,
+    collapsed_title_width, render_collapsed, render_frame_scrollbar, render_hints_strip,
+    selected_row_style, split_hints_row,
 };
 use super::text::ellipsize;
 use crate::app::App;
@@ -92,10 +92,12 @@ pub(super) fn render_tasks(frame: &mut Frame, app: &App, area: Rect, collapsed: 
             title = tasks_title(app, None);
         }
         app.layout.task_max_scroll.set(0);
+        app.layout.task_below_max.set(0);
         // A collapsed frame has no rows to click (T18.2); the zero rect
         // contains no position, so a click on its single line misses.
         app.layout.task_rows.set(Rect::default());
         app.layout.task_offset.set(0);
+        app.layout.task_bar.set(Rect::default());
         render_collapsed(frame, area, title, Vec::new(), "↑", theme);
         return;
     }
@@ -134,7 +136,19 @@ pub(super) fn render_tasks(frame: &mut Frame, app: &App, area: Rect, collapsed: 
     };
     app.layout.task_follow.set(follow);
     app.layout.task_max_scroll.set(follow);
-    let offset = follow.saturating_sub(app.task_scroll.min(follow));
+    // How far the view can scroll down past the follow view (T19.1): the
+    // rows below the auto view the wheel alone never reaches, which a scroll
+    // bar click jumps to. `follow` can exceed `len - rows` (earlier tasks
+    // hidden, blank rows at the end), and the saturating subtraction keeps
+    // the bar showing then.
+    let max_below = app
+        .run
+        .tasks
+        .len()
+        .saturating_sub(rows)
+        .saturating_sub(follow);
+    app.layout.task_below_max.set(max_below);
+    let offset = follow.saturating_sub(app.task_scroll.min(follow)) + app.task_below.min(max_below);
     // The row geometry the mouse hit-testing reads (T18.2): the content rect
     // and the first visible index after any wheel scroll, recorded at every
     // render so a click maps its row through the offset to the task index.
@@ -189,4 +203,9 @@ pub(super) fn render_tasks(frame: &mut Frame, app: &App, area: Rect, collapsed: 
         frame.render_widget(List::new(items), content);
     }
     render_hints_strip(frame, hints_row, &task_hints(app), theme);
+    // The scroll bar on the frame's right border column (T19.1), drawn after
+    // the block so the border does not overwrite it, over the content rows
+    // only; recorded for the mouse hit-testing.
+    let bar = render_frame_scrollbar(frame, theme, area, content, offset, follow + max_below);
+    app.layout.task_bar.set(bar);
 }

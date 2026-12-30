@@ -11,7 +11,7 @@ expression: screen
 │Review skipped for T1.1: review in loop is off; the task is validated by the b│
 │uilder's own verification.                                                    │
 │Not committed (not a git repository, nothing to commit, or the commit failed).│
-│✔ T1.1 done                                                                   │
+│✔ T1.1 done                                                                   █
 │ ↑↓ scroll · PgUp/PgDn page · End follow · Tab tasks                          │
 └──────────────────────────────────────────────────────────────────────────────┘
 ─ Tasks | 1/1 - 0 left ───────────────────────────────────────────────── [ ↑ ] ─

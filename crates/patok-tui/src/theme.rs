@@ -61,7 +61,7 @@
 //! | `contrast_text` | `status_widget` | foreground on the non-interactive status chips |
 //! | `success` | `status_widget`, `render_tasks`, `pipeline::tile_style` | the RUNNING chip, running task rows, done rail tiles (T50.1) |
 //! | `accent` | `pipeline::tile_style` | the active rail tile and DISCOVER while a round runs |
-//! | `scrollbar_rail` | `render_scrollbar` | the overlay scrollbar's rail |
+//! | `scrollbar_rail` | `render_scrollbar` | the rail of every scrollbar: the settings overlay's, the agent list's, the task reader's and the two frames' scroll bars (T121.1, T19.1) |
 //! | `agent_text.thinking` | `style_of`, headless `--color` | agent thinking; also the markdown base style |
 //! | `agent_text.tool` | `style_of`, headless `--color` | tool-call lines |
 //! | `agent_text.result` | `style_of`, headless `--color` | result lines |

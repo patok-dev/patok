@@ -155,6 +155,7 @@ impl App {
         }
         self.task_cursor = Some(target);
         self.task_scroll = 0;
+        self.task_below = 0;
     }
 }
 

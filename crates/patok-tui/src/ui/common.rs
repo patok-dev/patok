@@ -231,7 +231,13 @@ pub(super) fn render_scrollbar(
         return;
     }
     let thumb = (height * height / total).max(1);
-    let thumb_start = start * height / total;
+    // At maximum scroll the thumb pins to the track's bottom: the proportional
+    // rounding alone can leave a gap under it (T19.1).
+    let thumb_start = if start + height >= total {
+        height - thumb
+    } else {
+        start * height / total
+    };
     let col = body.right() - 1;
     for i in 0..height {
         let in_thumb = i >= thumb_start && i < thumb_start + thumb;
@@ -244,4 +250,37 @@ pub(super) fn render_scrollbar(
             });
         }
     }
+}
+
+/// A frame's scroll bar (T19.1) on its right border column, covering only the
+/// rows that scroll -- the corners, the output frame's tab row and the focused
+/// frame's hints row keep the plain border. Drawn through [`render_scrollbar`]
+/// when there is something to scroll (`max_start > 0`), so a collapsed frame
+/// and content that fits never show one; returns the bar's one-column rect for
+/// the mouse hit-testing, or the zero rect when no bar is drawn. The height
+/// guard matters because [`render_scrollbar`] forces the height to at least 1.
+pub(super) fn render_frame_scrollbar(
+    frame: &mut Frame,
+    theme: Theme,
+    area: Rect,
+    content: Rect,
+    start: usize,
+    max_start: usize,
+) -> Rect {
+    if max_start == 0 || content.height == 0 {
+        return Rect::default();
+    }
+    render_scrollbar(
+        frame,
+        theme,
+        Rect {
+            x: area.x,
+            width: area.width,
+            y: content.y,
+            height: content.height,
+        },
+        start,
+        max_start + usize::from(content.height),
+    );
+    Rect::new(area.right() - 1, content.y, 1, content.height)
 }
