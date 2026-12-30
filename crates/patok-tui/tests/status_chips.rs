@@ -101,11 +101,12 @@ fn the_run_discovery_chip_click_runs_discovery() {
 }
 
 /// The running Esc chip's click runs the Esc key's action: it opens the stop
-/// dialog with the first choice selected and the status line cleared --
-/// exactly the state the Esc press leaves.
+/// dialog with the first choice selected -- exactly the state the Esc press
+/// leaves -- and a preset message survives both (SPEC section 14, T20.5).
 #[test]
 fn the_esc_stop_chip_click_opens_the_stop_dialog() {
     let mut app = running_app();
+    app.status = Some("A short notice.".into());
     draw(&app, 80, 14);
     let chip = app.layout.stop_chip.get();
     assert_eq!(chip, ratatui::layout::Rect::new(54, 13, 14, 1));
@@ -113,12 +114,13 @@ fn the_esc_stop_chip_click_opens_the_stop_dialog() {
     assert_eq!(click(&mut app, chip.x + 1, chip.y), Action::None);
     assert!(app.stop_open());
     assert_eq!(app.stop.selected, 0);
-    assert_eq!(app.status, None);
+    assert_eq!(app.status.as_deref(), Some("A short notice."));
     assert!(!app.menu_open());
 
     // The click aliases the key exactly: the Esc press on an identically
     // prepared running app leaves the same state.
     let mut key_app = running_app();
+    key_app.status = Some("A short notice.".into());
     assert_eq!(press(&mut key_app, KeyCode::Esc), Action::None);
     assert_eq!(key_app.stop_open(), app.stop_open());
     assert_eq!(key_app.stop.selected, app.stop.selected);
@@ -311,6 +313,43 @@ fn the_chips_stay_live_while_a_status_message_shows() {
     // A click on the Esc chip opens the stop dialog, the key's action.
     assert_eq!(click(&mut running, 60, 13), Action::None);
     assert!(running.stop_open());
+}
+
+/// A preset message survives the windows the chips open and close (SPEC
+/// section 14, T20.5): the m chip toggles the menu and the Esc chip opens
+/// the stop dialog, each by mouse, and neither the open nor the close
+/// clears the message.
+#[test]
+fn a_message_survives_the_chip_windows_by_mouse() {
+    // The menu chip opens the menu; the status bar renders behind the modal
+    // and re-records the chip, so the same click closes it -- the toggle.
+    let mut app = app();
+    app.status = Some("A short notice.".into());
+    draw(&app, 80, 14);
+    let chip = app.layout.menu_chip.get();
+    assert_eq!(click(&mut app, chip.x + 1, chip.y), Action::None);
+    assert!(app.menu_open());
+    assert_eq!(app.status.as_deref(), Some("A short notice."));
+    draw(&app, 80, 14);
+    assert_eq!(app.layout.menu_chip.get(), chip);
+    assert_eq!(click(&mut app, chip.x + 1, chip.y), Action::None);
+    assert!(!app.menu_open());
+    assert_eq!(app.status.as_deref(), Some("A short notice."));
+
+    // The Esc chip opens the stop dialog while a build runs; the dialog's
+    // close button -- its Esc key -- closes it. Both keep the message.
+    let mut app = running_app();
+    app.status = Some("A short notice.".into());
+    draw(&app, 80, 14);
+    let chip = app.layout.stop_chip.get();
+    assert_eq!(click(&mut app, chip.x + 1, chip.y), Action::None);
+    assert!(app.stop_open());
+    assert_eq!(app.status.as_deref(), Some("A short notice."));
+    draw(&app, 80, 14);
+    let close = app.stop.close.get();
+    assert_eq!(click(&mut app, close.x + 1, close.y), Action::None);
+    assert!(!app.stop_open());
+    assert_eq!(app.status.as_deref(), Some("A short notice."));
 }
 
 /// Clicks outside the chips' rects -- on the strip's padding, on the line's

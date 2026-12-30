@@ -474,7 +474,10 @@ bar. The frame looks like the task list and agent output frames and sits
 below the task list, above the button bar and above the minimized interactive
 session line; the output and task frames give up its rows. It exists only
 while a message is set -- once the message clears, the frames take the rows
-back.
+back. Opening or closing a window -- the m menu, the settings overlay, the
+theme picker, the stop dialog, the interactive picker, the add and edit
+dialogs, the delete confirmation or the task reader -- keeps the message: it
+stays until it is hidden, replaced, or what it describes ends.
 
 The text wraps to the frame width. Unfocused, the frame shows at most 3 text
 lines and ends the last one in `…` when there is more. The button bar below

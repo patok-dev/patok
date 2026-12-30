@@ -750,6 +750,119 @@ fn the_focus_returns_to_the_previous_frame_when_the_message_frame_disappears() {
     );
 }
 
+/// Opening and closing a window keeps the message (SPEC section 14, T20.5):
+/// a preset message survives the menu, settings, theme, stop dialog,
+/// interactive picker, add dialog, edit dialog, delete confirmation and task
+/// reader, each opened and closed by key, and the menu's entries too. The
+/// message stays until it is hidden, replaced or what it describes ends.
+#[test]
+fn a_message_survives_opening_and_closing_windows_by_key() {
+    const NOTICE: &str = "A short notice.";
+    fn noticed() -> App {
+        let mut app = app();
+        app.status = Some(NOTICE.into());
+        app
+    }
+    fn kept(app: &App) -> bool {
+        app.status.as_deref() == Some(NOTICE)
+    }
+
+    // The m menu, opened and closed with its own keys.
+    let mut app = noticed();
+    press(&mut app, KeyCode::Char('m'));
+    assert!(app.menu_open());
+    assert!(kept(&app));
+    press(&mut app, KeyCode::Esc);
+    assert!(!app.menu_open());
+    assert!(kept(&app));
+
+    // The menu's entries open their windows without clearing the message
+    // either: Interactive (the first row), Settings and Theme.
+    for (downs, open) in [
+        (0, App::picker_open as fn(&App) -> bool),
+        (1, App::settings_open),
+        (2, App::theme_open),
+    ] {
+        let mut app = noticed();
+        press(&mut app, KeyCode::Char('m'));
+        for _ in 0..downs {
+            press(&mut app, KeyCode::Down);
+        }
+        press(&mut app, KeyCode::Enter);
+        assert!(open(&app), "menu entry {downs} opens its window");
+        assert!(kept(&app));
+        press(&mut app, KeyCode::Esc);
+        assert!(!open(&app));
+        assert!(kept(&app));
+    }
+
+    // The settings overlay (?), the theme picker (t) and the interactive
+    // picker (I), each opened and closed by its own key.
+    for (key, open) in [
+        (KeyCode::Char('?'), App::settings_open as fn(&App) -> bool),
+        (KeyCode::Char('t'), App::theme_open),
+        (KeyCode::Char('I'), App::picker_open),
+    ] {
+        let mut app = noticed();
+        press(&mut app, key);
+        assert!(open(&app));
+        assert!(kept(&app));
+        press(&mut app, KeyCode::Esc);
+        assert!(!open(&app));
+        assert!(kept(&app));
+    }
+
+    // The stop dialog (Esc while a build runs), opened and closed by Esc.
+    let mut app = noticed();
+    app.apply(EngineEvent::PhaseChanged {
+        phase: Phase::Running,
+    });
+    press(&mut app, KeyCode::Esc);
+    assert!(app.stop_open());
+    assert!(kept(&app));
+    press(&mut app, KeyCode::Esc);
+    assert!(!app.stop_open());
+    assert!(kept(&app));
+
+    // The task-list windows -- the add dialog (a), the edit dialog (e), the
+    // delete confirmation (d) and the reader (Space) -- from the default
+    // Tasks focus with the cursor on the pending T1.2 row.
+    let mut app = noticed();
+    press(&mut app, KeyCode::Char('a'));
+    assert!(app.dialog_open());
+    assert!(kept(&app));
+    press(&mut app, KeyCode::Esc);
+    assert!(!app.dialog_open());
+    assert!(kept(&app));
+
+    let mut app = noticed();
+    app.task_cursor = Some(1);
+    press(&mut app, KeyCode::Char('e'));
+    assert!(app.dialog_open());
+    assert!(kept(&app));
+    press(&mut app, KeyCode::Esc);
+    assert!(!app.dialog_open());
+    assert!(kept(&app));
+
+    let mut app = noticed();
+    app.task_cursor = Some(1);
+    press(&mut app, KeyCode::Char('d'));
+    assert!(app.delete_open());
+    assert!(kept(&app));
+    press(&mut app, KeyCode::Esc);
+    assert!(!app.delete_open());
+    assert!(kept(&app));
+
+    let mut app = noticed();
+    app.task_cursor = Some(1);
+    press(&mut app, KeyCode::Char(' '));
+    assert!(app.open_modals().contains(&patok_tui::Modal::Reader));
+    assert!(kept(&app));
+    press(&mut app, KeyCode::Esc);
+    assert!(!app.open_modals().contains(&patok_tui::Modal::Reader));
+    assert!(kept(&app));
+}
+
 /// A state flip while a focused message still shows keeps the focus on the
 /// message frame and moves the return frame to the state's frame (T20.3),
 /// so a later disappearance lands on the current state's frame.
@@ -2833,7 +2946,12 @@ fn discovery_blocks_keys_and_its_tasks_reuse_the_new_task_highlight() {
     app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
     assert_eq!(app.on_key(key('a')), Action::None);
     assert!(app.dialog_open());
-    assert!(app.status.is_none());
+    // Opening the dialog keeps the busy refusal message (SPEC section 14,
+    // T20.5): it stays until hidden, replaced or the run it describes ends.
+    assert_eq!(
+        app.status.as_deref(),
+        Some("A discovery round is running; wait for it to finish.")
+    );
     app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
     assert!(!app.dialog_open());
 
@@ -4623,7 +4741,8 @@ mod explore {
             app.on_key(key(KeyCode::Tab));
             app.on_key(key(KeyCode::Char('a')));
             assert!(app.dialog_open());
-            assert!(app.status.is_none());
+            // Opening the dialog keeps the busy refusal message (T20.5).
+            assert_eq!(app.status.as_deref(), Some(message));
             for c in "busy add".chars() {
                 app.on_key(key(KeyCode::Char(c)));
             }

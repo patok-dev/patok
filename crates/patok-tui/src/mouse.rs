@@ -157,8 +157,8 @@ impl App {
             MouseEventKind::Down(MouseButton::Left) => {
                 if chip_clicked(&mouse, self.layout.menu_chip.get()) {
                     // The m key's open path, verbatim: the chip is its
-                    // mouse alias (T133.1).
-                    self.status = None;
+                    // mouse alias (T133.1). Opening the menu keeps the
+                    // message (SPEC section 14, T20.5), like the key.
                     self.open_menu();
                     Action::None
                 } else if chip_clicked(&mouse, self.layout.enter_chip.get()) {
@@ -177,8 +177,8 @@ impl App {
                     // build, planner or discovery run is active. The guard
                     // mirrors the key arm, which covers these runs too
                     // (T142.1), so the chip stays inert in any other state
-                    // -- the zero rect makes those miss naturally.
-                    self.status = None;
+                    // -- the zero rect makes those miss naturally. Opening
+                    // the dialog keeps the message (T20.5), like the key.
                     self.open_stop();
                     Action::None
                 } else if left_click_in(&mouse, self.layout.message_close.get()) {

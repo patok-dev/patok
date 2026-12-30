@@ -87,9 +87,10 @@ impl App {
             // The theme picker's key (T43.1): it opens from any state except
             // while another modal has the keyboard (the guards above), and it
             // sits above even a pending soft stop, whose q/Esc keys work
-            // again once the picker closes.
+            // again once the picker closes. Opening a window keeps the
+            // message (SPEC section 14, T20.5) -- this and the other
+            // window-opening arms below no longer clear it.
             KeyCode::Char('t') if !ctrl => {
-                self.status = None;
                 self.open_theme();
                 Action::None
             }
@@ -98,7 +99,6 @@ impl App {
             // status bar's secondary hints (settings, theme, detach, quit and
             // the running Esc stop dialog) live behind one chip instead.
             KeyCode::Char('m') if !ctrl => {
-                self.status = None;
                 self.open_menu();
                 Action::None
             }
@@ -107,7 +107,6 @@ impl App {
             // it opens from any engine state, a pending soft stop included,
             // so it sits above the stopping guard.
             KeyCode::Char('I') if !ctrl => {
-                self.status = None;
                 self.open_interactive();
                 Action::None
             }
@@ -180,7 +179,6 @@ impl App {
                     || self.run.planning
                     || self.run.discovering =>
             {
-                self.status = None;
                 self.open_stop();
                 Action::None
             }
@@ -199,7 +197,6 @@ impl App {
             // the queue in NeedsQueue (T5.5) and runs a discovery round otherwise.
             KeyCode::Enter if !ctrl => self.enter_key(),
             KeyCode::Char('?') if !ctrl => {
-                self.status = None;
                 self.open_settings();
                 Action::None
             }

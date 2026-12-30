@@ -1059,24 +1059,20 @@ fn menu_key(app: &mut App, key: KeyEvent) -> Action {
             app.modals.pop(Modal::Menu);
             return match entries[app.menu.selected.min(entries.len() - 1)] {
                 MenuChoice::Settings => {
-                    app.status = None;
                     app.open_settings();
                     Action::None
                 }
                 MenuChoice::Theme => {
-                    app.status = None;
                     app.open_theme();
                     Action::None
                 }
                 MenuChoice::Detach => Action::Detach,
                 MenuChoice::Quit => app.quit_action(),
                 MenuChoice::Interactive => {
-                    app.status = None;
                     app.open_interactive();
                     Action::None
                 }
                 MenuChoice::StopBuild => {
-                    app.status = None;
                     app.open_stop();
                     Action::None
                 }

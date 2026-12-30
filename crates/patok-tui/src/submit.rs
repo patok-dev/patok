@@ -48,9 +48,9 @@ impl App {
     }
 
     /// Opens the add-task dialog in any engine state; a busy engine only
-    /// disables the "Use agent to add" checkbox (T5.3).
+    /// disables the "Use agent to add" checkbox (T5.3). Opening the dialog
+    /// keeps the status message (SPEC section 14, T20.5).
     pub(crate) fn open_dialog(&mut self) -> Action {
-        self.status = None;
         self.dialog.kind = DialogKind::Add;
         if self.modals.push(Modal::Dialog) {
             self.dialog.status = None;

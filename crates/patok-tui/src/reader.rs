@@ -46,7 +46,8 @@ impl App {
     /// Space on the focused task list (SPEC section 13): opens the reader on
     /// the selected task, done, running or pending. Does nothing on an empty
     /// list; a refused push (another modal already open) leaves every other
-    /// piece of state untouched.
+    /// piece of state untouched. Opening the reader keeps the status message
+    /// (SPEC section 14, T20.5).
     pub(crate) fn open_reader(&mut self) -> Action {
         let Some(index) = self.selected_task_index() else {
             return Action::None;
@@ -54,7 +55,6 @@ impl App {
         if self.modals.push(Modal::Reader) {
             self.reader.index = index;
             self.reader.scroll.set(0);
-            self.status = None;
         }
         Action::None
     }
