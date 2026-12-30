@@ -520,6 +520,21 @@ mod tests {
         );
     }
 
+    /// A solo discovery session writes the task file: its allowlist
+    /// pre-approves Edit and Write, and with read_only false no deny list
+    /// is passed.
+    #[test]
+    fn a_solo_discovery_session_preapproves_edit_and_write() {
+        let (request, _rx) = crate::test_util::request("p", None, crate::DISCOVERY_TOOLS);
+        assert!(!request.read_only);
+        let args = build_args(&request).join(" ");
+        assert!(
+            args.contains("--allowedTools Read,Glob,Grep,Edit,Write"),
+            "{args}"
+        );
+        assert!(!args.contains("--disallowedTools"), "{args}");
+    }
+
     use super::*;
 
     fn events(parser: &mut StreamParser, line: &str) -> Vec<AgentEvent> {

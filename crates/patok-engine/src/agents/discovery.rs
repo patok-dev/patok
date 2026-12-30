@@ -4,7 +4,7 @@
 //! check engine-side, so its own gate is trivial acceptance.
 
 use patok_core::event::{AgentEvent, AgentRole};
-use patok_providers::{DISCOVERY_TOOLS, Tool};
+use patok_providers::{DISCOVERY_TOOLS, PLAN_TOOLS, Tool};
 
 use super::{Agent, SPEC_FILE, proposals_block};
 use crate::TASK_FILE;
@@ -12,7 +12,7 @@ use crate::TASK_FILE;
 /// Appended to the CLI's own system prompt for discovery sessions.
 const DISCOVERY_SYSTEM: &str = "You are the Discovery agent in an autonomous build loop. \
 After a build session you scan the project for worthwhile follow-up work and append it to the project's task list. \
-You may only read files; you have no shell and cannot edit or write. \
+You may read, edit and write files; you have no shell. \
 Never modify, reorder, check off or delete existing tasks or any other existing text: only append new lines at the end of the task list.";
 
 /// Appended to the CLI's own system prompt for discovery proposer sessions.
@@ -71,7 +71,7 @@ fn discovery_proposer() -> String {
 /// The discovery agent's mode: Solo, Proposer or Orchestrator.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum DiscoveryMode {
-    /// Single agent mode - byte-identical to today's behavior.
+    /// Solo mode - one session that appends the tasks itself.
     Solo,
     /// Proposer mode - read-only, returns proposals as final message.
     Proposer,
@@ -136,7 +136,10 @@ impl Agent for DiscoveryAgent {
     }
 
     fn tools(&self) -> &'static [Tool] {
-        DISCOVERY_TOOLS
+        match self.mode {
+            DiscoveryMode::Proposer => PLAN_TOOLS,
+            DiscoveryMode::Solo | DiscoveryMode::Orchestrator(_) => DISCOVERY_TOOLS,
+        }
     }
 
     fn read_only(&self) -> bool {
@@ -159,5 +162,50 @@ mod tests {
         assert!(p.contains("highest D number"));
         assert!(p.contains("- [ ] D<N>.1: <description>"));
         assert!(p.contains("Do not modify existing tasks"));
+    }
+
+    /// The sessions that write the task file (solo and orchestrator) get the
+    /// writing tool set, are not read-only, and their system prompt no longer
+    /// forbids writing.
+    #[test]
+    fn solo_and_orchestrator_sessions_may_write_the_task_file() {
+        for agent in [
+            DiscoveryAgent::new(),
+            DiscoveryAgent::orchestrating(&[(1, "x".to_string())]),
+        ] {
+            let tools = agent.tools();
+            assert!(tools.contains(&Tool::Edit), "{tools:?}");
+            assert!(tools.contains(&Tool::Write), "{tools:?}");
+            assert!(!tools.contains(&Tool::Bash), "{tools:?}");
+            assert!(!tools.contains(&Tool::WebFetch), "{tools:?}");
+            assert!(!tools.contains(&Tool::WebSearch), "{tools:?}");
+            assert!(!agent.read_only());
+
+            let system = agent.system_prompt();
+            assert!(!system.contains("cannot edit or write"), "{system}");
+            assert!(!system.contains("only read"), "{system}");
+            assert!(system.contains("read, edit and write"), "{system}");
+            assert!(system.contains("no shell"), "{system}");
+            assert!(
+                system.contains("only append new lines at the end of the task list"),
+                "{system}"
+            );
+        }
+    }
+
+    /// Proposer mode stays strictly read-only: the read-only tool set, the
+    /// read-only flag and the unchanged prompt.
+    #[test]
+    fn proposer_sessions_stay_read_only() {
+        let agent = DiscoveryAgent::proposing();
+        assert_eq!(agent.tools(), PLAN_TOOLS);
+        assert!(agent.read_only());
+        assert!(
+            agent
+                .system_prompt()
+                .contains("cannot edit or write any file"),
+            "{}",
+            agent.system_prompt()
+        );
     }
 }

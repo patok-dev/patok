@@ -47,8 +47,10 @@ pub struct SessionRequest {
     /// The tools the session may use, provider-neutral; the provider maps each
     /// to its own CLI's tool name(s).
     pub allowed_tools: Vec<Tool>,
-    /// Whether the session must not change anything. Not derived from the allowlist:
-    /// Discovery has a read-only allowlist but must still write the task file on Codex.
+    /// Whether the session must not change anything. Separate from the
+    /// allowlist, and each provider applies it in its own way: Claude denies
+    /// the writing tools, Codex runs its read-only sandbox, and Vibe ignores
+    /// it and enforces only the allowlist.
     pub read_only: bool,
 }
 
@@ -171,9 +173,10 @@ pub const BUILDER_TOOLS: &[Tool] = &[
 /// The Planner role's tool allowlist: read-only exploration plus file writes, no shell or web.
 pub const PLANNER_TOOLS: &[Tool] = &[Tool::Read, Tool::Glob, Tool::Grep, Tool::Edit, Tool::Write];
 
-/// The Discovery role's tool allowlist: the same read-only exploration as the
-/// Plan role.
-pub use PLAN_TOOLS as DISCOVERY_TOOLS;
+/// The Discovery role's tool allowlist for the sessions that write the task
+/// file (solo and orchestrator): read, search, edit and write, no shell or
+/// web. Discovery proposers stay read-only on [`PLAN_TOOLS`].
+pub use PLANNER_TOOLS as DISCOVERY_TOOLS;
 
 /// The Reviewer role's tool allowlist: read-only exploration -- Read, Glob, Grep only.
 /// Reviewers no longer run shell commands, edit or write files; the engine turns

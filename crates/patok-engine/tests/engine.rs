@@ -2993,10 +2993,17 @@ async fn a_discovery_round_appends_valid_d_tasks_and_the_queue_reconciles() {
             .as_deref()
             .is_some_and(|s| s.contains("Discovery agent"))
     );
-    // The read-only Discovery allowlist.
+    // The Discovery allowlist for the session that writes the task file.
     assert_eq!(
         sessions[0].allowed_tools,
-        [Tool::Read, Tool::Glob, Tool::Grep]
+        [Tool::Read, Tool::Glob, Tool::Grep, Tool::Edit, Tool::Write]
+    );
+    assert!(!sessions[0].read_only);
+    assert!(
+        sessions[0]
+            .system_prompt
+            .as_deref()
+            .is_some_and(|s| !s.contains("cannot edit or write"))
     );
     // The raw stream is written to the history log like a planner session.
     assert!(
@@ -3008,6 +3015,54 @@ async fn a_discovery_round_appends_valid_d_tasks_and_the_queue_reconciles() {
     tokio::time::timeout(Duration::from_secs(5), engine.wait_until_idle())
         .await
         .unwrap();
+}
+
+/// A multi-agent discovery round: the proposers stay read-only while the
+/// orchestrator, the session that writes the task file, gets Edit and Write.
+#[tokio::test]
+async fn a_multi_agent_discovery_round_gives_write_tools_only_to_the_orchestrator() {
+    let fixture = Fixture::new(TASKS);
+    // Every session replays this one script: the proposers return non-blank
+    // text so the orchestrator runs, and the orchestrator appends nothing.
+    let provider = MockProvider::new(vec![Step::Event(AgentEvent::Result {
+        text: "- [ ] D2.1: x".into(),
+    })]);
+    let engine = fixture.engine_configured(
+        provider.clone(),
+        "discovery_extra_agents = [{ provider = \"codex\" }]\n",
+    );
+
+    engine.start_discovery().unwrap();
+    tokio::time::timeout(Duration::from_secs(5), engine.wait_until_idle())
+        .await
+        .unwrap();
+
+    // The two proposers run in parallel, so pick them out by read_only
+    // rather than by index.
+    let sessions = provider.sessions();
+    assert_eq!(sessions.len(), 3, "{sessions:#?}");
+    let proposers: Vec<_> = sessions.iter().filter(|s| s.read_only).collect();
+    assert_eq!(proposers.len(), 2, "{sessions:#?}");
+    for proposer in &proposers {
+        assert_eq!(
+            proposer.allowed_tools,
+            [Tool::Read, Tool::Glob, Tool::Grep],
+            "{sessions:#?}"
+        );
+    }
+    let orchestrators: Vec<_> = sessions.iter().filter(|s| !s.read_only).collect();
+    assert_eq!(orchestrators.len(), 1, "{sessions:#?}");
+    let orchestrator = orchestrators[0];
+    assert_eq!(
+        orchestrator.allowed_tools,
+        [Tool::Read, Tool::Glob, Tool::Grep, Tool::Edit, Tool::Write]
+    );
+    assert!(
+        orchestrator
+            .system_prompt
+            .as_deref()
+            .is_some_and(|s| !s.contains("cannot edit or write"))
+    );
 }
 
 #[tokio::test]

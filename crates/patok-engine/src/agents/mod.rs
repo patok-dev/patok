@@ -85,7 +85,8 @@ pub(crate) trait Agent {
     /// The provider-neutral tool allowlist.
     fn tools(&self) -> &'static [Tool];
     /// Whether the session should run read-only (no edits, writes, shell or web tools).
-    /// Reviewers return true; all others return false.
+    /// True for sessions that must only return text, such as reviewers and
+    /// proposers; the sessions that write files return false.
     fn read_only(&self) -> bool {
         false
     }
