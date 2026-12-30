@@ -37,8 +37,8 @@ resized to the current terminal; pressing `I` or choosing the menu's
 Interactive entry while a session is minimized restores it too, instead of
 starting a second one. While minimized the window is not modal: keys, paste
 and mouse events go to patok's main view as if no interactive window were
-open, nothing is forwarded to the child, and Tab switches only between the
-Tasks and agent output frames. `Ctrl+]` and `[ x ]` still end the session.
+open, nothing is forwarded to the child, and Tab switches between the Tasks,
+agent output and -- while one shows -- Message frames. `Ctrl+]` and `[ x ]` still end the session.
 Restarting the engine after a version mismatch (`r`) is not a close path: the
 session moves into the fresh app, still minimized, or keeps its final screen
 if the CLI has already exited.
@@ -476,14 +476,23 @@ session line; the output and task frames give up its rows. It exists only
 while a message is set -- once the message clears, the frames take the rows
 back.
 
-The text wraps to the frame width. The frame shows at most 3 text lines and
-ends the last one in `…` when there is more. The button bar below always
-keeps its buttons, with or without a message.
+The text wraps to the frame width. Unfocused, the frame shows at most 3 text
+lines and ends the last one in `…` when there is more. The button bar below
+always keeps its buttons, with or without a message.
 
 The frame's top-right corner carries a clickable `[x]` button -- a mouse
 button, not a key binding. It only hides the message and changes no other
 state; the next message shows the frame again, even when its text is
 identical to the hidden one.
+
+The frame joins the focus cycle: Tab cycles the agent output, task list and
+message frames while a message is visible -- output and tasks only while none
+is -- and a click inside the frame focuses it, like the other frames. The
+focused message frame takes the room for the whole text, ending the last
+visible line in `…` when it still does not fit; it does not scroll. A new
+message never takes focus. When a focused message frame disappears -- `[x]`,
+Enter, or the run it describes ending -- the focus returns to the frame that
+held it before.
 
 ## Review
 

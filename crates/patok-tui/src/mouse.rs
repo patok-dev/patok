@@ -56,6 +56,9 @@ impl App {
                         .min(self.layout.task_max_scroll.get());
                 }
             }
+            // T20.3: the message frame does not scroll -- text that still
+            // does not fit ends in `…`.
+            FrameFocus::Message => {}
         }
     }
 
@@ -100,8 +103,18 @@ impl App {
     /// swallows the rest, so nothing underneath reacts while it is open: the
     /// theme picker keeps its row hover and click behaviour (T43.1) and every
     /// modal's bottom-line buttons respond to a click on their rectangle with
-    /// exactly the action their key triggers (T59.1).
+    /// exactly the action their key triggers (T59.1). T20.3: the message frame
+    /// joins the focus cycle -- a click inside it focuses it -- and the wheel
+    /// over it scrolls nothing.
     pub fn on_mouse(&mut self, mouse: MouseEvent) -> Action {
+        let action = self.dispatch_mouse(mouse);
+        // T20.3: a click that hides the message ([x]) returns a focused
+        // message frame's focus.
+        self.settle_focus();
+        action
+    }
+
+    fn dispatch_mouse(&mut self, mouse: MouseEvent) -> Action {
         // Every open modal handles its own mouse events and swallows the
         // rest, so nothing underneath reacts while it is open -- the theme
         // picker keeps its row hover and click behaviour (T43.1) and every
@@ -127,11 +140,19 @@ impl App {
             return Action::None;
         }
         let position = ratatui::layout::Position::new(mouse.column, mouse.row);
-        let frame = frame_at(
-            position,
-            self.layout.output_area.get(),
-            self.layout.tasks_area.get(),
-        );
+        // T20.3: the message frame joins the hit-test -- a pointer over it
+        // targets the Message frame (a click focuses it, the wheel scrolls
+        // nothing); everywhere else the two frames' shared hit-test decides.
+        // The zero rect a message-less render records contains no position.
+        let frame = if self.layout.message_area.get().contains(position) {
+            Some(FrameFocus::Message)
+        } else {
+            frame_at(
+                position,
+                self.layout.output_area.get(),
+                self.layout.tasks_area.get(),
+            )
+        };
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 if chip_clicked(&mouse, self.layout.menu_chip.get()) {
@@ -202,7 +223,10 @@ impl App {
                     // list was already focused (T18.2).
                     let was_focused = self.focus == FrameFocus::Tasks;
                     if let Some(frame) = frame {
-                        self.focus = frame;
+                        // T20.3: focus clicks go through `set_focus`, which
+                        // records the return frame when the message frame
+                        // takes the focus.
+                        self.set_focus(frame);
                     }
                     // A left click on a task row (SPEC section 13, T18.2).
                     // The index comes from the layout recorded before the

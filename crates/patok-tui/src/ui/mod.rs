@@ -40,7 +40,7 @@ pub use settings::{
 };
 
 use common::base_style;
-use message::{message_height, render_message};
+use message::{focused_message_height, message_height, render_message};
 use output::render_output;
 use status::status_widget;
 use tasks::render_tasks;
@@ -81,6 +81,15 @@ pub fn render(frame: &mut Frame, app: &App) {
         (rail, frames, status, None)
     };
     render_rail(frame, app, rail);
+    // The layout focus (T20.3): while the message frame holds the focus, the
+    // output and task frames lay out as if the frame the focus returns to
+    // (`message_return`) held it -- the message frame takes its own rows off
+    // the bottom on top of that split. A focus on a message-less frame (tests
+    // that assign `focus` directly) reads the same way.
+    let layout_focus = match app.focus {
+        FrameFocus::Message => app.message_return,
+        focus => focus,
+    };
     // The message frame (SPEC section 14, T20.1): while a status message
     // shows, it sits below the task list and above the minimized session
     // line and the button bar, carved off the bottom of the frames rect so
@@ -88,7 +97,13 @@ pub fn render(frame: &mut Frame, app: &App) {
     // changes. The split and the collapse below read the reduced height, so
     // the rows the message takes are gone from the other frames' budget.
     let text_width = usize::from(frames.width.saturating_sub(2));
-    let message_h = message_height(app, text_width, frames.height);
+    let unfocused_h = message_height(app, text_width, frames.height);
+    // T20.3: the focused message frame takes the room for the whole text.
+    let message_h = if app.focus == FrameFocus::Message {
+        focused_message_height(app, text_width, frames.height, unfocused_h)
+    } else {
+        unfocused_h
+    };
     let message = Rect::new(
         frames.x,
         frames.bottom().saturating_sub(message_h),
@@ -113,12 +128,13 @@ pub fn render(frame: &mut Frame, app: &App) {
     // rect here, which contains no position, so a click misses naturally.
     app.layout.message_close.set(Rect::default());
     // One merged view (T30.1): the agent output frame stacked above the task list
-    // frame, sized by the frame focus — the focused frame takes all the free space,
-    // the other shrinks to 5 content lines, or to a single line on a short
-    // terminal. The shrink or collapse follows the height that remains, so a
-    // minimized session's line is never grown into a frame.
+    // frame, sized by the layout focus — the focused frame takes all the free
+    // space, the other shrinks to 5 content lines, or to a single line on a
+    // short terminal. The shrink or collapse follows the height that remains,
+    // so a minimized session's line is never grown into a frame. T20.3: while
+    // the message frame holds the focus, the split follows the layout focus.
     let [output, tasks] =
-        Layout::vertical(frame_constraints(app.focus, frames.height)).areas(frames);
+        Layout::vertical(frame_constraints(layout_focus, frames.height)).areas(frames);
     app.layout.output_area.set(output);
     app.layout.tasks_area.set(tasks);
     let line_only = collapses_to_line(frames.height);
@@ -126,13 +142,13 @@ pub fn render(frame: &mut Frame, app: &App) {
         frame,
         app,
         output,
-        line_only && app.focus == FrameFocus::Tasks,
+        line_only && layout_focus == FrameFocus::Tasks,
     );
     render_tasks(
         frame,
         app,
         tasks,
-        line_only && app.focus == FrameFocus::Output,
+        line_only && layout_focus == FrameFocus::Output,
     );
     if message_h > 0 {
         render_message(frame, app, message);
@@ -178,7 +194,9 @@ pub fn collapses_to_line(height: u16) -> bool {
 /// output frame above the task list frame, with the focused frame taking all
 /// the free space and the other fixed at 7 rows (5 content lines plus its
 /// border), or at one row when [`collapses_to_line`] — never an equal
-/// percentage split.
+/// percentage split. T20.3: the `Message` arm lays the two frames out like
+/// the task list focus does; `render` passes the layout focus, so the arm
+/// only serves direct callers.
 pub fn frame_constraints(focus: FrameFocus, height: u16) -> [Constraint; 2] {
     let other = Constraint::Length(if collapses_to_line(height) {
         COLLAPSED_HEIGHT
@@ -187,7 +205,7 @@ pub fn frame_constraints(focus: FrameFocus, height: u16) -> [Constraint; 2] {
     });
     match focus {
         FrameFocus::Output => [Constraint::Min(1), other],
-        FrameFocus::Tasks => [other, Constraint::Min(1)],
+        FrameFocus::Tasks | FrameFocus::Message => [other, Constraint::Min(1)],
     }
 }
 

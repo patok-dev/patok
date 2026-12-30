@@ -58,6 +58,25 @@ pub(crate) fn message_height(app: &App, width: usize, avail: u16) -> u16 {
     height
 }
 
+/// The rows the message frame takes while it holds the focus (SPEC section
+/// 14, T20.3): the room for the whole text -- every wrapped line plus the two
+/// border rows, capped at `avail - 2` so the output and task frames keep
+/// their two rows between them -- but never fewer than the unfocused height
+/// `unfocused`, so focusing never shrinks the frame. Text that still does not
+/// fit ends in `…`: [`render_message`] ellipsizes the last visible line, and
+/// the frame does not scroll. Zero without a message.
+pub(crate) fn focused_message_height(app: &App, width: usize, avail: u16, unfocused: u16) -> u16 {
+    let Some(message) = &app.status else {
+        return 0;
+    };
+    let lines = wrap_words(message, width).len();
+    let full = u16::try_from(lines)
+        .unwrap_or(u16::MAX)
+        .saturating_add(2)
+        .min(avail.saturating_sub(2));
+    unfocused.max(full)
+}
+
 /// Draws the message frame into `area`: a bordered `Message` frame like the
 /// task list and agent output frames, its text left-aligned in the
 /// highlighted-text colour, with as many wrapped lines as the inner height

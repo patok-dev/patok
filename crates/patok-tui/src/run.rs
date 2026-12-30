@@ -576,6 +576,11 @@ async fn event_loop(
         app.fit_terminal(Rect::new(0, 0, size.width, size.height));
         // The timer recomputes on every render: refresh the clock first.
         app.clock.now.set(Instant::now());
+        // T20.3: the async writers below (the update and shutdown-progress
+        // arms) assign `status` directly, outside every input dispatch; a
+        // focused message frame whose message they cleared returns the focus
+        // here, before the draw.
+        app.settle_focus();
         terminal.draw(|frame| ui::render(frame, app))?;
         shutdown_done = false;
         pty_done = false;

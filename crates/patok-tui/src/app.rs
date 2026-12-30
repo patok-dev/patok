@@ -633,6 +633,11 @@ pub struct App {
     /// to the task list while the engine is idle and the agent output while a run
     /// is active.
     pub focus: FrameFocus,
+    /// The frame the focus returns to when a focused message frame disappears
+    /// (SPEC section 14, T20.3): stored by `set_focus` on entering the message
+    /// frame and kept current by `sync_focus` across idle/busy flips;
+    /// `settle_focus` reads it.
+    pub message_return: FrameFocus,
     /// The scanned project facts behind the idle scenario.
     pub project_status: ProjectScan,
     pub engine_version: String,
@@ -718,6 +723,7 @@ impl App {
             project: snapshot.project_dir,
             modals: ModalStack::new(),
             focus: FrameFocus::Tasks,
+            message_return: FrameFocus::Tasks,
             project_status: ProjectScan::default(),
             engine_version,
             version_mismatch: false,
@@ -856,6 +862,30 @@ impl App {
     /// Compares the engine's reported build version with this shell's own.
     pub fn check_version(&mut self, shell_version: &str) {
         self.version_mismatch = self.engine_version != shell_version;
+    }
+
+    /// Moves the frame focus to `frame` (SPEC section 14, T20.3): entering the
+    /// message frame from another frame stores the current focus in
+    /// [`App::message_return`], so [`App::settle_focus`] can return it when the
+    /// message frame disappears. New messages never come through here --
+    /// assigning `status` takes no focus.
+    pub(crate) fn set_focus(&mut self, frame: FrameFocus) {
+        if frame == FrameFocus::Message && self.focus != FrameFocus::Message {
+            self.message_return = self.focus;
+        }
+        self.focus = frame;
+    }
+
+    /// Reconciles the focus with the message frame's visibility (SPEC section
+    /// 14, T20.3): when the message frame holds the focus but no message is set
+    /// any more, the focus returns to the frame it came from. `status` is
+    /// assigned directly in many places, so instead of a setter this runs at
+    /// the end of every input dispatch (`on_key`, `on_mouse`, `apply`) and
+    /// before every draw in the event loop, which covers the async writers.
+    pub fn settle_focus(&mut self) {
+        if self.focus == FrameFocus::Message && self.status.is_none() {
+            self.focus = self.message_return;
+        }
     }
 
     /// A shell-side notice line in the main pane (e.g. a config reload warning).

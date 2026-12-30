@@ -27,7 +27,9 @@ use crate::view::FrameFocus;
 /// starts the build loop, bootstraps the queue (NeedsQueue) or runs a
 /// discovery round while the engine is idle, the arrow
 /// keys (and `j`/`k`) move the selection (T4.1), Shift+H/J/K/L move, indent or
-/// outdent the selected task (T4.2), Tab moves the keys to the other frame.
+/// outdent the selected task (T4.2), Tab moves the keys to the next frame in
+/// the cycle -- the message frame while one is visible, the agent output
+/// otherwise (T20.3).
 pub(super) fn task_hints(app: &App) -> Vec<&'static str> {
     let mut hints = vec!["a add", "e edit", "Space read"];
     if !app.run.stopping {
@@ -42,7 +44,11 @@ pub(super) fn task_hints(app: &App) -> Vec<&'static str> {
     }
     hints.push("↑↓ select");
     hints.push("HJKL move");
-    hints.push("Tab output");
+    hints.push(if app.status.is_some() {
+        "Tab message"
+    } else {
+        "Tab output"
+    });
     hints
 }
 

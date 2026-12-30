@@ -16,7 +16,15 @@ use crate::reader::follow_task;
 use crate::view::FrameFocus;
 
 impl App {
+    /// The event reducer, wrapped (T20.3) so the focus reconcile runs after
+    /// every event: an event that clears the message (the planning end)
+    /// returns a focused message frame's focus.
     pub fn apply(&mut self, event: EngineEvent) {
+        self.dispatch_event(event);
+        self.settle_focus();
+    }
+
+    fn dispatch_event(&mut self, event: EngineEvent) {
         // The shared mapping owns the pane's lines; it reads only the pane's
         // open flag, captured here before the state match runs.
         let out = event_lines(&event, self.run.output.is_open());
@@ -197,10 +205,18 @@ impl App {
     }
 
     /// Restores the state-implied focus when the idle/busy classification flips; a
-    /// manual Tab or mouse choice persists while the state stays.
+    /// manual Tab or mouse choice persists while the state stays. T20.3: a
+    /// focused message frame keeps the focus across the flip while its message
+    /// shows -- the frame the focus returns to follows the state instead, so a
+    /// later disappearance lands on the current state's frame, not a stale
+    /// one.
     fn sync_focus(&mut self, was_idle: bool) {
         if was_idle != self.is_idle() {
-            self.focus = self.state_focus();
+            if self.focus == FrameFocus::Message && self.status.is_some() {
+                self.message_return = self.state_focus();
+            } else {
+                self.focus = self.state_focus();
+            }
         }
     }
 

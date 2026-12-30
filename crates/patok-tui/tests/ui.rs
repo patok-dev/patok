@@ -12,7 +12,8 @@ use patok_core::event::{
 use patok_core::pipeline::PipelineState;
 use patok_core::task;
 use patok_tui::{
-    App, format_elapsed, output_title, output_title_parts, output_title_spans, render,
+    Action, App, FrameFocus, format_elapsed, output_title, output_title_parts, output_title_spans,
+    render,
 };
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -440,6 +441,18 @@ fn the_message_frame_survives_tiny_terminals() {
         // draw produced exactly width x height cells.
         assert_eq!(buffer.area().width, width);
         assert_eq!(buffer.area().height, height);
+        // The focused frame takes the room for the whole text (T20.3); the
+        // same sizes must not panic or overflow either.
+        app.focus = FrameFocus::Message;
+        let buffer = draw_buffer_of(&app, width, height);
+        let area = app.layout.message_area.get();
+        assert!(
+            area.right() <= width && area.bottom() <= height,
+            "the focused message frame stays on screen at {width}x{height}: {area:?}"
+        );
+        assert_eq!(buffer.area().width, width);
+        assert_eq!(buffer.area().height, height);
+        app.focus = FrameFocus::Tasks;
     }
 }
 
@@ -567,6 +580,245 @@ fn the_one_row_message_line_carries_the_close_button_at_its_right_end() {
     ));
     assert_eq!(action, patok_tui::Action::None);
     assert_eq!(app.status, None, "the click hides the message");
+}
+
+/// Tab cycles the frame focus (SPEC section 14, T20.3): output, tasks and --
+/// while a message is visible -- the message frame; without a message it
+/// stays the two-way output/tasks switch.
+#[test]
+fn tab_cycles_output_tasks_and_message_while_a_message_is_visible() {
+    let mut app = app();
+    // Without a message: the two-way switch.
+    assert_eq!(app.focus, FrameFocus::Tasks);
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.focus, FrameFocus::Output);
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.focus, FrameFocus::Tasks);
+    // With a message: Tasks -> Message -> Output -> Tasks.
+    app.status = Some("A short notice.".into());
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.focus, FrameFocus::Message);
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.focus, FrameFocus::Output);
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.focus, FrameFocus::Tasks);
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.focus, FrameFocus::Message);
+    // Hiding the message takes it out of the cycle again.
+    app.status = None;
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.focus, FrameFocus::Output);
+}
+
+/// A click inside the message frame focuses it (SPEC section 14, T20.3),
+/// like a click inside the other frames, and hides nothing; a click on the
+/// output frame takes the focus back.
+#[test]
+fn a_click_inside_the_message_frame_focuses_it() {
+    let mut app = app();
+    app.status = Some("A short notice.".into());
+    draw(&app, 80, 24);
+    let area = app.layout.message_area.get();
+    assert!(area.height >= 3, "{area:?}");
+    // The text row's left end, off the [x] button on the title row.
+    let action = app.on_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        area.x + 2,
+        area.y + 1,
+    ));
+    assert_eq!(action, Action::None);
+    assert_eq!(app.focus, FrameFocus::Message);
+    assert_eq!(
+        app.status.as_deref(),
+        Some("A short notice."),
+        "the click hides nothing"
+    );
+    // With the message focused, `d` stays detach, as with the output focus
+    // (T20.3), and the wheel over the frame scrolls nothing.
+    assert_eq!(press(&mut app, KeyCode::Char('d')), Action::Detach);
+    assert_eq!(app.focus, FrameFocus::Message);
+    let scroll = app.scroll;
+    app.on_mouse(mouse(MouseEventKind::ScrollDown, area.x + 2, area.y + 1));
+    assert_eq!(app.scroll, scroll, "the message frame does not scroll");
+    // A click on the output frame takes the focus back.
+    let output = app.layout.output_area.get();
+    app.on_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        output.x + 2,
+        output.y + 1,
+    ));
+    assert_eq!(app.focus, FrameFocus::Output);
+}
+
+/// A new message never takes the focus (SPEC section 14, T20.3): assigning
+/// `status` moves nothing, and neither a key dispatch nor an event
+/// application moves the focus towards the message frame.
+#[test]
+fn a_new_message_never_takes_the_focus() {
+    let mut app = app();
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.focus, FrameFocus::Output);
+    app.status = Some("A short notice.".into());
+    assert_eq!(app.focus, FrameFocus::Output, "assigning moves nothing");
+    press(&mut app, KeyCode::End);
+    assert_eq!(
+        app.focus,
+        FrameFocus::Output,
+        "a key dispatch moves nothing"
+    );
+    app.apply(EngineEvent::TaskStarted {
+        id: "T1.2".into(),
+        description: String::new(),
+    });
+    assert_eq!(app.focus, FrameFocus::Output, "an event moves nothing");
+    // A second message while the message frame holds the focus keeps it
+    // there and leaves the return frame untouched.
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.focus, FrameFocus::Message);
+    let return_frame = app.message_return;
+    app.status = Some("A newer notice.".into());
+    assert_eq!(app.focus, FrameFocus::Message);
+    assert_eq!(app.message_return, return_frame);
+}
+
+/// When a focused message frame disappears, the focus returns to the frame
+/// that held it before (SPEC section 14, T20.3): after the `[x]` click,
+/// after Enter clears the message and after the planning run it describes
+/// ends.
+#[test]
+fn the_focus_returns_to_the_previous_frame_when_the_message_frame_disappears() {
+    // After [x]: tab into the message from the task list, then click.
+    let mut hidden = app();
+    hidden.status = Some("A short notice.".into());
+    press(&mut hidden, KeyCode::Tab);
+    assert_eq!(hidden.focus, FrameFocus::Message);
+    draw(&hidden, 80, 24);
+    let close = hidden.layout.message_close.get();
+    hidden.on_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        close.x + 1,
+        close.y,
+    ));
+    assert_eq!(hidden.status, None);
+    assert_eq!(
+        hidden.focus,
+        FrameFocus::Tasks,
+        "the focus returns after [x]"
+    );
+
+    // After Enter: click into the message from the output frame, then
+    // press Enter, which clears the message on its way to the build start.
+    let mut entered = app();
+    press(&mut entered, KeyCode::Tab);
+    assert_eq!(entered.focus, FrameFocus::Output);
+    entered.status = Some("A short notice.".into());
+    draw(&entered, 80, 24);
+    let area = entered.layout.message_area.get();
+    entered.on_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        area.x + 2,
+        area.y + 1,
+    ));
+    assert_eq!(entered.focus, FrameFocus::Message);
+    assert_eq!(entered.message_return, FrameFocus::Output);
+    assert_eq!(press(&mut entered, KeyCode::Enter), Action::StartBuild);
+    assert_eq!(entered.status, None, "Enter cleared the message");
+    assert_eq!(
+        entered.focus,
+        FrameFocus::Output,
+        "the focus returns after Enter"
+    );
+
+    // After the planning end: the PlanningChanged event clears the message
+    // and flips the engine back to idle.
+    let mut planned = app();
+    planned.apply(EngineEvent::PlanningChanged { planning: true });
+    assert_eq!(planned.focus, FrameFocus::Output);
+    planned.status = Some("The planner is already running.".into());
+    press(&mut planned, KeyCode::Tab);
+    press(&mut planned, KeyCode::Tab);
+    assert_eq!(planned.focus, FrameFocus::Message);
+    planned.apply(EngineEvent::PlanningChanged { planning: false });
+    assert_eq!(planned.status, None, "the planning end clears the message");
+    assert_eq!(
+        planned.focus,
+        FrameFocus::Tasks,
+        "the focus returns after the planning end"
+    );
+}
+
+/// A state flip while a focused message still shows keeps the focus on the
+/// message frame and moves the return frame to the state's frame (T20.3),
+/// so a later disappearance lands on the current state's frame.
+#[test]
+fn a_state_flip_keeps_the_message_focus_and_moves_the_return_frame() {
+    let mut app = app();
+    app.status = Some("A short notice.".into());
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.focus, FrameFocus::Message);
+    assert_eq!(app.message_return, FrameFocus::Tasks);
+    app.apply(EngineEvent::PlanningChanged { planning: true });
+    assert_eq!(app.focus, FrameFocus::Message, "the flip keeps the focus");
+    assert_eq!(
+        app.message_return,
+        FrameFocus::Output,
+        "the return frame follows the state"
+    );
+    // When the message then disappears, the focus lands on the state's frame.
+    app.status = None;
+    app.settle_focus();
+    assert_eq!(app.focus, FrameFocus::Output);
+}
+
+/// The focused message frame takes the room for the whole text (SPEC
+/// section 14, T20.3): a long message the unfocused frame cuts at three
+/// lines shows in full when focused, and still ends in `…` when even the
+/// focused frame cannot hold it.
+#[test]
+fn the_focused_message_frame_shows_the_whole_text() {
+    let mut fit = app();
+    // Five or six wrapped lines at the frame's 78-column text width.
+    let message = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty";
+    fit.status = Some(message.into());
+    draw(&fit, 80, 24);
+    let unfocused = fit.layout.message_area.get();
+    assert_eq!(
+        unfocused.height, 5,
+        "three text lines plus borders: {unfocused:?}"
+    );
+    // Tab into the message: Tasks -> Message.
+    press(&mut fit, KeyCode::Tab);
+    assert_eq!(fit.focus, FrameFocus::Message);
+    let buffer = draw_buffer_of(&fit, 80, 24);
+    let area = fit.layout.message_area.get();
+    assert!(
+        area.height > unfocused.height,
+        "the focused frame grows: {area:?} vs {unfocused:?}"
+    );
+    // Every wrapped line of the text appears inside the frame, with no
+    // ellipsis: the whole text fits.
+    let text: String = (area.y + 1..area.bottom() - 1)
+        .map(|y| {
+            (area.x + 1..area.right() - 1)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(text.contains("twenty"), "the tail shows: {text:?}");
+    assert!(!text.contains('…'), "nothing is cut off: {text:?}");
+    // A message too long even for the focused frame still ends in `…`.
+    let mut huge = app();
+    huge.status = Some(message.repeat(8));
+    press(&mut huge, KeyCode::Tab);
+    assert_eq!(huge.focus, FrameFocus::Message);
+    let buffer = draw_buffer_of(&huge, 80, 24);
+    let area = huge.layout.message_area.get();
+    let last: String = (area.x + 1..area.right() - 1)
+        .map(|x| buffer[(x, area.bottom() - 2)].symbol())
+        .collect();
+    assert!(last.contains('…'), "the focused frame still cuts: {last:?}");
 }
 
 #[test]
@@ -3718,6 +3970,10 @@ mod explore {
         );
         assert_eq!(app.status.as_deref(), Some("Run mode switched to sprint."));
         // A plain Tab keeps switching the frame focus only, never the run mode.
+        // The run-mode message is cleared first: while a message is visible
+        // Tab cycles through the message frame too (T20.3), which this
+        // two-way assertion is not about.
+        app.status = None;
         assert_eq!(app.focus, FrameFocus::Tasks);
         assert_eq!(app.on_key(key(KeyCode::Tab)), Action::None);
         assert_eq!(app.focus, FrameFocus::Output);
@@ -4955,9 +5211,10 @@ mod view {
             let mut app = long_app();
             app.focus = focus;
             draw(&app, 80, 20);
-            let (area, bar) = match focus {
-                FrameFocus::Tasks => (app.layout.output_area.get(), app.layout.output_bar.get()),
-                FrameFocus::Output => (app.layout.tasks_area.get(), app.layout.task_bar.get()),
+            let (area, bar) = if focus == FrameFocus::Tasks {
+                (app.layout.output_area.get(), app.layout.output_bar.get())
+            } else {
+                (app.layout.tasks_area.get(), app.layout.task_bar.get())
             };
             assert_eq!(area.height, 1, "{focus:?} collapses to one line");
             assert_eq!(bar, Rect::default(), "{focus:?} collapsed bar rect");

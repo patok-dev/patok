@@ -39,7 +39,16 @@ fn shifted_char(key: KeyEvent) -> KeyEvent {
 }
 
 impl App {
+    /// The main view's key handler, wrapped (T20.3) so the focus reconcile
+    /// runs after every path, the early returns included: a key that clears
+    /// the message (Enter) returns a focused message frame's focus.
     pub fn on_key(&mut self, key: KeyEvent) -> Action {
+        let action = self.dispatch_key(key);
+        self.settle_focus();
+        action
+    }
+
+    fn dispatch_key(&mut self, key: KeyEvent) -> Action {
         if key.kind == KeyEventKind::Release {
             return Action::None;
         }
@@ -111,12 +120,19 @@ impl App {
             // Kitty-enhanced terminals report Shift plus Tab as a Tab with the
             // SHIFT modifier instead of BackTab; both encode the same key.
             KeyCode::Tab if key.modifiers.contains(KeyModifiers::SHIFT) => self.flip_run_mode(),
-            // Tab switches the frame focus; the layout resizes around it.
+            // Tab cycles the frame focus (SPEC section 14, T20.3): output, tasks and --
+            // while a message is visible -- the message frame; without a message
+            // it stays the two-way output/tasks switch. The layout resizes
+            // around it. `set_focus` records the frame the focus returns to
+            // when a focused message frame disappears.
             KeyCode::Tab => {
-                self.focus = match self.focus {
+                let next = match self.focus {
                     FrameFocus::Output => FrameFocus::Tasks,
+                    FrameFocus::Tasks if self.status.is_some() => FrameFocus::Message,
                     FrameFocus::Tasks => FrameFocus::Output,
+                    FrameFocus::Message => FrameFocus::Output,
                 };
+                self.set_focus(next);
                 Action::None
             }
             // Left and Right switch agent tabs while the output frame is focused.
