@@ -250,14 +250,15 @@ The title shows the task's ID, its state and its position (`3/7`).
 
 Inside the reader: `↑`/`↓` (or `j`/`k`) and the mouse wheel scroll one line,
 `PageUp`/`PageDown` scroll a page, and while the text overflows a scrollbar
-and a line-range readout (`1-12/48`) show the position. `←`/`→` (or `h`/`l`)
-show the previous or next task, starting at the top of its text and stopping
-at the ends of the list. `e` opens the edit dialog for a pending task; for a
-done or running task it does nothing and is not advertised. `Esc` or `Space`
-closes the reader, leaving the list cursor on the task last shown. The
-footer buttons are clickable, and keys and clicks do not reach what is
-underneath. While the task list changes underneath, the reader stays on the
-same task and closes if that task is removed.
+shows the position and a line-range readout (`1-12/48`) shows on the popup's
+bottom border. `←`/`→` (or `h`/`l`) show the previous or next task, starting
+at the top of its text and stopping at the ends of the list. `e` opens the
+edit dialog for a pending task; for a done or running task it does nothing
+and is not advertised. `Esc` or `Space` closes the reader, leaving the list
+cursor on the task last shown. The footer buttons are clickable, and keys
+and clicks do not reach what is underneath. While the task list changes
+underneath, the reader stays on the same task and closes if that task is
+removed.
 
 ## Manage tasks
 

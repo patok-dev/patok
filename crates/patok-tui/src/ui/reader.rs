@@ -1,11 +1,12 @@
 //! The task reader popup's renderer (SPEC section 13, T18.1): a fixed-size
 //! modal -- the shared dialog area, so its size does not depend on the text
 //! -- titled with the task's ID, state and position, the full text
-//! word-wrapped and scrollable with a scrollbar and a line-range readout on
-//! overflow, and a footer of clickable buttons.
+//! word-wrapped and scrollable with a scrollbar on overflow, a line-range
+//! readout on the bottom border, and a footer of clickable buttons.
 
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::Style;
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 
@@ -19,8 +20,10 @@ use crate::modal::{Modal, ModalLayer};
 /// carries the ID, the state (done, running or pending) and the position
 /// (`3/7`); the body wraps the full text at the body's width less two
 /// columns -- always, leaving room for a gap and the scrollbar -- and the
-/// footer shows the line-range readout and the scroll hint only while the
-/// text overflows, then the buttons.
+/// footer shows the scroll hint only while the text overflows, then the
+/// buttons. The line-range readout sits on the modal's bottom border while
+/// the text overflows, so the footer buttons can never clip it at narrow
+/// widths.
 pub(crate) fn render_reader(frame: &mut Frame, app: &App) {
     let theme = app.theme();
     let area = Modal::Reader.area(app, frame.area());
@@ -67,15 +70,33 @@ pub(crate) fn render_reader(frame: &mut Frame, app: &App) {
         .collect();
     frame.render_widget(Paragraph::new(visible), body);
     render_scrollbar(frame, theme, body, scroll, lines.len());
-    // The readout leads the hints so clipping never hides it; both appear
-    // only while the text overflows.
-    let mut hints: Vec<String> = Vec::new();
-    if max_scroll > 0 {
+    // The scroll hint shows only while the text overflows.
+    let hints: Vec<&str> = if max_scroll > 0 {
+        vec!["↑↓ scroll"]
+    } else {
+        Vec::new()
+    };
+    render_modal_footer(frame, footer, &hints, &Modal::Reader.buttons(app), theme);
+    // The line-range readout sits on the modal's bottom border, right-aligned
+    // against the inner edge so the corner and the rest of the border stay
+    // intact, drawn after the frame so it covers the border line: the footer
+    // buttons can never clip it at narrow widths (SPEC section 13).
+    if max_scroll > 0 && area.height > 1 {
         let first = scroll + 1;
         let last = (scroll + height).min(lines.len());
-        hints.push(format!("{first}-{last}/{}", lines.len()));
-        hints.push("↑↓ scroll".to_string());
+        let text = format!(" {first}-{last}/{} ", lines.len());
+        let width = u16::try_from(text.chars().count())
+            .unwrap_or(u16::MAX)
+            .min(chrome.inner.width);
+        let readout = Rect::new(
+            chrome.inner.right().saturating_sub(width),
+            area.bottom() - 1,
+            width,
+            1,
+        );
+        frame.render_widget(
+            Paragraph::new(Line::styled(text, Style::new().fg(theme.muted_text))),
+            readout,
+        );
     }
-    let hints: Vec<&str> = hints.iter().map(String::as_str).collect();
-    render_modal_footer(frame, footer, &hints, &Modal::Reader.buttons(app), theme);
 }

@@ -48,7 +48,7 @@ fn footer() -> Rect {
     Rect::new(inner.x, inner.bottom() - 1, inner.width, 1)
 }
 
-/// The line-range readout rendered in the reader's footer, as
+/// The line-range readout rendered on the reader's bottom border, as
 /// (first, last, total); `None` when no readout shows.
 fn readout(screen: &str) -> Option<(usize, usize, usize)> {
     for line in screen.lines() {
@@ -196,18 +196,59 @@ fn the_readout_and_scrollbar_appear_only_on_overflow() {
     assert_eq!(readout(&screen), None, "{screen}");
     let buffer = draw_buffer(&app);
     assert_eq!(buffer[(scrollbar_column, body_top)].symbol(), " ");
-    // A long task: the readout leads the footer hints and the scrollbar
-    // draws its thumb at the top of the body's right column.
+    // A long task: the readout sits on the modal's bottom border and the
+    // scrollbar draws its thumb at the top of the body's right column.
     let mut app = reader_app(&long_tasks());
     open(&mut app);
     let screen = draw(&app, 80, 24);
     assert_eq!(readout(&screen), Some((1, 17, 25)), "{screen}");
-    // The readout leads the hints, so the button zone's clipping never hides
-    // it (the trailing scroll hint itself clips at this width).
-    assert!(screen.contains("1-17/25 · ↑↓"), "{screen}");
+    // The readout ends against the bottom-right corner, so the footer
+    // buttons can never clip it; the scroll hint fits the footer at this
+    // width now that the readout no longer shares the row.
+    let bottom = screen
+        .lines()
+        .nth(usize::from(area().bottom() - 1))
+        .unwrap();
+    assert!(bottom.contains(" 1-17/25 ┘"), "{screen}");
+    assert!(screen.contains("↑↓ scroll"), "{screen}");
     let buffer = draw_buffer(&app);
     assert_eq!(buffer[(scrollbar_column, body_top)].symbol(), "█");
     assert_eq!(buffer[(scrollbar_column, body_top + 16)].symbol(), "│");
+}
+
+#[test]
+fn the_readout_stays_whole_on_a_narrow_terminal() {
+    // A 60-column terminal: the modal is the shared dialog area, 60x20, so
+    // the body is 17 rows and the wrap width is 56 -- five ten-column words
+    // to a line, so `long_tasks()` wraps to 30 lines.
+    let area = dialog_area(Rect::new(0, 0, 60, 24));
+    assert_eq!(area, Rect::new(0, 2, 60, 20));
+    let bottom = usize::from(area.bottom() - 1);
+    // A pending task, so all four buttons crowd the footer row.
+    let mut app = reader_app(&long_tasks());
+    open(&mut app);
+    let screen = draw(&app, 60, 24);
+    assert_eq!(readout(&screen), Some((1, 17, 30)), "{screen}");
+    // The whole readout shows on the bottom border at this width, and the
+    // buttons still render.
+    let row = screen.lines().nth(bottom).unwrap();
+    assert!(row.contains(" 1-17/30 ┘"), "{screen}");
+    assert!(screen.contains("[ e ] Edit"), "{screen}");
+    assert!(screen.contains("[ Esc ] Close"), "{screen}");
+    // Longer counts stay whole too: 600 of the same words wrap to 120 lines.
+    let words = vec!["abcdefghij"; 600].join(" ");
+    let mut app = reader_app(&format!("- [ ] T1.1: {words}\n- [ ] T1.2: short\n"));
+    open(&mut app);
+    // The first render sets the scroll limits the keys clamp against.
+    let screen = draw(&app, 60, 24);
+    let row = screen.lines().nth(bottom).unwrap();
+    assert!(row.contains(" 1-17/120 ┘"), "{screen}");
+    for _ in 0..10 {
+        press(&mut app, KeyCode::PageDown);
+    }
+    let screen = draw(&app, 60, 24);
+    let row = screen.lines().nth(bottom).unwrap();
+    assert!(row.contains(" 104-120/120 ┘"), "{screen}");
 }
 
 #[test]
