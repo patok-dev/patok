@@ -5,6 +5,8 @@
 //! left/right or h/l, `e` to edit a pending task, Esc or Space to close with
 //! the list cursor on the task last shown, clickable footer buttons -- staying
 //! on the same task while the list changes and closing if it is removed.
+//! T18.2: a left click on a task row selects it (focusing the list first if
+//! needed) and a click on the already selected row opens the reader.
 
 mod support;
 
@@ -79,6 +81,31 @@ fn click(app: &mut App, rect: Rect) -> Action {
         rect.x + rect.width / 2,
         rect.y + rect.height / 2,
     ))
+}
+
+/// A left click on the task list's content row `row` (0-based within the
+/// content rect the last render recorded), at the row's second column.
+fn click_task_row(app: &mut App, row: u16) -> Action {
+    let rows = app.layout.task_rows.get();
+    app.on_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        rows.x + 1,
+        rows.y + row,
+    ))
+}
+
+/// A task list long enough to scroll on an 80x24 screen: 20 done tasks, then
+/// 20 pending, so the auto view anchors a third of the way above the first
+/// pending task and the wheel can scroll the view up from it.
+fn scroll_tasks() -> String {
+    let mut text = String::new();
+    for n in 1..=20 {
+        text.push_str(&format!("- [x] T2.{n}: done thing {n}\n"));
+    }
+    for n in 21..=40 {
+        text.push_str(&format!("- [ ] T2.{n}: later thing {n}\n"));
+    }
+    text
 }
 
 #[test]
@@ -427,4 +454,121 @@ fn the_reader_stays_on_its_task_while_the_list_changes() {
         tasks: task::parse("- [ ] T1.1: third task\n"),
     });
     assert!(app.open_modals().is_empty());
+}
+
+#[test]
+fn a_click_selects_a_row_and_a_click_on_the_selected_row_opens_the_reader() {
+    let mut app = reader_app(TASKS);
+    // Start with the output frame focused, so the task list is unfocused.
+    app.focus = FrameFocus::Output;
+    draw(&app, 80, 24);
+    // The default selection is the first pending task (index 1), shown on
+    // content row 1 - offset.
+    assert_eq!(app.selected_task_index(), Some(1));
+    let offset = app.layout.task_offset.get();
+    // A first click on the default row of the unfocused list focuses the
+    // list and selects the row, without opening the reader.
+    assert_eq!(click_task_row(&mut app, (1 - offset) as u16), Action::None);
+    assert_eq!(app.focus, FrameFocus::Tasks);
+    assert_eq!(app.task_cursor, Some(1));
+    assert_eq!(app.selected_task_index(), Some(1));
+    assert!(app.open_modals().is_empty(), "no reader on the first click");
+    // A click on another row selects it, still without opening the reader.
+    // The focused list resizes the frames, so re-read the recorded geometry.
+    draw(&app, 80, 24);
+    let offset = app.layout.task_offset.get();
+    assert_eq!(click_task_row(&mut app, (2 - offset) as u16), Action::None);
+    assert_eq!(app.selected_task_index(), Some(2));
+    assert!(app.open_modals().is_empty());
+    // A click on the already selected row opens the reader on that task.
+    draw(&app, 80, 24);
+    let offset = app.layout.task_offset.get();
+    assert_eq!(click_task_row(&mut app, (2 - offset) as u16), Action::None);
+    assert_eq!(app.open_modals(), vec![Modal::Reader]);
+    let screen = draw(&app, 80, 24);
+    assert!(screen.contains(" T1.3 · pending · 3/3 "), "{screen}");
+}
+
+#[test]
+fn clicks_off_the_task_rows_select_nothing() {
+    let mut app = reader_app(TASKS);
+    draw(&app, 80, 24);
+    let rows = app.layout.task_rows.get();
+    let tasks = app.layout.tasks_area.get();
+    let before = (app.task_cursor, app.selected_task_index());
+    // The frame's top border row, above the content rect.
+    app.on_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        rows.x + 1,
+        tasks.y,
+    ));
+    // A blank content row below the last of the three tasks.
+    app.on_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        rows.x + 1,
+        rows.y + 5,
+    ));
+    // The hints strip row the focused frame reserves below the content.
+    app.on_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        rows.x + 1,
+        rows.y + rows.height,
+    ));
+    assert_eq!((app.task_cursor, app.selected_task_index()), before);
+    assert!(app.open_modals().is_empty());
+    // A collapsed frame records no rows: on a short terminal with the output
+    // focused the task list is a single line, and a click on it selects
+    // nothing (it only focuses the frame).
+    let mut short = reader_app(TASKS);
+    short.focus = FrameFocus::Output;
+    draw(&short, 80, 20);
+    assert_eq!(short.layout.tasks_area.get().height, 1);
+    let line = short.layout.tasks_area.get();
+    short.on_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        line.x + 2,
+        line.y,
+    ));
+    assert_eq!(short.task_cursor, None);
+    assert_eq!(short.selected_task_index(), Some(1));
+    assert!(short.open_modals().is_empty());
+}
+
+#[test]
+fn a_click_on_a_wheel_scrolled_list_selects_the_row_under_the_pointer() {
+    let mut app = reader_app(&scroll_tasks());
+    draw(&app, 80, 24);
+    let rows = app.layout.task_rows.get();
+    // Wheel-scroll the view up from the auto view, toward earlier tasks.
+    for _ in 0..3 {
+        app.on_mouse(mouse(MouseEventKind::ScrollUp, rows.x + 1, rows.y + 1));
+    }
+    draw(&app, 80, 24);
+    let offset = app.layout.task_offset.get();
+    assert!(
+        offset < app.layout.task_follow.get(),
+        "the wheel scrolled the view up from the follow anchor"
+    );
+    // A click on the top visible row -- above the follow anchor -- selects
+    // the task under the pointer without opening the reader (the selection
+    // was the first pending task).
+    assert_eq!(click_task_row(&mut app, 0), Action::None);
+    assert_eq!(app.selected_task_index(), Some(offset));
+    assert!(app.open_modals().is_empty());
+    // The next render keeps the same first visible row: the selection moves
+    // the follow anchor down to the clicked row and the scroll compensates.
+    draw(&app, 80, 24);
+    assert_eq!(app.layout.task_offset.get(), offset);
+    // Wheel-scroll up again and click a row below the follow anchor: the
+    // wheel scroll survives the selection.
+    for _ in 0..2 {
+        app.on_mouse(mouse(MouseEventKind::ScrollUp, rows.x + 1, rows.y + 1));
+    }
+    draw(&app, 80, 24);
+    let offset = app.layout.task_offset.get();
+    assert_eq!(click_task_row(&mut app, 5), Action::None);
+    assert_eq!(app.selected_task_index(), Some(offset + 5));
+    assert!(app.open_modals().is_empty());
+    draw(&app, 80, 24);
+    assert_eq!(app.layout.task_offset.get(), offset);
 }

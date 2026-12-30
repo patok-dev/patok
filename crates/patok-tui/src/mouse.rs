@@ -54,10 +54,12 @@ impl App {
     }
 
     /// Mouse events on the merged view: a click inside one of the two frames
-    /// focuses it; a click on the status bar's interactive chips runs the
-    /// action its key triggers -- the m menu chip opens the m menu (T133.1),
-    /// the idle Enter chip starts the build loop, bootstraps the queue (NeedsQueue)
-    /// or runs a discovery round,
+    /// focuses it, and a left click on a task row selects it -- a click on
+    /// the already selected row of an already focused list opens the task
+    /// reader (SPEC section 13, T18.2) --; a click on the status bar's
+    /// interactive chips runs the action its key triggers -- the m menu chip
+    /// opens the m menu (T133.1), the idle Enter chip starts the build loop,
+    /// bootstraps the queue (NeedsQueue) or runs a discovery round,
     /// and the running Esc stop chip opens the stop dialog (T134.1) -- and a
     /// wheel step scrolls the frame the pointer is over, one line per step,
     /// without moving the focus. A minimized interactive session (T13.1)
@@ -129,8 +131,40 @@ impl App {
                     self.open_stop();
                     Action::None
                 } else {
+                    // Read before the focus assignment: a click on the
+                    // already selected row opens the reader only when the
+                    // list was already focused (T18.2).
+                    let was_focused = self.focus == FrameFocus::Tasks;
                     if let Some(frame) = frame {
                         self.focus = frame;
+                    }
+                    // A left click on a task row (SPEC section 13, T18.2).
+                    // The index comes from the layout recorded before the
+                    // click: focusing the list resizes the frames, so the
+                    // clicked task may move on screen after the first click.
+                    let rows = self.layout.task_rows.get();
+                    if rows.contains(position) {
+                        let index =
+                            self.layout.task_offset.get() + usize::from(position.y - rows.y);
+                        // A blank row below the last task only focuses.
+                        if index < self.run.tasks.len() {
+                            if was_focused && self.selected_task_index() == Some(index) {
+                                // A click on the already selected row opens
+                                // the reader on it -- the highlighted default
+                                // row included when no cursor is set.
+                                return self.open_reader();
+                            }
+                            // Select the row without moving the view: the
+                            // follow anchor drops to the clicked row when it
+                            // sits above it (a wheel-scrolled view) and the
+                            // scroll compensates, so the next render shows
+                            // the same rows. `move_task_cursor` would reset
+                            // `task_scroll` and jump the view.
+                            let follow = self.layout.task_follow.get().min(index);
+                            self.layout.task_follow.set(follow);
+                            self.task_scroll = follow - self.layout.task_offset.get();
+                            self.task_cursor = Some(index);
+                        }
                     }
                     let clicked = self
                         .layout

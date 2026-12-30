@@ -436,6 +436,16 @@ pub struct LayoutCache {
     pub output_area: Cell<Rect>,
     /// The task list frame's rect at the last render; mouse hit-testing reads it.
     pub tasks_area: Cell<Rect>,
+    /// The task list's content rect at the last render (T18.2); a left click
+    /// inside it selects the row under the pointer, and a click on the
+    /// already selected row of an already focused list opens the task reader.
+    /// A collapsed frame records the zero rect, which contains no position,
+    /// so a click on its single line misses naturally.
+    pub task_rows: Cell<Rect>,
+    /// The first visible task index at the last render, after any wheel
+    /// scroll (T18.2); a row click maps its content row through this offset
+    /// to the task index.
+    pub task_offset: Cell<usize>,
     /// The status bar's m menu chip rect at the last render (T133.1); a left
     /// click on it opens the m menu (the m key's action) and a click while
     /// the menu is open closes it. The zero rect a chip-less render records

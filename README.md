@@ -240,9 +240,11 @@ Make sure that directory is on your `PATH`.
 
 ## Task list
 
-The interactive task list shows one line per task. `Space` with the task list
-focused opens the task reader on the selected task -- done, running or
-pending -- a fixed-size popup showing the task's full text, word-wrapped.
+The interactive task list shows one line per task. A left click on a row
+selects it, focusing the list first if another frame has the focus, and a
+click on the already selected row opens the task reader. `Space` with the
+task list focused opens the task reader on the selected task -- done, running
+or pending -- a fixed-size popup showing the task's full text, word-wrapped.
 The title shows the task's ID, its state and its position (`3/7`).
 
 Inside the reader: `↑`/`↓` (or `j`/`k`) and the mouse wheel scroll one line,

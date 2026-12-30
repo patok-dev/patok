@@ -89,6 +89,10 @@ pub(super) fn render_tasks(frame: &mut Frame, app: &App, area: Rect, collapsed: 
             title = tasks_title(app, None);
         }
         app.layout.task_max_scroll.set(0);
+        // A collapsed frame has no rows to click (T18.2); the zero rect
+        // contains no position, so a click on its single line misses.
+        app.layout.task_rows.set(Rect::default());
+        app.layout.task_offset.set(0);
         render_collapsed(frame, area, title, Vec::new(), "↑", theme);
         return;
     }
@@ -128,6 +132,11 @@ pub(super) fn render_tasks(frame: &mut Frame, app: &App, area: Rect, collapsed: 
     app.layout.task_follow.set(follow);
     app.layout.task_max_scroll.set(follow);
     let offset = follow.saturating_sub(app.task_scroll.min(follow));
+    // The row geometry the mouse hit-testing reads (T18.2): the content rect
+    // and the first visible index after any wheel scroll, recorded at every
+    // render so a click maps its row through the offset to the task index.
+    app.layout.task_rows.set(content);
+    app.layout.task_offset.set(offset);
     let items: Vec<ListItem> = app
         .run
         .tasks
