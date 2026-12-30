@@ -466,6 +466,20 @@ prefix of its own agent. The system prompt is not shown; Codex and Vibe prepend
 it inside the provider. The 5000-line output limit still applies, so a long
 prompt pushes older lines out sooner; `events.jsonl` keeps everything.
 
+## Messages
+
+Transient status messages (busy refusals, quit progress, run-mode changes)
+show in their own **Message** frame instead of replacing the bottom button
+bar. The frame looks like the task list and agent output frames and sits
+below the task list, above the button bar and above the minimized interactive
+session line; the output and task frames give up its rows. It exists only
+while a message is set -- once the message clears, the frames take the rows
+back.
+
+The text wraps to the frame width. The frame shows at most 3 text lines and
+ends the last one in `…` when there is more. The button bar below always
+keeps its buttons, with or without a message.
+
 ## Review
 
 Reviewers are read-only: they can read, list and search files, but they change

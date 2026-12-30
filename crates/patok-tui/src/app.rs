@@ -461,26 +461,28 @@ pub struct LayoutCache {
     /// focus. The zero rect a bar-less render records contains no position,
     /// so a click misses naturally.
     pub task_bar: Cell<Rect>,
+    /// The message frame's rect at the last render (SPEC section 14, T20.1);
+    /// mouse hit-testing reads it. The zero rect a message-less render
+    /// records contains no position, so a click misses naturally.
+    pub message_area: Cell<Rect>,
     /// The status bar's m menu chip rect at the last render (T133.1); a left
     /// click on it opens the m menu (the m key's action) and a click while
     /// the menu is open closes it. The zero rect a chip-less render records
-    /// -- a showing status message, a pair dropped for width -- contains no
-    /// real position, so a click misses naturally.
+    /// -- a pair dropped for width -- contains no real position, so a click
+    /// misses naturally.
     pub menu_chip: Cell<Rect>,
     /// The status bar's idle Enter chip rect at the last render (T134.1); a
     /// left click on it runs the Enter key's action through `enter_key` --
     /// it starts the build loop while pending tasks remain and runs a
     /// discovery round once the queue is complete. The zero rect a chip-less
-    /// render records -- a showing status message, a pair dropped for width,
-    /// a busy engine -- contains no real position, so a click misses
-    /// naturally.
+    /// render records -- a pair dropped for width, a busy engine -- contains
+    /// no real position, so a click misses naturally.
     pub enter_chip: Cell<Rect>,
     /// The status bar's running Esc stop chip rect at the last render
     /// (T134.1); a left click on it runs the Esc key's action while a build
     /// runs -- it opens the stop dialog. The zero rect a chip-less render
-    /// records -- a showing status message, a pair dropped for width, any
-    /// other engine state -- contains no real position, so a click misses
-    /// naturally.
+    /// records -- a pair dropped for width, any other engine state --
+    /// contains no real position, so a click misses naturally.
     pub stop_chip: Cell<Rect>,
     /// The rail's rect at the last render.
     pub pipeline_area: Cell<Rect>,
@@ -630,7 +632,9 @@ pub struct App {
     pub engine_version: String,
     /// The engine's build differs from this shell's (set once, on attach).
     pub version_mismatch: bool,
-    /// A one-line message in the status bar (rejections, quit progress).
+    /// The transient status message (rejections, quit progress), shown in
+    /// the message frame below the task list while it is set (SPEC section
+    /// 14, T20.1); the button bar below keeps its buttons either way.
     pub status: Option<String>,
     /// Visual lines scrolled up from the bottom; 0 follows the live output.
     pub scroll: usize,

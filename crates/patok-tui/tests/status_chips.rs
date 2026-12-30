@@ -275,34 +275,42 @@ fn the_chips_are_inert_in_the_wrong_state() {
     assert!(stopping.run.stopping);
 }
 
-/// The chips' rects are zero whenever a status message replaces the hint
-/// zone, so clicks at their usual places change nothing.
+/// The chips stay live while a status message shows (T20.1): the message
+/// moved into its own frame above the button bar, so the bar keeps its
+/// buttons at their usual rects and a click runs the same action as the
+/// key.
 #[test]
-fn the_chips_are_inert_while_a_status_message_shows() {
+fn the_chips_stay_live_while_a_status_message_shows() {
     let mut idle = app();
     idle.status = Some("The planner is already running.".into());
     draw(&idle, 80, 14);
+    assert_ne!(
+        idle.layout.message_area.get(),
+        ratatui::layout::Rect::default(),
+        "the message shows in its own frame above the button bar"
+    );
     assert_eq!(
         idle.layout.enter_chip.get(),
-        ratatui::layout::Rect::default()
+        ratatui::layout::Rect::new(51, 13, 17, 1)
     );
     assert_eq!(
-        idle.layout.stop_chip.get(),
-        ratatui::layout::Rect::default()
+        idle.layout.menu_chip.get(),
+        ratatui::layout::Rect::new(68, 13, 12, 1)
     );
-    assert_eq!(click(&mut idle, 57, 13), Action::None);
-    assert!(!idle.menu_open());
-    assert!(!idle.stop_open());
+    // A click on the Enter chip runs the Enter key's action, exactly like
+    // the key -- the key path itself clears the message.
+    assert_eq!(click(&mut idle, 57, 13), Action::StartBuild);
 
     let mut running = running_app();
     running.status = Some("Stopping after this task...".into());
     draw(&running, 80, 14);
     assert_eq!(
         running.layout.stop_chip.get(),
-        ratatui::layout::Rect::default()
+        ratatui::layout::Rect::new(54, 13, 14, 1)
     );
+    // A click on the Esc chip opens the stop dialog, the key's action.
     assert_eq!(click(&mut running, 60, 13), Action::None);
-    assert!(!running.stop_open());
+    assert!(running.stop_open());
 }
 
 /// Clicks outside the chips' rects -- on the strip's padding, on the line's

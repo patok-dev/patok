@@ -511,31 +511,40 @@ fn the_menu_chip_click_opens_the_menu_and_the_second_click_closes_it() {
     }
 }
 
-/// The chip's rect is zero whenever the chip does not render -- a status
-/// message replaces the whole hint zone, and a narrow strip drops the hint
-/// pairs -- so clicks at the chip's usual place leave the menu closed.
+/// The chip keeps its rect and its click while a status message shows
+/// (T20.1): the message moved into its own frame above the button bar, so
+/// the bar keeps its buttons -- but a narrow terminal still drops the hint
+/// pairs, and the dropped chip leaves the zero rect, so clicks at the
+/// chip's usual place leave the menu closed there.
 #[test]
-fn the_menu_chip_is_inert_while_a_status_message_shows() {
-    let mut app = app();
-    app.status = Some("The planner is already running.".into());
-    draw(&app, 80, 14);
-    assert_eq!(app.layout.menu_chip.get(), ratatui::layout::Rect::default());
+fn the_menu_chip_stays_live_while_a_status_message_shows() {
+    let mut messaged = app();
+    messaged.status = Some("The planner is already running.".into());
+    draw(&messaged, 80, 14);
     assert_eq!(
-        app.on_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 72, 13)),
+        messaged.layout.menu_chip.get(),
+        ratatui::layout::Rect::new(68, 13, 12, 1)
+    );
+    // A click inside the chip opens the menu, the m key's action verbatim.
+    assert_eq!(
+        messaged.on_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 72, 13)),
         Action::None
     );
-    assert!(!app.menu_open());
+    assert!(messaged.menu_open());
 
     // A narrow terminal fits no hint pair, so the dropped chip leaves the
     // zero rect too.
-    app.status = None;
-    draw(&app, 10, 10);
-    assert_eq!(app.layout.menu_chip.get(), ratatui::layout::Rect::default());
+    let mut narrow = app();
+    draw(&narrow, 10, 10);
     assert_eq!(
-        app.on_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 9, 9)),
+        narrow.layout.menu_chip.get(),
+        ratatui::layout::Rect::default()
+    );
+    assert_eq!(
+        narrow.on_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 9, 9)),
         Action::None
     );
-    assert!(!app.menu_open());
+    assert!(!narrow.menu_open());
 }
 
 /// Each rendered row is a real button (T137.1): a left click inside a

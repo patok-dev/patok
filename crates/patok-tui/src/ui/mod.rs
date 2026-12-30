@@ -4,6 +4,7 @@ pub(crate) mod agents;
 pub(crate) mod choice;
 mod common;
 pub(crate) mod dialogs;
+pub(crate) mod message;
 pub(crate) mod modal;
 pub(crate) mod model_picker;
 pub(crate) mod output;
@@ -39,6 +40,7 @@ pub use settings::{
 };
 
 use common::base_style;
+use message::{message_height, render_message};
 use output::render_output;
 use status::status_widget;
 use tasks::render_tasks;
@@ -79,6 +81,33 @@ pub fn render(frame: &mut Frame, app: &App) {
         (rail, frames, status, None)
     };
     render_rail(frame, app, rail);
+    // The message frame (SPEC section 14, T20.1): while a status message
+    // shows, it sits below the task list and above the minimized session
+    // line and the button bar, carved off the bottom of the frames rect so
+    // the output and task frames give up its rows. With no message nothing
+    // changes. The split and the collapse below read the reduced height, so
+    // the rows the message takes are gone from the other frames' budget.
+    let text_width = usize::from(frames.width.saturating_sub(2));
+    let message_h = message_height(app, text_width, frames.height);
+    let message = Rect::new(
+        frames.x,
+        frames.bottom().saturating_sub(message_h),
+        frames.width,
+        message_h,
+    );
+    let frames = Rect::new(
+        frames.x,
+        frames.y,
+        frames.width,
+        frames.height.saturating_sub(message_h),
+    );
+    // The zero rect a message-less render records contains no position, so
+    // a click misses it naturally.
+    app.layout.message_area.set(if message_h > 0 {
+        message
+    } else {
+        Rect::default()
+    });
     // One merged view (T30.1): the agent output frame stacked above the task list
     // frame, sized by the frame focus — the focused frame takes all the free space,
     // the other shrinks to 5 content lines, or to a single line on a short
@@ -101,6 +130,9 @@ pub fn render(frame: &mut Frame, app: &App) {
         tasks,
         line_only && app.focus == FrameFocus::Output,
     );
+    if message_h > 0 {
+        render_message(frame, app, message);
+    }
     frame.render_widget(status_widget(app, status), status);
     // The minimized session's line after the frames and the status, so
     // nothing from a zero-height frame overwrites it, and before the modals
@@ -299,8 +331,8 @@ mod tests {
         }
     }
 
-    /// The status bar's status message wears the highlighted-text colour in
-    /// full on every built-in theme (T117.1) — never the fixated per-agent
+    /// The message frame's text wears the highlighted-text colour in full on
+    /// every built-in theme (T117.1, T20.1) — never the fixated per-agent
     /// name colour.
     #[test]
     fn status_messages_wear_the_highlighted_colour_on_every_theme() {
@@ -313,23 +345,33 @@ mod tests {
             app.run.agent = "planner".into();
             let message = "The planner is already running.";
             app.status = Some(message.into());
-            let mut buffer = Buffer::empty(Rect::new(0, 0, 100, 1));
-            status_widget(&app, buffer.area).render(buffer.area, &mut buffer);
-            let row: String = (0..100).map(|x| buffer[(x, 0)].symbol()).collect();
-            // A byte index would mis-column on multibyte symbols, so the
-            // match's column is the character count before it.
-            let x = row
-                .find(message)
-                .map(|at| row[..at].chars().count())
-                .unwrap_or_else(|| panic!("{message:?} on {key:?}")) as u16;
-            for (i, _) in message.chars().enumerate() {
-                assert_eq!(
-                    buffer[(x + i as u16, 0)].style().fg,
-                    Some(theme.highlighted_text),
-                    "cell ({}, 0) on {key:?}",
-                    x + i as u16
-                );
+            let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+            terminal.draw(|frame| render(frame, &app)).unwrap();
+            let area = app.layout.message_area.get();
+            assert!(area.height >= 3, "the message frame on {key:?}: {area:?}");
+            let buffer = terminal.backend().buffer();
+            // Find the message inside the frame's rows; a byte index would
+            // mis-column on multibyte symbols, so the match's column is the
+            // character count before it.
+            let mut found = false;
+            for y in area.y..area.bottom() {
+                let row: String = (area.x..area.right())
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect();
+                if let Some(at) = row.find(message) {
+                    let x = area.x + row[..at].chars().count() as u16;
+                    for (i, _) in message.chars().enumerate() {
+                        assert_eq!(
+                            buffer[(x + i as u16, y)].style().fg,
+                            Some(theme.highlighted_text),
+                            "cell ({}, {y}) on {key:?}",
+                            x + i as u16
+                        );
+                    }
+                    found = true;
+                }
             }
+            assert!(found, "{message:?} inside {area:?} on {key:?}");
         }
     }
 

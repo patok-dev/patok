@@ -523,6 +523,30 @@ async fn the_unfocused_frame_collapses_from_the_height_left_beside_the_line() {
     assert!(f.app.terminal_open());
 }
 
+/// The message frame sits below the task list and directly above the
+/// minimized session's line, which keeps its row directly above the button
+/// bar (SPEC section 14, T20.1): the message takes its rows out of the
+/// frames, never out of the line or the bar.
+#[tokio::test]
+async fn the_message_frame_sits_above_the_minimized_session_line() {
+    let mut f = open("exec cat");
+    minimize(&mut f.app, 100, 30);
+    f.app.status = Some("A transient notice.".into());
+    let screen = draw(&f.app, 100, 30);
+    let area = f.app.layout.message_area.get();
+    assert_ne!(area, Rect::default(), "the message frame is drawn");
+    // The minimized line keeps row 28 (height - 2) and the button bar row
+    // 29; the message frame ends directly above the line and starts
+    // directly below the task list.
+    assert_eq!(area.bottom(), 28, "{area:?}");
+    assert_eq!(f.app.layout.tasks_area.get().bottom(), area.y, "{area:?}");
+    assert!(screen.contains("Interactive | Claude"), "{screen}");
+    assert!(screen.contains("A transient notice."), "{screen}");
+    let rows: Vec<&str> = screen.split('\n').collect();
+    assert!(rows[28].contains("Interactive | Claude"), "{screen}");
+    assert!(rows[29].contains("[ m ] menu"), "{screen}");
+}
+
 #[tokio::test]
 async fn input_goes_to_the_main_view_while_minimized() {
     let mut f = open(r"printf '\033[?1000h\033[?1006h'; exec cat");

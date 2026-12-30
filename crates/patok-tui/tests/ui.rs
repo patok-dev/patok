@@ -340,6 +340,109 @@ fn the_rail_holds_status_and_run_mode_and_the_status_line_only_the_buttons() {
     assert!(!status.contains("context"));
 }
 
+/// The message frame (SPEC section 14, T20.1) exists only while a message
+/// is set: with no message the layout cache records the zero rect, no
+/// `Message` title is drawn and the frames keep every row.
+#[test]
+fn no_message_frame_without_a_message() {
+    let app = app();
+    let screen = draw(&app, 80, 14);
+    assert_eq!(
+        app.layout.message_area.get(),
+        ratatui::layout::Rect::default()
+    );
+    assert!(!screen.contains("Message"), "{screen}");
+}
+
+/// A long message wraps inside the message frame to at most three text
+/// lines, the last one ending in `…` when there is more (SPEC section 14,
+/// T20.1); the frame sits directly below the task list and directly above
+/// the button bar, which keeps its buttons.
+#[test]
+fn the_message_frame_wraps_to_three_lines_and_ends_in_an_ellipsis() {
+    let mut app = app();
+    // Six wrapped lines at the frame's 78-column text width.
+    let message = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty";
+    app.status = Some(message.into());
+    let buffer = draw_buffer_of(&app, 80, 24);
+    let area = app.layout.message_area.get();
+    // Three text rows plus the two border rows.
+    assert_eq!(area.height, 5, "{area:?}");
+    assert_eq!(area.width, 80, "{area:?}");
+    // Directly below the task list, directly above the button bar.
+    assert_eq!(app.layout.tasks_area.get().bottom(), area.y, "{area:?}");
+    assert_eq!(area.bottom(), 23, "{area:?}");
+    let row = |y: u16| -> String {
+        (area.x..area.right())
+            .map(|x| buffer[(x, y)].symbol())
+            .collect()
+    };
+    assert!(row(area.y).contains("Message"), "{area:?}");
+    // The first two text rows are plain wraps; the third ends in the
+    // ellipsis because the text continues past it.
+    assert!(!row(area.y + 1).contains('…'), "{area:?}");
+    assert!(!row(area.y + 2).contains('…'), "{area:?}");
+    assert!(row(area.y + 3).contains('…'), "{area:?}");
+    // The button bar below keeps its buttons while the message shows.
+    let bottom: String = (0..80).map(|x| buffer[(x, 23)].symbol()).collect();
+    assert!(bottom.contains(" [ m ] menu"), "{bottom}");
+}
+
+/// A short message that fits one line takes a three-row frame (one text
+/// row plus its borders), and clearing the message gives the rows back to
+/// the frames (SPEC section 14, T20.1).
+#[test]
+fn a_short_message_takes_three_rows_and_clearing_gives_them_back() {
+    let mut app = app();
+    draw(&app, 80, 24);
+    let tasks_without = app.layout.tasks_area.get();
+    app.status = Some("A short notice.".into());
+    draw(&app, 80, 24);
+    let area = app.layout.message_area.get();
+    assert_eq!(area.height, 3, "{area:?}");
+    assert_eq!(app.layout.tasks_area.get().bottom(), area.y, "{area:?}");
+    assert!(
+        app.layout.tasks_area.get().height < tasks_without.height,
+        "the task list gives up the message's rows"
+    );
+    app.status = None;
+    draw(&app, 80, 24);
+    assert_eq!(
+        app.layout.message_area.get(),
+        ratatui::layout::Rect::default()
+    );
+    assert_eq!(app.layout.tasks_area.get(), tasks_without);
+}
+
+/// Tiny terminals never panic with a message showing (SPEC section 14,
+/// T20.1): the frame collapses to a single borderless line when the rows
+/// run out, and to nothing when even that row is needed elsewhere.
+#[test]
+fn the_message_frame_survives_tiny_terminals() {
+    let mut app = app();
+    app.status = Some("one two three four five six seven eight nine ten".into());
+    for (width, height) in [
+        (80, 24),
+        (40, 10),
+        (20, 6),
+        (10, 4),
+        (10, 3),
+        (6, 2),
+        (3, 1),
+    ] {
+        let buffer = draw_buffer_of(&app, width, height);
+        let area = app.layout.message_area.get();
+        assert!(
+            area.right() <= width && area.bottom() <= height,
+            "the message frame stays on screen at {width}x{height}: {area:?}"
+        );
+        // Whatever the size, the button bar's row is the last one and the
+        // draw produced exactly width x height cells.
+        assert_eq!(buffer.area().width, width);
+        assert_eq!(buffer.area().height, height);
+    }
+}
+
 #[test]
 fn header_and_frame_title_show_the_active_agent_of_the_plan_stage() {
     let mut app = app();
@@ -2818,24 +2921,26 @@ mod dialog {
         insta::assert_snapshot!(screen);
     }
 
-    /// The other bottom status messages keep rendering: the busy refusal during a
-    /// run and the quit message after it (T29.1).
+    /// The other status messages keep rendering in the message frame above
+    /// the button bar: the busy refusal during a run and the quit message
+    /// after it (T29.1, T20.1) -- and the button bar keeps its buttons while
+    /// a message shows.
     #[test]
-    fn other_status_messages_still_render_at_the_bottom() {
+    fn other_status_messages_render_in_the_message_frame() {
         let mut app = planner_running();
-        // Enter while the planner runs refuses with a message on the last line.
+        // Enter while the planner runs refuses with a message in the frame
+        // above the button bar, which keeps its buttons.
         assert_eq!(press(&mut app, KeyCode::Enter), Action::None);
         let screen = draw(&app, 80, 24);
         assert!(
-            screen
-                .lines()
-                .last()
-                .unwrap()
-                .contains("The planner is already running."),
+            screen.contains("The planner is already running."),
             "{screen}"
         );
-        // Once the run ends the bottom line is the key-hint strip again, not
-        // the run's outcome.
+        assert!(screen.contains("┌ Message "), "{screen}");
+        let bottom = screen.lines().last().unwrap();
+        assert!(bottom.contains(" [ m ] menu"), "{screen}");
+        // Once the run ends the message frame is gone and the bottom line is
+        // the key-hint strip again, not the run's outcome.
         app.apply(EngineEvent::Notice {
             level: NoticeLevel::Info,
             text: "1 task added.".into(),
@@ -2843,22 +2948,19 @@ mod dialog {
         app.apply(EngineEvent::PlanningChanged { planning: false });
         assert_eq!(app.status, None);
         let screen = draw(&app, 80, 24);
+        assert!(!screen.contains("┌ Message "), "{screen}");
         let bottom = screen.lines().last().unwrap();
         assert!(bottom.contains(" menu"), "{screen}");
         assert!(!bottom.contains(" a add "), "{screen}");
         assert!(!bottom.contains("1 task added."), "{screen}");
-        // The quit message still lands on the last line (a quit from idle uses
-        // the NOW scope: the engine stops and the app exits).
+        // The quit message lands in the message frame too (a quit from idle
+        // uses the NOW scope: the engine stops and the app exits).
         assert_eq!(press(&mut app, KeyCode::Char('q')), Action::Interrupt);
         let screen = draw(&app, 80, 24);
-        assert!(
-            screen
-                .lines()
-                .last()
-                .unwrap()
-                .contains("Stopping the engine..."),
-            "{screen}"
-        );
+        assert!(screen.contains("Stopping the engine..."), "{screen}");
+        assert!(screen.contains("┌ Message "), "{screen}");
+        let bottom = screen.lines().last().unwrap();
+        assert!(bottom.contains(" [ m ] menu"), "{screen}");
     }
 
     #[test]
@@ -3446,8 +3548,10 @@ mod explore {
             !screen.contains("Current task queue is complete."),
             "{screen}"
         );
-        // The transient warning keeps its place in the status bar.
+        // The transient warning shows in the message frame above the button
+        // bar (T20.1).
         assert!(screen.contains("transient warning"), "{screen}");
+        assert!(screen.contains("┌ Message "), "{screen}");
         insta::assert_snapshot!(screen);
     }
 
