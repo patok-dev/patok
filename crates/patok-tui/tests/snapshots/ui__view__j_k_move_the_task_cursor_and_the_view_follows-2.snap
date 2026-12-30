@@ -8,12 +8,12 @@ expression: screen
 │output line 27                                                                │
 │output line 28                                                                │
 │output line 29                                                                │
-│output line 30                                                                █
+│output line 30                                                                ┃
 └──────────────────────────────────────────────────────────────────────────────┘
 ┌ Tasks | 20/40 - 20 left ─────────────────────────────────────────────────────┐
-│✔ T9.1  done thing 1                                                          █
-│✔ T9.2  done thing 2                                                          █
-│✔ T9.3  done thing 3                                                          █
+│✔ T9.1  done thing 1                                                          ┃
+│✔ T9.2  done thing 2                                                          ┃
+│✔ T9.3  done thing 3                                                          ┃
 │✔ T9.4  done thing 4                                                          │
 │✔ T9.5  done thing 5                                                          │
 │✔ T9.6  done thing 6                                                          │

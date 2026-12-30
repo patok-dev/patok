@@ -7,14 +7,14 @@ expression: screen
 │no output yet                                                                                     │
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
-│    │  ▾ General                                                                            █│    │
-│    │      run mode  ‹ sprint ›                                                             █│    │
-└────│      Profile  ‹ default ›                                                             █│────┘
-┌ Tas│  ▾ Research                                                                           █│────┐
-│○ T1│▶     agents  claude/sonnet                                                            █│    │
-│    │      [ ] skip for simple tasks                                                        █│    │
-│    │      [ ] groupwise                                                                    █│    │
-│    │  ▾ Planner                                                                            █│    │
+│    │  ▾ General                                                                            ┃│    │
+│    │      run mode  ‹ sprint ›                                                             ┃│    │
+└────│      Profile  ‹ default ›                                                             ┃│────┘
+┌ Tas│  ▾ Research                                                                           ┃│────┐
+│○ T1│▶     agents  claude/sonnet                                                            ┃│    │
+│    │      [ ] skip for simple tasks                                                        ┃│    │
+│    │      [ ] groupwise                                                                    ┃│    │
+│    │  ▾ Planner                                                                            ┃│    │
 │    │      agents  claude/opus                                                              ││    │
 │    │      [ ] enabled                                                                      ││    │
 │    │      [ ] grou┌──────────────────── Research agents ────────────── [ x ] ┐             ││    │

@@ -217,8 +217,9 @@ pub(super) fn group_header_line(marker: &str, expanded: bool, title: &str) -> Li
 }
 
 /// A hand-rendered scrollbar on the body's right edge when the rows overflow.
-/// The thumb wears the theme's `highlighted_text` class and the rail its
-/// `scrollbar_rail` class (T121.1).
+/// The thumb is the heavy vertical line `┃` on a `│` rail; it wears the
+/// theme's `highlighted_text` class and the rail its `scrollbar_rail` class
+/// (T121.1).
 pub(super) fn render_scrollbar(
     frame: &mut Frame,
     theme: Theme,
@@ -242,7 +243,7 @@ pub(super) fn render_scrollbar(
     for i in 0..height {
         let in_thumb = i >= thumb_start && i < thumb_start + thumb;
         if let Some(cell) = frame.buffer_mut().cell_mut((col, body.y + i as u16)) {
-            cell.set_symbol(if in_thumb { "█" } else { "│" });
+            cell.set_symbol(if in_thumb { "┃" } else { "│" });
             cell.set_style(if in_thumb {
                 Style::new().fg(theme.highlighted_text)
             } else {

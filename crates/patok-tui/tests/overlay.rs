@@ -812,7 +812,7 @@ fn every_section_expands_and_the_overflowing_body_gains_a_scrollbar() {
     assert!(screen.contains("[x] preview wrap"), "{screen}");
     assert!(screen.contains("‹ stable ›"), "{screen}");
     // The full row model overflows the 80%-height modal, so the scrollbar renders.
-    assert!(screen.contains("█"), "{screen}");
+    assert!(screen.contains("┃"), "{screen}");
     insta::assert_snapshot!(screen);
 }
 

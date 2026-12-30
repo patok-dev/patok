@@ -5533,7 +5533,7 @@ mod view {
     }
 
     /// The scroll bars of T19.1 sit on the frame border's own column, one
-    /// column wide, with a `█` thumb on the track; at the live bottom the
+    /// column wide, with a `┃` thumb on a `│` track; at the live bottom the
     /// output thumb reaches the track's last row.
     #[test]
     fn overflowing_frames_draw_a_bar_on_the_right_border_column() {
@@ -5553,12 +5553,14 @@ mod view {
                 .map(|y| buffer[(bar.x, y)].symbol())
                 .collect::<String>()
         };
-        assert!(track(output_bar).contains('█'), "the output thumb");
-        assert!(track(task_bar).contains('█'), "the task list thumb");
+        assert!(track(output_bar).contains('┃'), "the output thumb");
+        assert!(track(task_bar).contains('┃'), "the task list thumb");
+        assert!(track(output_bar).contains('│'), "the output rail");
+        assert!(track(task_bar).contains('│'), "the task list rail");
         // The live bottom pins the output thumb to the track's bottom row.
         assert_eq!(
             buffer[(output_bar.x, output_bar.bottom() - 1)].symbol(),
-            "█"
+            "┃"
         );
     }
 
@@ -5570,7 +5572,7 @@ mod view {
         let screen = draw(&app, 80, 24);
         assert_eq!(app.layout.output_bar.get(), Rect::default());
         assert_eq!(app.layout.task_bar.get(), Rect::default());
-        assert!(!screen.contains('█'), "{screen}");
+        assert!(!screen.contains('┃'), "{screen}");
         let buffer = draw_buffer(&app);
         for area in [app.layout.output_area.get(), app.layout.tasks_area.get()] {
             for y in area.y + 1..area.bottom() - 1 {
@@ -5596,7 +5598,7 @@ mod view {
             assert_eq!(bar, Rect::default(), "{focus:?} collapsed bar rect");
             let buffer = draw_buffer_of(&app, 80, 20);
             let line: String = (0..80).map(|x| buffer[(x, area.y)].symbol()).collect();
-            assert!(!line.contains('█'), "{focus:?} collapsed line: {line}");
+            assert!(!line.contains('┃'), "{focus:?} collapsed line: {line}");
         }
     }
 
@@ -5639,7 +5641,7 @@ mod view {
             "the hints row"
         );
         assert!(
-            (bar.y..bar.bottom()).any(|y| buffer[(bar.x, y)].symbol() == "█"),
+            (bar.y..bar.bottom()).any(|y| buffer[(bar.x, y)].symbol() == "┃"),
             "the overflowing pane still shows its thumb"
         );
     }

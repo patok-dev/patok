@@ -212,7 +212,7 @@ fn the_readout_and_scrollbar_appear_only_on_overflow() {
     assert!(bottom.contains(" 1-17/25 ┘"), "{screen}");
     assert!(screen.contains("↑↓ scroll"), "{screen}");
     let buffer = draw_buffer(&app);
-    assert_eq!(buffer[(scrollbar_column, body_top)].symbol(), "█");
+    assert_eq!(buffer[(scrollbar_column, body_top)].symbol(), "┃");
     assert_eq!(buffer[(scrollbar_column, body_top + 16)].symbol(), "│");
 }
 

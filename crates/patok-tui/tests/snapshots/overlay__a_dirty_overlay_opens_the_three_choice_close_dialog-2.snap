@@ -7,14 +7,14 @@ expression: "draw(&app, W, H)"
 │no output yet                                                                                     │
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
-│    │  ▾ General                                                                            █│    │
-│    │      run mode  ‹ sprint ›                                                             █│    │
-└────│      Profile  ‹ default ›                                                             █│────┘
-┌ Tas│  ▾ Research                                                                           █│────┐
-│○ T1│      agents  claude/sonnet                                                            █│    │
-│    │      [ ] skip for simple tasks                                                        █│    │
-│    │      [ ] groupwise                                                                    █│    │
-│    │  ▾ Planner                                                                            █│    │
+│    │  ▾ General                                                                            ┃│    │
+│    │      run mode  ‹ sprint ›                                                             ┃│    │
+└────│      Profile  ‹ default ›                                                             ┃│────┘
+┌ Tas│  ▾ Research                                                                           ┃│────┐
+│○ T1│      agents  claude/sonnet                                                            ┃│    │
+│    │      [ ] skip for simple tasks                                                        ┃│    │
+│    │      [ ] groupwise                                                                    ┃│    │
+│    │  ▾ Planner                                                                            ┃│    │
 │    │      agents  claude/opus                                                              ││    │
 │    │▶     [x] enabled                                                                      ││    │
 │    │      [ ] grou┌──────────────────── Unsaved changes ────────────── [ x ] ┐             ││    │

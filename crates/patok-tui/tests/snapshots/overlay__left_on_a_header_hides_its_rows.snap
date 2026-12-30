@@ -7,15 +7,15 @@ expression: screen
 │no output yet                                                                                     │
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
-│    │  ▾ General                                                                            █│    │
-│    │      run mode  ‹ sprint ›                                                             █│    │
-└────│      Profile  ‹ default ›                                                             █│────┘
-┌ Tas│▶ ▸ Research                                                                           █│────┐
-│○ T1│  ▾ Planner                                                                            █│    │
-│    │      agents  claude/opus                                                              █│    │
-│    │      [ ] enabled                                                                      █│    │
-│    │      [ ] groupwise                                                                    █│    │
-│    │  ▾ Builder                                                                            █│    │
+│    │  ▾ General                                                                            ┃│    │
+│    │      run mode  ‹ sprint ›                                                             ┃│    │
+└────│      Profile  ‹ default ›                                                             ┃│────┘
+┌ Tas│▶ ▸ Research                                                                           ┃│────┐
+│○ T1│  ▾ Planner                                                                            ┃│    │
+│    │      agents  claude/opus                                                              ┃│    │
+│    │      [ ] enabled                                                                      ┃│    │
+│    │      [ ] groupwise                                                                    ┃│    │
+│    │  ▾ Builder                                                                            ┃│    │
 │    │      agents  claude/opus                                                              ││    │
 │    │  ▾ Reviewer                                                                           ││    │
 │    │      agents  claude/sonnet                                                            ││    │

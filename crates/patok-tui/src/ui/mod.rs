@@ -542,7 +542,7 @@ mod tests {
         for key in every_key() {
             let theme = Theme::resolve(key, Some(true));
             let (thumb, rail) = scrollbar_cells(theme);
-            assert_eq!(thumb.symbol(), "█", "{key:?}");
+            assert_eq!(thumb.symbol(), "┃", "{key:?}");
             assert_eq!(thumb.style().fg, Some(theme.highlighted_text), "{key:?}");
             assert_eq!(rail.symbol(), "│", "{key:?}");
             assert_eq!(rail.style().fg, Some(theme.scrollbar_rail), "{key:?}");
