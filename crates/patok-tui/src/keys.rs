@@ -48,6 +48,16 @@ impl App {
         action
     }
 
+    /// Whether the stop-family state on screen is a pending soft stop
+    /// (T20.6, D23.1): its button bar shows `Esc resume`, `q interrupt` and
+    /// `d detach`, and the main view stays navigable -- scrolling, the task
+    /// cursor, edit, move/indent and settings behave as during a normal run.
+    /// A NOW interrupt, the idle quit and an engine restart have other
+    /// `stop_buttons` (or none) and keep swallowing every key but their own.
+    pub(crate) fn soft_stop_shown(&self) -> bool {
+        self.run.stop_buttons == Some(StopButtons::SoftStop)
+    }
+
     fn dispatch_key(&mut self, key: KeyEvent) -> Action {
         if key.kind == KeyEventKind::Release {
             return Action::None;
@@ -145,27 +155,42 @@ impl App {
             }
             // The task reader's key (SPEC section 13, T18.1): Space on the
             // focused task list opens the reader on the selected task. It
-            // sits above the soft-stop guard because reading changes
-            // nothing, so it stays available while a stop is pending.
+            // sits above the stop-family guard because reading changes
+            // nothing, so it works in every stop state, a pending soft stop
+            // included.
             KeyCode::Char(' ') if !ctrl && self.focus == FrameFocus::Tasks => self.open_reader(),
-            _ if self.run.stopping => match key.code {
-                // A second q interrupts: the current task is cancelled and the
-                // loop stops, but the app keeps running. The soft-stop
-                // buttons' state is over with the pending stop (T20.6).
-                KeyCode::Char('q') => {
-                    self.run.stop_buttons = None;
-                    Action::Interrupt
+            // The stop-family guard (T20.6, D23.1): a NOW interrupt, the
+            // idle quit and an engine restart swallow every key but their
+            // own. A pending soft stop keeps the main view navigable -- it
+            // claims only `q` (interrupt), Esc (cancel) and the inert `a`,
+            // Enter and `r`; every other key falls through to the normal
+            // arms below, the done and running refusals included.
+            _ if self.run.stopping
+                && (!self.soft_stop_shown()
+                    || matches!(
+                        key.code,
+                        KeyCode::Char('q' | 'a' | 'r') | KeyCode::Esc | KeyCode::Enter
+                    )) =>
+            {
+                match key.code {
+                    // A second q interrupts: the current task is cancelled and the
+                    // loop stops, but the app keeps running. The soft-stop
+                    // buttons' state is over with the pending stop (T20.6).
+                    KeyCode::Char('q') => {
+                        self.run.stop_buttons = None;
+                        Action::Interrupt
+                    }
+                    // Esc cancels a pending soft stop: the loop continues with the
+                    // next task once the running one finishes.
+                    KeyCode::Esc => {
+                        self.run.stopping = false;
+                        self.run.stop_buttons = None;
+                        self.status = Some("Soft stop cancelled -- the build continues.".into());
+                        Action::CancelSoftStop
+                    }
+                    _ => Action::None,
                 }
-                // Esc cancels a pending soft stop: the loop continues with the
-                // next task once the running one finishes.
-                KeyCode::Esc => {
-                    self.run.stopping = false;
-                    self.run.stop_buttons = None;
-                    self.status = Some("Soft stop cancelled -- the build continues.".into());
-                    Action::CancelSoftStop
-                }
-                _ => Action::None,
-            },
+            }
             KeyCode::Char('q') => self.quit_action(),
             KeyCode::Char('r') if self.version_mismatch => {
                 self.run.stopping = true;
@@ -367,6 +392,17 @@ mod tests {
             id: "T2.1".into(),
             change,
         }
+    }
+
+    /// An app with a pending soft stop (D23.1): a running task, then `q`.
+    fn pending_stop_app() -> App {
+        let mut app = tasks_app();
+        app.run.phase = Phase::Running;
+        app.run.current_task = Some("T1.2".into());
+        assert_eq!(app.on_key(ev('q', KeyModifiers::NONE)), Action::Quit);
+        assert!(app.run.stopping);
+        assert_eq!(app.run.stop_buttons, Some(StopButtons::SoftStop));
+        app
     }
 
     #[test]
@@ -572,5 +608,200 @@ mod tests {
         app.run.stopping = true;
         assert_eq!(app.on_key(ev(' ', KeyModifiers::NONE)), Action::None);
         assert_eq!(app.modals.top(), Some(Modal::Reader));
+    }
+
+    #[test]
+    fn pending_soft_stop_keeps_the_task_cursor_keys() {
+        let mut app = pending_stop_app();
+        assert_eq!(
+            app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)),
+            Action::None
+        );
+        assert_eq!(app.task_cursor, Some(3));
+        assert_eq!(app.on_key(ev('j', KeyModifiers::NONE)), Action::None);
+        assert_eq!(app.task_cursor, Some(3), "clamped at the last row");
+        assert_eq!(
+            app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)),
+            Action::None
+        );
+        assert_eq!(app.task_cursor, Some(2));
+        assert_eq!(app.on_key(ev('k', KeyModifiers::NONE)), Action::None);
+        assert_eq!(app.task_cursor, Some(1));
+        assert_eq!(app.run.stop_buttons, Some(StopButtons::SoftStop));
+    }
+
+    #[test]
+    fn pending_soft_stop_keeps_output_scrolling() {
+        let mut app = pending_stop_app();
+        app.focus = FrameFocus::Output;
+        app.layout.max_scroll.set(20);
+        assert_eq!(
+            app.on_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)),
+            Action::None
+        );
+        assert_eq!(app.scroll, 1);
+        app.on_key(ev('k', KeyModifiers::NONE));
+        assert_eq!(app.scroll, 2);
+        app.on_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE));
+        assert_eq!(app.scroll, 12);
+        app.on_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+        assert_eq!(app.scroll, 2);
+        app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(app.scroll, 1);
+        app.on_key(ev('j', KeyModifiers::NONE));
+        assert_eq!(app.scroll, 0);
+        app.on_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE));
+        assert_eq!(app.scroll, 10);
+        app.on_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+        assert_eq!(app.scroll, 0);
+        assert_eq!(app.run.stop_buttons, Some(StopButtons::SoftStop));
+    }
+
+    #[test]
+    fn pending_soft_stop_keeps_edit_with_its_refusals() {
+        let mut app = pending_stop_app();
+        assert_eq!(app.on_key(ev('e', KeyModifiers::NONE)), Action::None);
+        assert_eq!(app.modals.top(), Some(Modal::Dialog));
+        assert_eq!(app.dialog.kind, DialogKind::Edit);
+        assert_eq!(app.dialog.edit_id, "T2.1");
+        // Esc closes the dialog again.
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(app.modals.top(), None);
+        // The done and running refusals apply as during a normal run.
+        app.task_cursor = Some(0);
+        app.on_key(ev('e', KeyModifiers::NONE));
+        assert!(!app.dialog_open());
+        assert_eq!(
+            app.status.as_deref(),
+            Some("Task T1.1 is completed and cannot be edited.")
+        );
+        app.task_cursor = Some(1);
+        app.on_key(ev('e', KeyModifiers::NONE));
+        assert!(!app.dialog_open());
+        assert_eq!(
+            app.status.as_deref(),
+            Some("Task T1.2 is in progress and cannot be edited.")
+        );
+        assert_eq!(app.run.stop_buttons, Some(StopButtons::SoftStop));
+    }
+
+    #[test]
+    fn pending_soft_stop_keeps_move_indent_and_settings() {
+        let mut app = pending_stop_app();
+        assert_eq!(
+            app.on_key(ev('k', KeyModifiers::SHIFT)),
+            change(TaskChange::MoveUp)
+        );
+        assert_eq!(
+            app.on_key(ev('j', KeyModifiers::SHIFT)),
+            change(TaskChange::MoveDown)
+        );
+        assert_eq!(
+            app.on_key(ev('l', KeyModifiers::SHIFT)),
+            change(TaskChange::Indent)
+        );
+        assert_eq!(
+            app.on_key(ev('h', KeyModifiers::SHIFT)),
+            change(TaskChange::Outdent)
+        );
+        assert_eq!(app.on_key(ev('?', KeyModifiers::NONE)), Action::None);
+        assert_eq!(app.modals.top(), Some(Modal::Overlay));
+        assert_eq!(app.run.stop_buttons, Some(StopButtons::SoftStop));
+    }
+
+    #[test]
+    fn pending_soft_stop_keeps_add_enter_and_r_inert() {
+        let mut app = pending_stop_app();
+        app.version_mismatch = true;
+        assert_eq!(app.on_key(ev('a', KeyModifiers::NONE)), Action::None);
+        assert!(app.modals.is_empty());
+        assert_eq!(
+            app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            Action::None
+        );
+        assert_eq!(app.on_key(ev('r', KeyModifiers::NONE)), Action::None);
+        assert!(app.modals.is_empty());
+        assert!(app.run.stopping);
+        assert_eq!(app.run.stop_buttons, Some(StopButtons::SoftStop));
+    }
+
+    #[test]
+    fn attached_shell_pending_soft_stop_keeps_navigation() {
+        let mut app = tasks_app();
+        app.run.phase = Phase::Running;
+        app.soft_stop_changed(true);
+        assert!(app.run.stopping);
+        assert_eq!(app.run.stop_buttons, Some(StopButtons::SoftStop));
+        assert_eq!(
+            app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)),
+            Action::None
+        );
+        assert_eq!(app.task_cursor, Some(3));
+        assert_eq!(app.on_key(ev('e', KeyModifiers::NONE)), Action::None);
+        assert_eq!(app.modals.top(), Some(Modal::Dialog));
+        assert_eq!(app.dialog.kind, DialogKind::Edit);
+        assert_eq!(app.dialog.edit_id, "T2.2");
+    }
+
+    #[test]
+    fn restart_still_swallows_the_navigation_keys() {
+        let mut app = tasks_app();
+        app.run.phase = Phase::Running;
+        app.version_mismatch = true;
+        assert_eq!(app.on_key(ev('r', KeyModifiers::NONE)), Action::Restart);
+        assert_eq!(app.run.stop_buttons, Some(StopButtons::Restart));
+        app.layout.max_scroll.set(20);
+        let cursor = app.task_cursor;
+        for key in [
+            KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+            ev('e', KeyModifiers::NONE),
+            ev('k', KeyModifiers::SHIFT),
+            ev('?', KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE),
+        ] {
+            assert_eq!(app.on_key(key), Action::None);
+        }
+        assert_eq!(app.task_cursor, cursor);
+        assert_eq!(app.scroll, 0);
+        assert!(app.modals.is_empty());
+        assert_eq!(app.run.stop_buttons, Some(StopButtons::Restart));
+    }
+
+    #[test]
+    fn now_interrupt_and_idle_quit_still_swallow_the_navigation_keys() {
+        let swallowed = [
+            KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+            ev('e', KeyModifiers::NONE),
+            ev('k', KeyModifiers::SHIFT),
+            ev('?', KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE),
+        ];
+        // A second q turns the pending soft stop into a NOW interrupt.
+        let mut app = pending_stop_app();
+        assert_eq!(app.on_key(ev('q', KeyModifiers::NONE)), Action::Interrupt);
+        assert!(app.run.stopping);
+        assert_eq!(app.run.stop_buttons, None);
+        let cursor = app.task_cursor;
+        app.layout.max_scroll.set(20);
+        for key in swallowed {
+            assert_eq!(app.on_key(key), Action::None);
+        }
+        assert_eq!(app.task_cursor, cursor);
+        assert_eq!(app.scroll, 0);
+        assert!(app.modals.is_empty());
+
+        // The idle quit (q while the engine is idle) swallows them too.
+        let mut idle = tasks_app();
+        assert_eq!(idle.on_key(ev('q', KeyModifiers::NONE)), Action::Interrupt);
+        assert!(idle.run.stopping);
+        assert_eq!(idle.run.stop_buttons, None);
+        let cursor = idle.task_cursor;
+        idle.layout.max_scroll.set(20);
+        for key in swallowed {
+            assert_eq!(idle.on_key(key), Action::None);
+        }
+        assert_eq!(idle.task_cursor, cursor);
+        assert_eq!(idle.scroll, 0);
+        assert!(idle.modals.is_empty());
     }
 }

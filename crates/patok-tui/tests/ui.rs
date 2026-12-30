@@ -2524,8 +2524,9 @@ fn keys_map_to_actions() {
     );
     assert_eq!(app.on_key(key('q')), Action::Quit);
     assert!(app.run.stopping);
-    // Once quitting, nothing but detach, a second q (the NOW interrupt) and
-    // Esc (the cancel) does anything.
+    // A pending soft stop keeps the navigation keys working (D23.1); the
+    // second q turns it into a NOW interrupt, after which only detach, q
+    // and Esc act.
     assert_eq!(app.on_key(key('q')), Action::Interrupt);
     assert_eq!(app.on_key(key('s')), Action::None);
     assert_eq!(app.on_key(key('d')), Action::Detach);
@@ -6173,19 +6174,28 @@ mod hints {
     }
 
     #[test]
-    fn a_pending_soft_stop_drops_the_delete_hint() {
+    fn a_pending_soft_stop_drops_the_add_and_delete_hints() {
         let mut app = running();
         app.on_key(key(KeyCode::Tab));
         assert_eq!(app.focus, FrameFocus::Tasks);
         assert_eq!(app.on_key(key(KeyCode::Char('q'))), Action::Quit);
         assert!(app.run.stopping);
-        let buffer = buffer(&app);
-        let rendered = row_text(&buffer, bottom_row(app.layout.tasks_area.get()));
+        let pending = buffer(&app);
+        let rendered = row_text(&pending, bottom_row(app.layout.tasks_area.get()));
+        assert!(!rendered.contains("a add"), "{rendered}");
         assert!(!rendered.contains("d delete"), "{rendered}");
         assert!(
-            rendered.starts_with(" a add · e edit · Space read · ↑↓ select"),
+            rendered.starts_with(" e edit · Space read · ↑↓ select"),
             "{rendered}"
         );
+        // Esc cancels the stop: the add hint is back.
+        assert_eq!(
+            app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+            Action::CancelSoftStop
+        );
+        let after = buffer(&app);
+        let rendered = row_text(&after, bottom_row(app.layout.tasks_area.get()));
+        assert!(rendered.contains("a add"), "{rendered}");
     }
 
     #[test]
