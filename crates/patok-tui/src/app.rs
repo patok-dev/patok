@@ -151,8 +151,8 @@ impl TaskChange {
 
 /// The m menu's choices (the `m` key, which replaced the status bar's
 /// secondary key-hint chips): what the rows do, in the order they render --
-/// Interactive, Settings, Theme, Detach, Quit, then Stop only while a build
-/// runs.
+/// Interactive, Settings, Theme, Detach, then Stop only while a build runs,
+/// then Quit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuChoice {
     /// Open the interactive provider picker -- the `I` binding's action.
@@ -163,11 +163,11 @@ pub enum MenuChoice {
     Theme,
     /// Detach -- the `d` binding's action.
     Detach,
-    /// Quit -- the `q` binding's action.
-    Quit,
     /// Open the stop dialog -- the Esc binding's action, so it joins only
     /// while a build runs, matching that binding's scope.
     StopBuild,
+    /// Quit -- the `q` binding's action.
+    Quit,
 }
 
 impl MenuChoice {
@@ -177,8 +177,8 @@ impl MenuChoice {
             MenuChoice::Settings => "Settings",
             MenuChoice::Theme => "Theme",
             MenuChoice::Detach => "Detach",
-            MenuChoice::Quit => "Quit",
             MenuChoice::StopBuild => "Stop",
+            MenuChoice::Quit => "Quit",
         }
     }
 
@@ -189,29 +189,29 @@ impl MenuChoice {
             MenuChoice::Settings => "open the settings overlay",
             MenuChoice::Theme => "pick the colour theme",
             MenuChoice::Detach => "leave the engine running",
-            MenuChoice::Quit => "stop the app",
             MenuChoice::StopBuild => "open the stop dialog",
+            MenuChoice::Quit => "stop the app",
         }
     }
 }
 
 /// The m menu's rows, top to bottom (Interactive first, so the default
 /// selection, `MenuState::selected = 0`, lands on it); the menu's selected row
-/// indexes this list. The stop entry is appended last and joins only while a
-/// build runs (`running`) -- it keeps its build-only scope even though the Esc binding
-/// covers planner and discovery runs too (T142.1) -- so the key handler's
-/// clamp and the renderer read one list.
+/// indexes this list. The stop entry joins only while a build runs (`running`)
+/// and sits directly above Quit -- it keeps its build-only scope even though
+/// the Esc binding covers planner and discovery runs too (T142.1) -- so the
+/// key handler's clamp and the renderer read one list.
 pub fn menu_entries(running: bool) -> Vec<MenuChoice> {
     let mut entries = vec![
         MenuChoice::Interactive,
         MenuChoice::Settings,
         MenuChoice::Theme,
         MenuChoice::Detach,
-        MenuChoice::Quit,
     ];
     if running {
         entries.push(MenuChoice::StopBuild);
     }
+    entries.push(MenuChoice::Quit);
     entries
 }
 

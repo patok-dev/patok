@@ -84,9 +84,9 @@ fn the_idle_menu_renders_its_five_entries() {
     insta::assert_snapshot!(screen);
 }
 
-/// While a build runs the menu gains its sixth row, the stop entry that
-/// opens the stop dialog -- the Esc binding's scope is Running-only, so the
-/// menu mirrors it.
+/// While a build runs the menu gains a sixth row: the stop entry that opens
+/// the stop dialog joins directly above Quit -- the Esc binding's scope is
+/// Running-only, so the menu mirrors it.
 #[test]
 fn the_running_menu_renders_the_stop_build_entry() {
     let mut app = running_app();
@@ -155,7 +155,7 @@ fn the_menu_keys_run_the_entries_actions() {
     // Quit while a build runs runs the `q` binding's soft stop.
     let mut app = running_app();
     assert_eq!(press(&mut app, KeyCode::Char('m')), Action::None);
-    assert_eq!(confirm_entry(&mut app, 4), Action::Quit);
+    assert_eq!(confirm_entry(&mut app, 5), Action::Quit);
     assert!(!app.menu_open());
     assert!(app.run.stopping);
     assert_eq!(app.status.as_deref(), Some(patok_tui::SOFT_STOP_PENDING));
@@ -166,13 +166,13 @@ fn the_menu_keys_run_the_entries_actions() {
     assert_eq!(press(&mut app, KeyCode::Char('q')), Action::Quit);
     assert!(app.run.stopping);
     assert_eq!(press(&mut app, KeyCode::Char('m')), Action::None);
-    assert_eq!(confirm_entry(&mut app, 4), Action::Interrupt);
+    assert_eq!(confirm_entry(&mut app, 5), Action::Interrupt);
 
     // Stop (running only) runs the Esc binding's action: the stop
     // dialog opens on its first choice, the menu closes.
     let mut app = running_app();
     assert_eq!(press(&mut app, KeyCode::Char('m')), Action::None);
-    assert_eq!(confirm_entry(&mut app, 5), Action::None);
+    assert_eq!(confirm_entry(&mut app, 4), Action::None);
     assert!(!app.menu_open());
     assert!(app.stop_open());
     assert_eq!(app.stop.selected, 0);
@@ -215,7 +215,7 @@ fn the_menu_entries_replace_the_menu_on_the_stack() {
     // Stop (running only) replaces the menu.
     let mut app = running_app();
     assert_eq!(press(&mut app, KeyCode::Char('m')), Action::None);
-    assert_eq!(confirm_entry(&mut app, 5), Action::None);
+    assert_eq!(confirm_entry(&mut app, 4), Action::None);
     assert_eq!(app.open_modals(), vec![Modal::Stop]);
 }
 
@@ -263,7 +263,7 @@ fn the_menu_moves_with_j_and_k() {
     assert!(!app.theme_open());
     assert!(!app.stop_open());
 
-    // Running: six entries, so the j clamp reaches the stop row and k
+    // Running: six entries, so the j clamp reaches the quit row and k
     // walks back up.
     let mut app = running_app();
     assert_eq!(press(&mut app, KeyCode::Char('m')), Action::None);
@@ -276,10 +276,9 @@ fn the_menu_moves_with_j_and_k() {
     assert_eq!(press(&mut app, KeyCode::Char('k')), Action::None);
     assert_eq!(app.menu.selected, 3);
 
-    // Enter on the running list's stop row opens the stop dialog.
-    for _ in 0..2 {
-        assert_eq!(press(&mut app, KeyCode::Char('j')), Action::None);
-    }
+    // One j from row 3 lands on the stop row; Enter opens the stop dialog.
+    assert_eq!(press(&mut app, KeyCode::Char('j')), Action::None);
+    assert_eq!(app.menu.selected, 4);
     assert_eq!(press(&mut app, KeyCode::Enter), Action::None);
     assert!(!app.menu_open());
     assert!(app.stop_open());
@@ -299,7 +298,8 @@ fn the_stop_build_entry_is_running_only() {
     let screen = draw(&idle, 80, 14);
     assert!(!screen.contains("Stop --"), "{screen}");
 
-    // Running: six entries, so the clamp reaches the stop row.
+    // Running: six entries, so the clamp reaches the quit row, with the
+    // stop row directly above it.
     let mut running = running_app();
     assert_eq!(press(&mut running, KeyCode::Char('m')), Action::None);
     for _ in 0..6 {
@@ -707,16 +707,16 @@ fn a_menu_shutdown_row_click_matches_its_key_in_every_state() {
         clicked.on_mouse(mouse(
             MouseEventKind::Down(MouseButton::Left),
             body.x + 3,
-            body.y + 4
+            body.y + 5
         )),
         Action::Quit
     );
     let mut keyed = running_app();
     assert_eq!(press(&mut keyed, KeyCode::Char('m')), Action::None);
-    assert_eq!(confirm_entry(&mut keyed, 4), Action::Quit);
+    assert_eq!(confirm_entry(&mut keyed, 5), Action::Quit);
     for app in [&mut clicked, &mut keyed] {
         assert!(!app.menu_open());
-        assert_eq!(app.menu.selected, 4);
+        assert_eq!(app.menu.selected, 5);
         assert!(app.run.stopping);
         assert_eq!(app.status.as_deref(), Some(patok_tui::SOFT_STOP_PENDING));
     }
@@ -744,9 +744,9 @@ fn a_menu_shutdown_row_click_matches_its_key_in_every_state() {
     }
 }
 
-/// While a build runs the sixth row joins the body, and a click on it
-/// runs the Esc binding's action -- the same state the key path reaches
-/// with `m` plus Enter on that row.
+/// While a build runs the stop row joins the body directly above Quit, and
+/// a click on it runs the Esc binding's action -- the same state the key
+/// path reaches with `m` plus Enter on that row.
 #[test]
 fn a_menu_row_click_runs_the_stop_build_entry_while_running() {
     // The running body rect, pinned: one row taller than the idle one.
@@ -762,20 +762,20 @@ fn a_menu_row_click_runs_the_stop_build_entry_while_running() {
         app.on_mouse(mouse(
             MouseEventKind::Down(MouseButton::Left),
             body.x + 3,
-            body.y + 5
+            body.y + 4
         )),
         Action::None
     );
-    assert_eq!(app.menu.selected, 5);
+    assert_eq!(app.menu.selected, 4);
     assert!(!app.menu_open());
     assert!(app.stop_open());
     assert_eq!(app.stop.selected, 0);
 
-    // The key path gives the same state: `m` plus five Downs and Enter.
+    // The key path gives the same state: `m` plus four Downs and Enter.
     let mut keyed = running_app();
     assert_eq!(press(&mut keyed, KeyCode::Char('m')), Action::None);
-    assert_eq!(confirm_entry(&mut keyed, 5), Action::None);
-    assert_eq!(keyed.menu.selected, 5);
+    assert_eq!(confirm_entry(&mut keyed, 4), Action::None);
+    assert_eq!(keyed.menu.selected, 4);
     assert!(!keyed.menu_open());
     assert!(keyed.stop_open());
     assert_eq!(keyed.stop.selected, 0);
@@ -929,10 +929,10 @@ fn hovering_the_menu_padding_or_outside_changes_nothing() {
     }
 }
 
-/// While a build runs the sixth row joins the body, and a pointer move onto
-/// it moves the highlight there without opening the stop dialog (T140.1) --
-/// a subsequent Enter opens it, the same state the click and key paths
-/// reach.
+/// While a build runs the stop row joins the body directly above Quit, and
+/// a pointer move onto it moves the highlight there without opening the
+/// stop dialog (T140.1) -- a subsequent Enter opens it, the same state the
+/// click and key paths reach.
 #[test]
 fn hovering_the_stop_build_row_selects_it_without_running_it() {
     // The running body rect, pinned: one row taller than the idle one.
@@ -948,10 +948,10 @@ fn hovering_the_stop_build_row_selects_it_without_running_it() {
     // The hover selects the stop row but never runs it: the menu stays
     // open, the stop dialog stays closed.
     assert_eq!(
-        app.on_mouse(mouse(MouseEventKind::Moved, body.x + 3, body.y + 5)),
+        app.on_mouse(mouse(MouseEventKind::Moved, body.x + 3, body.y + 4)),
         Action::None
     );
-    assert_eq!(app.menu.selected, 5);
+    assert_eq!(app.menu.selected, 4);
     assert!(app.menu_open());
     assert!(!app.stop_open());
 
@@ -1023,7 +1023,7 @@ fn the_interactive_entry_leads_the_menu() {
     assert_eq!(idle.last(), Some(&MenuChoice::Quit));
     let running = patok_tui::menu_entries(true);
     assert_eq!(running.first(), Some(&MenuChoice::Interactive));
-    assert_eq!(running.last(), Some(&MenuChoice::StopBuild));
+    assert_eq!(running.last(), Some(&MenuChoice::Quit));
 
     // The default selection is the first row, so m plus Enter opens the picker.
     let mut app = open();
