@@ -106,6 +106,9 @@ impl Engine {
             profile,
             pipeline: state.pipeline.clone(),
             model_catalog: state.model_catalog.values().cloned().collect(),
+            // A shell that attaches while a soft stop is pending sees the
+            // same pending state as the shell that requested it (D22.1).
+            soft_stop_pending: state.stop.is_soft(),
             recent: state.recent.iter().cloned().collect(),
         };
         let events = self.inner.events.subscribe();

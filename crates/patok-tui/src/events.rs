@@ -134,6 +134,12 @@ impl App {
                 self.sync_focus(was_idle);
                 self.sync_session(was_idle);
             }
+            // A pending soft stop started or ended on the engine (D22.1):
+            // the shell shows or clears the pending message and the
+            // soft-stop buttons, unless its own state already drives them.
+            EngineEvent::SoftStopChanged { pending } => {
+                self.soft_stop_changed(pending);
+            }
             EngineEvent::TaskFinished { outcome, .. } => {
                 self.run.current_task = None;
                 if matches!(outcome, TaskOutcome::Done | TaskOutcome::Finished) {
@@ -269,6 +275,7 @@ mod tests {
                 profile: None,
                 pipeline: PipelineState::today(),
                 model_catalog: Vec::new(),
+                soft_stop_pending: false,
                 recent: vec![],
             },
             "0.1.0".into(),
@@ -347,6 +354,7 @@ mod tests {
                 profile: None,
                 pipeline: PipelineState::today(),
                 model_catalog: Vec::new(),
+                soft_stop_pending: false,
                 recent: vec![
                     EngineEvent::AgentChanged {
                         agent: "planner".into(),
@@ -385,6 +393,7 @@ mod tests {
                 profile: None,
                 pipeline: PipelineState::today(),
                 model_catalog: Vec::new(),
+                soft_stop_pending: false,
                 recent: vec![EngineEvent::AgentChanged {
                     agent: "planner".into(),
                     started_ms: started_ms_ago(10_000),
@@ -457,6 +466,7 @@ mod tests {
                 profile: None,
                 pipeline: PipelineState::today(),
                 model_catalog: vec![pending.clone()],
+                soft_stop_pending: false,
                 recent: vec![],
             },
             "0.1.0".into(),

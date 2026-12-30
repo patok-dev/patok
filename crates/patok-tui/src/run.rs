@@ -453,6 +453,10 @@ where
 /// in tests.
 fn shutdown_accepted(app: &mut App, scope: shutdown_request::Scope) {
     app.run.soft_stop_pending = scope == shutdown_request::Scope::Soft;
+    // D22.1: this shell now holds a shutdown stream of its own, so a
+    // `SoftStopChanged` that ends the stop must not clear its message
+    // before the stream's `Complete` update arrives.
+    app.run.own_shutdown_stream = true;
 }
 
 /// Whether the shared submit dispatch consumed the action.
@@ -1011,6 +1015,9 @@ pub fn shutdown_progress(
         app.run.soft_stop_pending = false;
         // T20.6: the state's buttons are over with the state.
         app.run.stop_buttons = None;
+        // D22.1: the shell's own shutdown stream is done, so a later
+        // `SoftStopChanged` clears the message like any other shell's.
+        app.run.own_shutdown_stream = false;
     }
 }
 
@@ -1298,6 +1305,7 @@ mod tests {
                 profile: None,
                 pipeline: PipelineState::today(),
                 model_catalog: Vec::new(),
+                soft_stop_pending: false,
                 recent: vec![],
             },
             "0.1.0".into(),
@@ -1669,6 +1677,96 @@ mod tests {
         assert!(!app.run.soft_stop_pending);
         assert!(!app.run.stopping);
         assert_eq!(app.run.stop_buttons, None);
+    }
+
+    /// D22.1: after `q`, `q` with both scopes accepted, the shell is in its
+    /// own NOW interrupt; late soft-stop events must not alter that state.
+    #[test]
+    fn late_soft_stop_events_do_not_touch_an_own_now_interrupt() {
+        let mut app = running();
+        assert_eq!(app.on_key(key('q')), Action::Quit);
+        shutdown_accepted(&mut app, shutdown_request::Scope::Soft);
+        assert_eq!(app.on_key(key('q')), Action::Interrupt);
+        shutdown_accepted(&mut app, shutdown_request::Scope::Now);
+        assert!(app.run.stopping);
+        assert!(!app.run.soft_stop_pending);
+        assert!(app.run.own_shutdown_stream);
+
+        let status = app.status.clone();
+        app.apply(EngineEvent::SoftStopChanged { pending: true });
+        app.apply(EngineEvent::SoftStopChanged { pending: false });
+        assert!(app.run.stopping);
+        assert!(!app.run.soft_stop_pending);
+        assert_eq!(app.run.stop_buttons, None);
+        assert_eq!(app.status, status);
+    }
+
+    /// D22.1: a soft-stop end event clears the flags but keeps the message
+    /// while this shell's own shutdown stream is still on its way; the
+    /// stream's Complete update replaces the message.
+    #[test]
+    fn a_soft_stop_end_event_keeps_the_message_until_the_own_stream_completes() {
+        use patok_proto::{ShutdownUpdate, shutdown_update};
+
+        let mut app = running();
+        assert_eq!(app.on_key(key('q')), Action::Quit);
+        shutdown_accepted(&mut app, shutdown_request::Scope::Soft);
+        assert!(app.run.own_shutdown_stream);
+
+        // The engine ended the stop (another shell cancelled it, or the
+        // running task finished): the flags clear, but the message stays --
+        // a focused message frame must not lose focus before the shell's own
+        // Complete update arrives.
+        app.apply(EngineEvent::SoftStopChanged { pending: false });
+        assert!(!app.run.stopping);
+        assert!(!app.run.soft_stop_pending);
+        assert_eq!(app.run.stop_buttons, None);
+        assert_eq!(app.status.as_deref(), Some(crate::app::SOFT_STOP_PENDING));
+
+        let update = ShutdownUpdate {
+            phase: shutdown_update::Phase::Complete as i32,
+            message: "Soft stop cancelled -- the build keeps running.".into(),
+        };
+        shutdown_progress(&mut app, shutdown_request::Scope::Soft, &update);
+        assert_eq!(
+            app.status.as_deref(),
+            Some("Soft stop cancelled -- the build keeps running.")
+        );
+        assert!(!app.run.own_shutdown_stream);
+    }
+
+    /// D22.1: an idle quit and a restart state drive themselves, so both
+    /// ignore late soft-stop events.
+    #[test]
+    fn an_idle_quit_and_a_restart_ignore_soft_stop_events() {
+        // The idle quit: `q` while idle is the true quit, a NOW stop.
+        let mut app = app();
+        assert_eq!(app.on_key(key('q')), Action::Interrupt);
+        shutdown_accepted(&mut app, shutdown_request::Scope::Now);
+        assert!(app.run.stopping);
+        assert!(!app.run.soft_stop_pending);
+        let status = app.status.clone();
+        app.apply(EngineEvent::SoftStopChanged { pending: true });
+        app.apply(EngineEvent::SoftStopChanged { pending: false });
+        assert!(app.run.stopping);
+        assert!(!app.run.soft_stop_pending);
+        assert_eq!(app.run.stop_buttons, None);
+        assert_eq!(app.status, status);
+
+        // The restart: the `r` key on a version mismatch holds the restart
+        // state through its soft-stop phase.
+        let mut app = running();
+        app.check_version("0.2.0");
+        assert_eq!(app.on_key(key('r')), Action::Restart);
+        assert!(app.run.stopping);
+        assert_eq!(app.run.stop_buttons, Some(StopButtons::Restart));
+        let status = app.status.clone();
+        app.apply(EngineEvent::SoftStopChanged { pending: true });
+        app.apply(EngineEvent::SoftStopChanged { pending: false });
+        assert!(app.run.stopping);
+        assert!(!app.run.soft_stop_pending);
+        assert_eq!(app.run.stop_buttons, Some(StopButtons::Restart));
+        assert_eq!(app.status, status);
     }
 
     /// The model picker's discovery request (T8.1) carries the provider slug; a

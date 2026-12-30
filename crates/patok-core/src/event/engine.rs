@@ -111,6 +111,17 @@ pub enum EngineEvent {
     DiscoveryChanged {
         discovering: bool,
     },
+    /// A soft stop started or ended (D22.1): `pending` is true while the
+    /// engine holds a cancellable soft stop. Emitted only when the soft-stop
+    /// state flips, so a shell that attached mid-stop -- or a second shell
+    /// while another requested the stop -- shows the same pending message
+    /// and soft-stop buttons as the requester, and clears them when the stop
+    /// is cancelled or completes. Replayed with the recent events; the
+    /// attach snapshot's `soft_stop_pending` field carries the current state
+    /// and wins over the replay.
+    SoftStopChanged {
+        pending: bool,
+    },
     TaskFinished {
         id: String,
         outcome: TaskOutcome,
@@ -175,6 +186,7 @@ impl EngineEvent {
             Self::TasksChanged { .. } => "tasks_changed",
             Self::PlanningChanged { .. } => "planning_changed",
             Self::DiscoveryChanged { .. } => "discovery_changed",
+            Self::SoftStopChanged { .. } => "soft_stop_changed",
             Self::TaskFinished { .. } => "task_finished",
             Self::ConfigChanged { .. } => "config_changed",
             Self::PipelineChanged { .. } => "pipeline_changed",
@@ -273,6 +285,12 @@ pub struct Snapshot {
     /// `ModelCatalogChanged`.
     #[serde(default)]
     pub model_catalog: Vec<ProviderCatalog>,
+    /// A soft stop is pending (D22.1): no new unit of work starts once the
+    /// running one ends, and the stop is cancellable. An attaching shell
+    /// shows the pending message and the soft-stop buttons from this flag,
+    /// so it sees the same state as the shell that requested the stop.
+    #[serde(default)]
+    pub soft_stop_pending: bool,
     /// Recent events (bounded), replayed so a reattaching shell sees the running agent's output.
     pub recent: Vec<EngineEvent>,
 }
@@ -409,6 +427,7 @@ mod tests {
                     listed: true,
                 }],
             }],
+            soft_stop_pending: false,
             recent: vec![],
         };
         let decoded = Snapshot::from_state(&snapshot.to_state()).unwrap();
@@ -448,6 +467,46 @@ mod tests {
         assert_eq!(snapshot.project_dir, "/p");
         assert!(snapshot.settings.is_empty());
         assert!(snapshot.model_catalog.is_empty());
+        assert!(!snapshot.soft_stop_pending);
+    }
+
+    #[test]
+    fn soft_stop_changed_round_trips_with_kind() {
+        for pending in [true, false] {
+            let event = EngineEvent::SoftStopChanged { pending };
+            assert_eq!(event.kind(), "soft_stop_changed");
+            assert_eq!(
+                EngineEvent::from_payload(&event.to_payload()).unwrap(),
+                event
+            );
+        }
+        let json =
+            String::from_utf8(EngineEvent::SoftStopChanged { pending: true }.to_payload()).unwrap();
+        assert!(json.contains(r#""kind":"soft_stop_changed""#), "{json}");
+        assert!(json.contains(r#""pending":true"#), "{json}");
+
+        // The snapshot field round-trips too, so an attach during a pending
+        // soft stop carries the state.
+        let snapshot = Snapshot {
+            project_dir: "/p".into(),
+            phase: Phase::Running,
+            tasks: vec![],
+            current_task: None,
+            planning: false,
+            discovering: false,
+            provider: String::new(),
+            model: String::new(),
+            settings: BTreeMap::new(),
+            overrides: BTreeMap::new(),
+            profiles: vec![],
+            profile: None,
+            pipeline: PipelineState::today(),
+            model_catalog: vec![],
+            soft_stop_pending: true,
+            recent: vec![],
+        };
+        let decoded = Snapshot::from_state(&snapshot.to_state()).unwrap();
+        assert!(decoded.soft_stop_pending);
     }
 
     #[test]
@@ -556,6 +615,7 @@ mod tests {
             profile: Some("beta".into()),
             pipeline: PipelineState::today(),
             model_catalog: vec![],
+            soft_stop_pending: false,
             recent: vec![],
         };
         let decoded = Snapshot::from_state(&snapshot.to_state()).unwrap();

@@ -350,6 +350,14 @@ pub struct RunState {
     /// differs from `stopping`, which also covers the idle quit, interrupt
     /// and restart: the soft-stop buttons show only while this flag is set.
     pub soft_stop_pending: bool,
+    /// This shell holds a shutdown stream of its own (its `q` or interrupt
+    /// was accepted and has not completed, D22.1). Events and shutdown
+    /// progress arrive on separate streams with no ordering between them, so
+    /// a `SoftStopChanged` that ends the stop must not clear this shell's
+    /// message before its own `Complete` update arrives -- a focused message
+    /// frame would lose focus (`settle_focus`), which it does not today;
+    /// the `Complete` replaces the message anyway.
+    pub own_shutdown_stream: bool,
     /// The engine's active agent ("planner" during the plan stage, "builder" afterwards);
     /// announced by `AgentChanged` events and replayed with the recent events (T11.1).
     pub agent: String,
@@ -791,6 +799,7 @@ impl App {
                 stopping: false,
                 stop_buttons: None,
                 soft_stop_pending: false,
+                own_shutdown_stream: false,
                 agent: AgentRole::Builder.as_str().into(),
                 provider: snapshot.provider.clone(),
                 model: snapshot.model.clone(),
@@ -850,6 +859,18 @@ impl App {
         app.run.new_tasks.clear();
         app.run.planning = snapshot.planning;
         app.run.discovering = snapshot.discovering;
+        // The snapshot's stop state wins over the replayed events (D22.1): a
+        // replayed `SoftStopChanged` may disagree with it, and a replayed
+        // `PlanningChanged { planning: false }` may have cleared the message
+        // a pending soft stop puts back. Resetting first also lets
+        // `soft_stop_changed`'s own guards see a clean state.
+        app.run.stopping = false;
+        app.run.soft_stop_pending = false;
+        app.run.stop_buttons = None;
+        if app.status.as_deref() == Some(SOFT_STOP_PENDING) {
+            app.status = None;
+        }
+        app.soft_stop_changed(snapshot.soft_stop_pending);
         // A replayed `AgentChanged` already anchored the timer to the engine's
         // session start, so a shell attaching mid-run shows the true elapsed
         // time; only an unanchored busy attach counts from here (T42.1). An
@@ -939,6 +960,39 @@ impl App {
     pub fn settle_focus(&mut self) {
         if self.focus == FrameFocus::Message && self.status.is_none() {
             self.focus = self.message_return;
+        }
+    }
+
+    /// Applies a `SoftStopChanged` event (D22.1): the engine's pending soft
+    /// stop becomes visible to this shell -- a shell that attached during the
+    /// stop, or a second shell while another requested it -- and clears when
+    /// the stop is cancelled or completes, even without this shell's own
+    /// shutdown stream. Two guards keep the states that already drive
+    /// themselves exactly as they are:
+    ///
+    /// 1. The shell that requested the stop already set its own state, so
+    ///    its own event changes nothing -- and does not re-show a message
+    ///    hidden with `[x]`.
+    /// 2. A shell in its own NOW interrupt, idle quit or restart (`stopping`
+    ///    without a pending soft stop) ignores late events: they must not
+    ///    alter a state its own shutdown stream drives.
+    pub fn soft_stop_changed(&mut self, pending: bool) {
+        if pending == self.run.soft_stop_pending {
+            return;
+        }
+        if self.run.stopping && !self.run.soft_stop_pending {
+            return;
+        }
+        self.run.stopping = pending;
+        self.run.soft_stop_pending = pending;
+        self.run.stop_buttons = pending.then_some(StopButtons::SoftStop);
+        if pending {
+            self.status = Some(SOFT_STOP_PENDING.into());
+        } else if self.status.as_deref() == Some(SOFT_STOP_PENDING) && !self.run.own_shutdown_stream
+        {
+            // No shutdown stream of this shell's own is coming to replace
+            // the message, so the event clears it (D22.1).
+            self.status = None;
         }
     }
 

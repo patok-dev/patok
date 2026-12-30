@@ -307,6 +307,7 @@ mod tests {
                 profile: None,
                 pipeline: PipelineState::today(),
                 model_catalog: Vec::new(),
+                soft_stop_pending: false,
                 recent: vec![],
             },
             "test".into(),

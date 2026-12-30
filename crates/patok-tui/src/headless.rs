@@ -510,6 +510,7 @@ mod tests {
                 profile: None,
                 pipeline: Default::default(),
                 model_catalog: Vec::new(),
+                soft_stop_pending: false,
                 recent: vec![],
             },
             "test".into(),

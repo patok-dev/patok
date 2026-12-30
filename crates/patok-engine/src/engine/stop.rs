@@ -38,6 +38,19 @@ impl Stop {
 }
 
 impl Engine {
+    /// Emits the soft-stop state change to the attached shells (D22.1) when
+    /// the pending stop's softness flipped under the state lock. Only soft
+    /// transitions are broadcast: a NOW stop is always requested through the
+    /// requesting shell's own shutdown stream, which drives that shell's
+    /// state, and every shell sees the engine return to idle through the
+    /// phase events; a soft stop, in contrast, stays pending across the
+    /// running task's end and can be cancelled by any shell, so every
+    /// attached shell -- a second shell, or one that attaches mid-stop --
+    /// must learn when it starts and ends.
+    fn emit_soft_stop_changed_locked(&self, state: &mut super::state::State, pending: bool) {
+        self.emit_locked(state, EngineEvent::SoftStopChanged { pending });
+    }
+
     /// Requests a stop: no new unit of work starts. A running task finishes first
     /// unless `now`, which kills the agent. Neither scope quits the process: a
     /// soft stop (`now` false) and a NOW stop on a busy engine are both
@@ -47,7 +60,15 @@ impl Engine {
     /// timeout, which cancel the shutdown token directly.
     pub fn request_stop(&self, now: bool) {
         let mut state = self.state();
+        let was_soft = state.stop.is_soft();
         state.stop = Stop::requested(now);
+        let is_soft = state.stop.is_soft();
+        // A repeated soft request and a NOW stop with no soft stop pending
+        // change no soft state, so they emit nothing; a NOW request that
+        // replaces a pending soft stop ends it for every shell.
+        if was_soft != is_soft {
+            self.emit_soft_stop_changed_locked(&mut state, is_soft);
+        }
         if now {
             state.cancel.cancel();
         }
@@ -61,7 +82,13 @@ impl Engine {
     /// sneak a new run in mid-wind-down.
     pub fn end_stop(&self) {
         let mut state = self.state();
+        let was_soft = state.stop.is_soft();
         state.stop = Stop::None;
+        // Only a soft stop's end is broadcast; a NOW stop never announced
+        // itself (see `emit_soft_stop_changed_locked`).
+        if was_soft {
+            self.emit_soft_stop_changed_locked(&mut state, false);
+        }
     }
 
     /// Notified when a pending soft stop is cancelled; the shutdown handshake
@@ -82,6 +109,9 @@ impl Engine {
             return Err("no soft stop is pending".into());
         }
         state.stop = Stop::None;
+        // Every attached shell clears its pending soft-stop state (D22.1),
+        // not only the shell that asked for the cancel.
+        self.emit_soft_stop_changed_locked(&mut state, false);
         self.emit_locked(
             &mut state,
             EngineEvent::Notice {

@@ -2205,6 +2205,115 @@ async fn a_cancel_soft_stop_without_a_pending_stop_is_a_command_error() {
     );
 }
 
+/// D22.1: a shell that attaches while a soft stop is pending sees the stop in
+/// its snapshot, and every attached shell receives the stop's start and end
+/// as `SoftStopChanged` events.
+#[tokio::test]
+async fn an_attach_during_a_pending_soft_stop_sees_the_stop() {
+    let fixture = Fixture::new(TASKS);
+    // The session sleeps first, so the stop is requested mid-task.
+    let provider = MockProvider::new(vec![
+        Step::Sleep(Duration::from_millis(400)),
+        Step::Event(AgentEvent::Result {
+            text: "done".into(),
+        }),
+    ]);
+    let engine = fixture.engine(provider.clone());
+    let mut first = engine.attach().unwrap();
+    assert!(!first.snapshot.soft_stop_pending);
+
+    engine.start_build().unwrap();
+    engine.request_stop(false);
+
+    // The requesting shell is told the soft stop started.
+    collect_until(&mut first.events, |event| {
+        matches!(event, EngineEvent::SoftStopChanged { pending: true })
+    })
+    .await;
+
+    // A second shell attaching while the stop is pending sees it in its
+    // snapshot, with the start event replayed in the recent events.
+    let mut second = engine.attach().unwrap();
+    assert!(second.snapshot.soft_stop_pending);
+    assert!(
+        second
+            .snapshot
+            .recent
+            .iter()
+            .any(|event| matches!(event, EngineEvent::SoftStopChanged { pending: true }))
+    );
+
+    // The running task finishes and the loop winds down, but the stop is
+    // held until the shutdown handshake releases it.
+    collect_until(&mut first.events, is_phase_startup).await;
+    assert!(engine.attach().unwrap().snapshot.soft_stop_pending);
+
+    // Releasing the stop broadcasts its end to every attached shell.
+    engine.end_stop();
+    for events in [&mut first.events, &mut second.events] {
+        collect_until(events, |event| {
+            matches!(event, EngineEvent::SoftStopChanged { pending: false })
+        })
+        .await;
+    }
+
+    // A later attach reports no pending stop.
+    assert!(!engine.attach().unwrap().snapshot.soft_stop_pending);
+}
+
+/// D22.1: `SoftStopChanged` fires exactly on the soft-stop flips: a repeated
+/// soft request and a NOW stop with no soft stop pending emit nothing, a NOW
+/// request that replaces a pending soft stop ends it, and a cancel emits the
+/// end plus its existing notice.
+#[tokio::test]
+async fn soft_stop_events_fire_exactly_on_the_soft_transitions() {
+    let fixture = Fixture::new(TASKS);
+    let engine = fixture.engine(scripted());
+    let mut attachment = engine.attach().unwrap();
+
+    /// Drains every event emitted so far; the stop calls emit synchronously.
+    fn drain(rx: &mut tokio::sync::broadcast::Receiver<EngineEvent>) -> Vec<EngineEvent> {
+        let mut seen = vec![];
+        while let Ok(event) = rx.try_recv() {
+            seen.push(event);
+        }
+        seen
+    }
+
+    // soft, soft, NOW, end_stop: exactly true, then false.
+    engine.request_stop(false);
+    engine.request_stop(false);
+    engine.request_stop(true);
+    engine.end_stop();
+    assert_eq!(
+        drain(&mut attachment.events),
+        vec![
+            EngineEvent::SoftStopChanged { pending: true },
+            EngineEvent::SoftStopChanged { pending: false },
+        ]
+    );
+
+    // A soft request followed by a cancel: true, false, and the notice.
+    engine.request_stop(false);
+    engine.cancel_soft_stop().unwrap();
+    assert_eq!(
+        drain(&mut attachment.events),
+        vec![
+            EngineEvent::SoftStopChanged { pending: true },
+            EngineEvent::SoftStopChanged { pending: false },
+            EngineEvent::Notice {
+                level: NoticeLevel::Info,
+                text: "Soft stop cancelled -- the build loop continues with the next task.".into(),
+            },
+        ]
+    );
+
+    // A NOW request alone emits no stop event.
+    engine.request_stop(true);
+    engine.end_stop();
+    assert_eq!(drain(&mut attachment.events), vec![]);
+}
+
 #[tokio::test]
 async fn two_attached_shells_coexist_and_idle_requires_zero() {
     let fixture = Fixture::new("- [ ] T1.1: fix the only task\n");

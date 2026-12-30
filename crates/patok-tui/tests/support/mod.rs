@@ -41,6 +41,7 @@ pub fn snapshot(tasks: &str) -> SnapshotBuilder {
             profile: None,
             pipeline: PipelineState::today(),
             model_catalog: Vec::new(),
+            soft_stop_pending: false,
             recent: vec![],
         },
     }
@@ -84,6 +85,12 @@ impl SnapshotBuilder {
     /// The events a reattaching shell replays.
     pub fn recent(mut self, recent: Vec<EngineEvent>) -> Self {
         self.snapshot.recent = recent;
+        self
+    }
+
+    /// A soft stop is already pending at attach time (D22.1).
+    pub fn soft_stop_pending(mut self) -> Self {
+        self.snapshot.soft_stop_pending = true;
         self
     }
 

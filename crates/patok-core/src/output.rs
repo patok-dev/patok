@@ -469,6 +469,7 @@ pub fn event_lines(event: &EngineEvent, open: bool) -> EventLines {
         | EngineEvent::TasksChanged { .. }
         | EngineEvent::PlanningChanged { .. }
         | EngineEvent::DiscoveryChanged { .. }
+        | EngineEvent::SoftStopChanged { .. }
         | EngineEvent::PipelineChanged { .. }
         | EngineEvent::ModelCatalogChanged { .. }
         | EngineEvent::OverridesChanged { .. }
@@ -898,6 +899,7 @@ mod tests {
             EngineEvent::TasksChanged { tasks: vec![] },
             EngineEvent::PlanningChanged { planning: true },
             EngineEvent::DiscoveryChanged { discovering: true },
+            EngineEvent::SoftStopChanged { pending: true },
             EngineEvent::PipelineChanged {
                 state: PipelineState::today(),
             },

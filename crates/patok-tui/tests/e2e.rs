@@ -184,10 +184,27 @@ async fn attach_build_reattach_and_soft_stop_keeps_the_engine_running() {
     let last = last.unwrap();
     assert_eq!(last.phase, shutdown_update::Phase::Complete as i32);
     assert!(last.message.contains("keeps running"), "{}", last.message);
-    // No shutdown notice reaches the attached shell: the stream stays quiet.
+    // The soft stop announces its start and end to the attached shell
+    // (D22.1): exactly the two soft_stop_changed events arrive, and nothing
+    // else -- no shutdown notice, the stream stays open.
+    for pending in [true, false] {
+        let update = tokio::time::timeout(Duration::from_millis(300), reattached.message())
+            .await
+            .expect("the soft-stop state event arrives")
+            .unwrap()
+            .expect("stream open");
+        let Some(engine_update::Payload::Event(event)) = update.payload else {
+            panic!("a soft stop must not notify the shell beyond its state events: {update:?}");
+        };
+        assert_eq!(event.kind, "soft_stop_changed");
+        assert_eq!(
+            EngineEvent::from_payload(&event.payload).unwrap(),
+            EngineEvent::SoftStopChanged { pending }
+        );
+    }
     if let Ok(update) = tokio::time::timeout(Duration::from_millis(300), reattached.message()).await
     {
-        panic!("a soft stop must not notify the shell: {update:?}");
+        panic!("a soft stop must not notify the shell beyond its state events: {update:?}");
     }
     assert!(
         socket.exists(),
@@ -311,7 +328,12 @@ async fn soft_stop_during_a_build_keeps_the_shell_running_and_a_new_build_starts
     }
     assert!(!app.run.stopping, "keys work again after the soft stop");
 
-    // The engine finished the running task and started nothing further.
+    // The engine finished the running task and started nothing further. The
+    // loop also waits for the soft stop's end event (D22.1): the engine
+    // announces the stop's start and end on this stream, and this shell --
+    // which holds no shutdown stream of its own here, since the test calls
+    // the shutdown RPC directly instead of through the driver -- shows the
+    // pending stop from the start event and clears it on the end event.
     let mut finished = None;
     let mut second_started = false;
     loop {
@@ -328,10 +350,10 @@ async fn soft_stop_during_a_build_keeps_the_shell_running_and_a_new_build_starts
         match event {
             EngineEvent::TaskStarted { id, .. } if id == "T1.2" => second_started = true,
             EngineEvent::TaskFinished { id, outcome, .. } => finished = Some((id, outcome)),
-            EngineEvent::PhaseChanged {
-                phase: Phase::Startup,
-            } if finished.is_some() => break,
             _ => {}
+        }
+        if finished.is_some() && app.is_idle() && !app.run.stopping {
+            break;
         }
     }
     assert_eq!(finished.unwrap(), ("T1.1".to_string(), TaskOutcome::Done));

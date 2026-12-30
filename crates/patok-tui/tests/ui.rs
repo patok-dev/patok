@@ -1581,6 +1581,7 @@ fn a_snapshot_profile_wins_over_replayed_event() {
             profile: Some("new".into()),
             pipeline: PipelineState::today(),
             model_catalog: Vec::new(),
+            soft_stop_pending: false,
             recent: vec![EngineEvent::ProfilesChanged {
                 profiles: vec!["old".into(), "new".into()],
                 active: Some("old".into()),
@@ -2896,6 +2897,125 @@ fn s_during_a_pending_soft_stop_does_nothing() {
     assert_eq!(app.on_key(key('s')), Action::None);
     assert!(!app.stop_open(), "the stop dialog must not open");
     assert!(app.run.stopping);
+}
+
+/// D22.1: a shell that attaches while a soft stop is pending shows the same
+/// pending message and soft-stop buttons as the shell that requested it.
+#[test]
+fn an_attach_during_a_pending_soft_stop_shows_the_pending_state() {
+    use patok_tui::{SOFT_STOP_PENDING, StopButtons};
+
+    let app = App::new(
+        snapshot(TASKS)
+            .phase(Phase::Running)
+            .soft_stop_pending()
+            .build(),
+        "0.1.0".into(),
+    );
+    assert!(app.run.stopping);
+    assert!(app.run.soft_stop_pending);
+    assert_eq!(app.run.stop_buttons, Some(StopButtons::SoftStop));
+    assert_eq!(app.status.as_deref(), Some(SOFT_STOP_PENDING));
+
+    // The snapshot's stop state wins over the replayed events: a replayed
+    // planner run that ended cleared the status during the replay, and the
+    // pending stop puts its message back.
+    let app = App::new(
+        snapshot(TASKS)
+            .phase(Phase::Running)
+            .soft_stop_pending()
+            .recent(vec![
+                EngineEvent::PlanningChanged { planning: true },
+                EngineEvent::PlanningChanged { planning: false },
+            ])
+            .build(),
+        "0.1.0".into(),
+    );
+    assert!(app.run.stopping);
+    assert!(app.run.soft_stop_pending);
+    assert_eq!(app.run.stop_buttons, Some(StopButtons::SoftStop));
+    assert_eq!(app.status.as_deref(), Some(SOFT_STOP_PENDING));
+
+    // The converse: a snapshot without a pending stop wins over a replayed
+    // start event -- the stop already ended before the attach.
+    let app = App::new(
+        snapshot(TASKS)
+            .phase(Phase::Running)
+            .recent(vec![EngineEvent::SoftStopChanged { pending: true }])
+            .build(),
+        "0.1.0".into(),
+    );
+    assert!(!app.run.stopping);
+    assert!(!app.run.soft_stop_pending);
+    assert_eq!(app.run.stop_buttons, None);
+    assert_eq!(app.status, None);
+}
+
+/// D22.1: on a shell that attached during a pending soft stop, `q`
+/// interrupts (it does not request the soft stop again) and Esc cancels the
+/// stop instead of opening the stop dialog.
+#[test]
+fn an_attached_shells_keys_act_on_the_pending_soft_stop() {
+    use crossterm::event::{KeyEvent, KeyModifiers};
+    use patok_tui::Action;
+    let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+
+    let mut app = App::new(
+        snapshot(TASKS)
+            .phase(Phase::Running)
+            .soft_stop_pending()
+            .build(),
+        "0.1.0".into(),
+    );
+
+    // q interrupts the pending stop; it does not request a soft stop again.
+    assert_eq!(app.on_key(key('q')), Action::Interrupt);
+
+    // Esc cancels the stop: no stop dialog, and the cancelled status stays.
+    let mut app = App::new(
+        snapshot(TASKS)
+            .phase(Phase::Running)
+            .soft_stop_pending()
+            .build(),
+        "0.1.0".into(),
+    );
+    assert_eq!(
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+        Action::CancelSoftStop
+    );
+    assert!(!app.stop_open(), "the stop dialog must not open");
+    assert!(!app.run.stopping);
+    let status = app.status.as_deref().unwrap();
+    assert!(status.contains("Soft stop cancelled"), "status: {status}");
+}
+
+/// D22.1: a `SoftStopChanged` event shows the pending state on a running
+/// shell and clears it when the stop ends -- even without this shell's own
+/// shutdown stream.
+#[test]
+fn a_soft_stop_changed_event_shows_and_clears_the_pending_state() {
+    use patok_tui::{SOFT_STOP_PENDING, StopButtons};
+
+    let mut app = app();
+    app.apply(EngineEvent::PhaseChanged {
+        phase: Phase::Running,
+    });
+
+    // The stop starts on the engine (another shell requested it): the
+    // pending message and buttons show.
+    app.apply(EngineEvent::SoftStopChanged { pending: true });
+    assert!(app.run.stopping);
+    assert!(app.run.soft_stop_pending);
+    assert_eq!(app.run.stop_buttons, Some(StopButtons::SoftStop));
+    assert_eq!(app.status.as_deref(), Some(SOFT_STOP_PENDING));
+
+    // The stop ends -- cancelled or completed -- and this shell holds no
+    // shutdown stream of its own, so the event clears everything.
+    app.apply(EngineEvent::SoftStopChanged { pending: false });
+    assert!(!app.run.stopping);
+    assert!(!app.run.soft_stop_pending);
+    assert_eq!(app.run.stop_buttons, None);
+    assert_eq!(app.status, None);
 }
 
 #[test]
