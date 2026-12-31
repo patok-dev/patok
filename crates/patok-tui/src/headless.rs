@@ -328,7 +328,7 @@ struct Printer {
     /// The theme whose colours wrap the output, or `None` for plain output.
     theme: Option<Theme>,
     /// Lines already written whole, with their newline. This is an absolute index
-    /// (evicted + position) to handle the OUTPUT_LIMIT eviction correctly.
+    /// (evicted + position) to handle the pane's line-limit eviction correctly.
     printed: usize,
     /// What has already been written of the current (last) line, without a newline.
     /// Always the plain text: the colour escapes reach the writer but never this

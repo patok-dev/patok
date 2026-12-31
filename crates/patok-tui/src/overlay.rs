@@ -49,7 +49,9 @@ pub enum Schema {
 pub enum Number {
     /// A whole number, at most `u32::MAX` (the wire cases carry u32).
     Uint,
-    /// A whole number of seconds greater than zero, at most `u32::MAX`.
+    /// A whole number greater than zero, at most `u32::MAX`; the zero
+    /// rejection names seconds for the `_secs` keys and stays unit-neutral
+    /// for the others (T31.1).
     PositiveUint,
     /// A number in 0.0..=1.0.
     Float,
@@ -255,6 +257,7 @@ static HISTORY_SECTION: LazyLock<Vec<Row>> = LazyLock::new(|| {
         daemon_row("history_dir"),
         daemon_row("history_retention_tasks"),
         daemon_row("history_retention_days"),
+        daemon_row("output_line_limit"),
     ]
 });
 
@@ -1200,10 +1203,15 @@ impl SettingsOverlay {
                     .parse()
                     .map_err(|_| format!("{} must be a whole number", subject))?;
                 if secs == 0 {
-                    return Err(format!(
-                        "{} must be a whole number of seconds greater than zero",
-                        subject
-                    ));
+                    // The unit noun follows the row's key: the `_secs` fields
+                    // count seconds, every other positive whole number (the
+                    // output line limit, T31.1) is unit-neutral.
+                    let expect = if editor.field.ends_with("_secs") {
+                        "a whole number of seconds greater than zero"
+                    } else {
+                        "a whole number greater than zero"
+                    };
+                    return Err(format!("{subject} must be {expect}"));
                 }
                 Ok(SettingValue::Uint(u64::from(secs)))
             }

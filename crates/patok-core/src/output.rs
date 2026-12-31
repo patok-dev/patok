@@ -12,8 +12,9 @@ use std::time::Duration;
 use crate::event::{AgentEvent, AgentSlot, EngineEvent, NoticeLevel, SessionOutcome, TaskOutcome};
 use crate::settings::ApplyTiming;
 
-/// Output lines kept; older ones scroll off for good.
-pub const OUTPUT_LIMIT: usize = 5000;
+/// Output lines kept per pane by default; older ones scroll off for good.
+/// Every pane can carry its own limit through [`Pane::with_limit`] (T31.1).
+pub const DEFAULT_OUTPUT_LIMIT: usize = 10_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineKind {
@@ -54,7 +55,6 @@ pub struct OutLine {
 }
 
 /// Agent output lines, with the streaming-line state deltas append to.
-#[derive(Default)]
 pub struct Pane {
     pub lines: VecDeque<OutLine>,
     /// Whether the last line is a streaming line that deltas append to.
@@ -65,11 +65,45 @@ pub struct Pane {
     /// only the last line ever grows, so we buffer deltas per slot and
     /// flush when a complete line is available.
     partial: BTreeMap<AgentSlot, String>,
-    /// Number of lines evicted from the front due to OUTPUT_LIMIT.
+    /// Number of lines evicted from the front due to the pane's line limit.
     evicted: usize,
+    /// Output lines kept; older ones are evicted from the front (T31.1).
+    limit: usize,
+}
+
+impl Default for Pane {
+    fn default() -> Self {
+        Self::with_limit(DEFAULT_OUTPUT_LIMIT)
+    }
 }
 
 impl Pane {
+    /// A pane keeping at most `limit` lines, at least one.
+    pub fn with_limit(limit: usize) -> Self {
+        Self {
+            lines: VecDeque::new(),
+            open: false,
+            partial: BTreeMap::new(),
+            evicted: 0,
+            limit: limit.max(1),
+        }
+    }
+
+    /// The pane's line limit.
+    pub fn limit(&self) -> usize {
+        self.limit
+    }
+
+    /// Sets the pane's line limit, at least one, trimming the oldest lines
+    /// at once when the new limit is lower; each removed line counts as
+    /// evicted.
+    pub fn set_limit(&mut self, limit: usize) {
+        self.limit = limit.max(1);
+        while self.lines.len() > self.limit {
+            self.lines.pop_front();
+            self.evicted += 1;
+        }
+    }
     pub fn is_empty(&self) -> bool {
         self.lines.is_empty()
     }
@@ -92,7 +126,7 @@ impl Pane {
     }
 
     fn add(&mut self, line: OutLine) {
-        if self.lines.len() == OUTPUT_LIMIT {
+        while self.lines.len() >= self.limit {
             self.lines.pop_front();
             self.evicted += 1;
         }
@@ -740,19 +774,95 @@ mod tests {
     }
 
     #[test]
-    fn the_pane_keeps_at_most_output_limit_lines() {
+    fn the_pane_keeps_at_most_its_limit_lines() {
         let mut pane = Pane::default();
-        for i in 0..=OUTPUT_LIMIT {
+        for i in 0..=DEFAULT_OUTPUT_LIMIT {
             pane.push(OutLine {
                 kind: LineKind::Text,
                 origin: LineOrigin::Agent,
                 text: i.to_string(),
             });
         }
-        assert_eq!(pane.lines.len(), OUTPUT_LIMIT);
+        assert_eq!(pane.lines.len(), DEFAULT_OUTPUT_LIMIT);
         // The oldest line scrolled off for good.
         assert_eq!(pane.lines[0].text, "1");
-        assert_eq!(pane.lines[OUTPUT_LIMIT - 1].text, OUTPUT_LIMIT.to_string());
+        assert_eq!(
+            pane.lines[DEFAULT_OUTPUT_LIMIT - 1].text,
+            DEFAULT_OUTPUT_LIMIT.to_string()
+        );
+        assert_eq!(pane.evicted(), 1);
+    }
+
+    /// T31.1: a pane built with a small limit keeps the newest lines and
+    /// counts every line evicted from the front.
+    #[test]
+    fn with_limit_keeps_the_newest_lines_and_counts_the_evicted() {
+        let mut pane = Pane::with_limit(3);
+        assert_eq!(pane.limit(), 3);
+        for i in 0..6 {
+            pane.push(OutLine {
+                kind: LineKind::Text,
+                origin: LineOrigin::Agent,
+                text: i.to_string(),
+            });
+        }
+        let texts: Vec<&str> = pane.lines.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(texts, ["3", "4", "5"]);
+        assert_eq!(pane.evicted(), 3);
+        // The limit clamps to at least one line.
+        let mut pane = Pane::with_limit(0);
+        assert_eq!(pane.limit(), 1);
+        pane.push(OutLine {
+            kind: LineKind::Text,
+            origin: LineOrigin::Agent,
+            text: "only".into(),
+        });
+        pane.push(OutLine {
+            kind: LineKind::Text,
+            origin: LineOrigin::Agent,
+            text: "one".into(),
+        });
+        assert_eq!(pane.lines.len(), 1);
+        assert_eq!(pane.lines[0].text, "one");
+        assert_eq!(pane.evicted(), 1);
+    }
+
+    /// T31.1: lowering the limit trims the oldest lines at once and counts
+    /// them as evicted; raising it keeps every line the pane holds.
+    #[test]
+    fn set_limit_trims_at_once_when_lowering_and_keeps_lines_when_raising() {
+        let mut pane = Pane::with_limit(5);
+        for i in 0..5 {
+            pane.push(OutLine {
+                kind: LineKind::Text,
+                origin: LineOrigin::Agent,
+                text: i.to_string(),
+            });
+        }
+        pane.set_limit(2);
+        assert_eq!(pane.limit(), 2);
+        let texts: Vec<&str> = pane.lines.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(texts, ["3", "4"]);
+        assert_eq!(pane.evicted(), 3);
+        // Raising keeps the lines; the next pushes evict only past the new limit.
+        pane.set_limit(4);
+        assert_eq!(pane.lines.len(), 2);
+        assert_eq!(pane.evicted(), 3);
+        for i in 5..7 {
+            pane.push(OutLine {
+                kind: LineKind::Text,
+                origin: LineOrigin::Agent,
+                text: i.to_string(),
+            });
+        }
+        let texts: Vec<&str> = pane.lines.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(texts, ["3", "4", "5", "6"]);
+        assert_eq!(pane.evicted(), 3);
+        // The limit clamps to at least one line.
+        pane.set_limit(0);
+        assert_eq!(pane.limit(), 1);
+        assert_eq!(pane.lines.len(), 1);
+        assert_eq!(pane.lines[0].text, "6");
     }
 
     #[test]

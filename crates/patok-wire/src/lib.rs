@@ -560,6 +560,7 @@ daemon_wire_table! {
         [text "history_dir" HistoryDir]
         [uint "history_retention_tasks" HistoryRetentionTasks]
         [uint "history_retention_days" HistoryRetentionDays]
+        [uint "output_line_limit" OutputLineLimit]
         // Git.
         [bool "auto_push_enabled" AutoPushEnabled]
         [text "auto_push_remote" AutoPushRemote]
@@ -1098,6 +1099,11 @@ mod tests {
             Change::HistoryRetentionDays(30),
             "history_retention_days",
             uint(30),
+        );
+        maps_to(
+            Change::OutputLineLimit(10000),
+            "output_line_limit",
+            uint(10000),
         );
         // Empty optional strings clear the key.
         maps_to(Change::ModelOverride(String::new()), "model", string(""));

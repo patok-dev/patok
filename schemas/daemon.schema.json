@@ -174,6 +174,12 @@
       "minimum": 0,
       "type": "integer"
     },
+    "output_line_limit": {
+      "description": "Output lines kept in each output pane and in the history's output.log and orchestrator.log (T31.1).",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
     "pause_between_agents_secs": {
       "format": "uint64",
       "minimum": 0,
@@ -459,7 +465,8 @@
     "adaptive_pauses",
     "engine_idle_timeout_secs",
     "history_retention_tasks",
-    "history_retention_days"
+    "history_retention_days",
+    "output_line_limit"
   ],
   "title": "DaemonSettings",
   "type": "object"

@@ -9,7 +9,7 @@ use patok_config::{EnumSpelling, SettingValue, Theme as ThemeKey, TuiSettings};
 use patok_core::event::{
     AgentRole, AgentSlot, ModelCatalogStatus, Phase, ProviderCatalog, Snapshot, Usage,
 };
-use patok_core::output::{LineKind, LineOrigin, Pane};
+use patok_core::output::{DEFAULT_OUTPUT_LIMIT, LineKind, LineOrigin, Pane};
 use patok_core::pipeline::PipelineState;
 use patok_core::scenario::{ProjectScan, Scenario};
 use patok_core::task::Task;
@@ -700,6 +700,24 @@ pub enum MainStream {
     Labelled,
 }
 
+/// The main output pane's line limit from the attach snapshot's settings
+/// readout (T31.1): the `output_line_limit` daemon key in `Shell` mode, and
+/// the default in `Labelled` mode -- that pane is only a streaming scratch
+/// buffer, and a very small limit would evict lines before the printer
+/// drains them, losing or gluing together stdout lines. A missing key, a
+/// zero or a non-whole-number value also falls back to the default.
+fn output_line_limit(settings: &BTreeMap<String, SettingValue>, mode: MainStream) -> usize {
+    if mode == MainStream::Labelled {
+        return DEFAULT_OUTPUT_LIMIT;
+    }
+    match settings.get("output_line_limit") {
+        Some(SettingValue::Uint(value)) if *value > 0 => {
+            usize::try_from(*value).unwrap_or(usize::MAX)
+        }
+        _ => DEFAULT_OUTPUT_LIMIT,
+    }
+}
+
 pub struct App {
     pub(crate) project: String,
     /// The open modals, one stack (finding 20, the rest): the bottom modal
@@ -819,6 +837,10 @@ impl App {
         engine_version: String,
         main_stream: MainStream,
     ) -> Self {
+        // The pane's limit comes from the snapshot's settings readout, read
+        // before `snapshot.settings` moves into the app and before the
+        // recent-event replay (T31.1).
+        let line_limit = output_line_limit(&snapshot.settings, main_stream);
         let mut app = Self {
             project: snapshot.project_dir,
             modals: ModalStack::new(),
@@ -850,7 +872,7 @@ impl App {
                 usage: None,
                 tasks: snapshot.tasks,
                 new_tasks: Vec::new(),
-                output: Pane::default(),
+                output: Pane::with_limit(line_limit),
                 tabs: None,
             },
             main_stream,

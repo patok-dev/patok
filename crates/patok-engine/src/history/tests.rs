@@ -658,3 +658,111 @@ async fn test_history_files_carry_the_waiting_line() {
         "events.jsonl carries the event: {events_content}"
     );
 }
+
+/// T31.1: `with_line_limit` caps both logs, the cap survives a second
+/// SessionOpen, and a `ConfigChanged` event re-caps the panes live.
+#[tokio::test]
+async fn test_history_writer_line_limit_caps_both_logs() {
+    use patok_core::event::{AgentEvent, EngineEvent, NoticeLevel};
+    use patok_core::settings::{ApplyTiming, SettingValue};
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let root = temp_dir.path();
+
+    let session_dir = root.join("2024-01-15/12-30-45");
+    fs::create_dir_all(&session_dir).unwrap();
+    let second_session_dir = root.join("2024-01-15/12-30-46");
+    fs::create_dir_all(&second_session_dir).unwrap();
+
+    let notice = |text: &str| {
+        HistoryMsg::Event(EngineEvent::Notice {
+            level: NoticeLevel::Info,
+            text: text.into(),
+        })
+    };
+
+    let (writer, sender) = HistoryWriter::with_channel();
+    let writer = writer.with_line_limit(2);
+    tokio::spawn(writer.run());
+
+    sender
+        .send(HistoryMsg::SessionOpen {
+            path: session_dir.clone(),
+        })
+        .unwrap();
+    for text in ["one", "two", "three"] {
+        sender.send(notice(text)).unwrap();
+    }
+    // An agent-origin line reaches output.log only.
+    sender
+        .send(HistoryMsg::Event(EngineEvent::Agent {
+            event: AgentEvent::Text {
+                text: "agent line".into(),
+            },
+            slot: None,
+        }))
+        .unwrap();
+
+    tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+
+    // Both panes keep the newest two lines.
+    let output_content = fs::read_to_string(session_dir.join("output.log")).unwrap();
+    assert_eq!(output_content, "three\nagent line");
+    let orchestrator_content = fs::read_to_string(session_dir.join("orchestrator.log")).unwrap();
+    assert_eq!(orchestrator_content, "two\nthree");
+
+    // A second session rebuilds the panes with the same limit.
+    sender
+        .send(HistoryMsg::SessionOpen {
+            path: second_session_dir.clone(),
+        })
+        .unwrap();
+    for text in ["four", "five", "six"] {
+        sender.send(notice(text)).unwrap();
+    }
+
+    tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+
+    let output_content = fs::read_to_string(second_session_dir.join("output.log")).unwrap();
+    assert_eq!(output_content, "five\nsix");
+    let orchestrator_content =
+        fs::read_to_string(second_session_dir.join("orchestrator.log")).unwrap();
+    assert_eq!(orchestrator_content, "five\nsix");
+
+    // A live ConfigChanged re-caps both panes before its own lines apply.
+    sender
+        .send(HistoryMsg::Event(EngineEvent::ConfigChanged {
+            field: "output_line_limit".into(),
+            value: SettingValue::Uint(3),
+            timing: ApplyTiming::Immediate,
+        }))
+        .unwrap();
+    for text in ["seven", "eight"] {
+        sender.send(notice(text)).unwrap();
+    }
+
+    tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+
+    // The cap is now three lines: the change's notice plus the two newest.
+    let output_content = fs::read_to_string(second_session_dir.join("output.log")).unwrap();
+    let lines: Vec<&str> = output_content.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "Setting `output_line_limit` changed to `3`",
+            "seven",
+            "eight"
+        ]
+    );
+    let orchestrator_content =
+        fs::read_to_string(second_session_dir.join("orchestrator.log")).unwrap();
+    let lines: Vec<&str> = orchestrator_content.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "Setting `output_line_limit` changed to `3`",
+            "seven",
+            "eight"
+        ]
+    );
+}

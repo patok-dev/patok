@@ -34,12 +34,12 @@ pub struct Tab {
 }
 
 impl Tab {
-    fn new(slot: AgentSlot) -> Self {
+    fn new(slot: AgentSlot, line_limit: usize) -> Self {
         Self {
             slot,
             provider: String::new(),
             model: None,
-            pane: Pane::default(),
+            pane: Pane::with_limit(line_limit),
             outcome: None,
         }
     }
@@ -115,16 +115,29 @@ pub struct AgentTabs {
     pub selected: AgentSlot,
     /// The run is over: the next member start opens a new group.
     closed: bool,
+    /// The line limit every tab pane keeps (T31.1); new tabs take it from
+    /// here, and `set_line_limit` updates the existing panes live.
+    line_limit: usize,
 }
 
 impl AgentTabs {
-    fn new(role: String) -> Self {
+    fn new(role: String, line_limit: usize) -> Self {
         Self {
             id: NEXT_GROUP_ID.fetch_add(1, Ordering::Relaxed),
             role,
-            tabs: vec![Tab::new(AgentSlot::Orchestrator)],
+            tabs: vec![Tab::new(AgentSlot::Orchestrator, line_limit)],
             selected: AgentSlot::Orchestrator,
             closed: false,
+            line_limit,
+        }
+    }
+
+    /// Sets the line limit of every tab pane, trimming each pane's oldest
+    /// lines at once when the new limit is lower (T31.1).
+    pub fn set_line_limit(&mut self, limit: usize) {
+        self.line_limit = limit;
+        for tab in &mut self.tabs {
+            tab.pane.set_limit(limit);
         }
     }
 
@@ -166,7 +179,7 @@ impl AgentTabs {
         {
             Ok(index) => index,
             Err(index) => {
-                self.tabs.insert(index, Tab::new(slot));
+                self.tabs.insert(index, Tab::new(slot, self.line_limit));
                 index
             }
         };
@@ -183,8 +196,9 @@ fn sort_key(slot: AgentSlot) -> u32 {
     }
 }
 
-/// Folds one engine event into the tab state.
-pub(crate) fn update_tabs(tabs: &mut Option<AgentTabs>, event: &EngineEvent) {
+/// Folds one engine event into the tab state; `line_limit` is the line
+/// limit new tab panes keep (T31.1), the main pane's current limit.
+pub(crate) fn update_tabs(tabs: &mut Option<AgentTabs>, event: &EngineEvent, line_limit: usize) {
     // T29.3: the waiting line is a main-stream status line; it never
     // reaches a member tab, so the event folds into nothing here.
     if matches!(event, EngineEvent::AwaitingMembers { .. }) {
@@ -209,7 +223,7 @@ pub(crate) fn update_tabs(tabs: &mut Option<AgentTabs>, event: &EngineEvent) {
                     || (group.closed && *slot != AgentSlot::Orchestrator)
             });
             if fresh {
-                *tabs = Some(AgentTabs::new(agent.clone()));
+                *tabs = Some(AgentTabs::new(agent.clone(), line_limit));
             }
             if let Some(group) = tabs {
                 if group.role.is_empty() {
@@ -235,7 +249,7 @@ pub(crate) fn update_tabs(tabs: &mut Option<AgentTabs>, event: &EngineEvent) {
             ..
         } => {
             if tabs.is_none() {
-                *tabs = Some(AgentTabs::new(String::new()));
+                *tabs = Some(AgentTabs::new(String::new(), line_limit));
             }
             if let Some(group) = tabs.as_mut() {
                 if !group.tabs.iter().any(|tab| tab.slot == *slot) {

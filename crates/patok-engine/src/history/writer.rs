@@ -11,7 +11,8 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use patok_core::event::EngineEvent;
-use patok_core::output::{LineOrigin, OutLine, Pane};
+use patok_core::output::{DEFAULT_OUTPUT_LIMIT, LineOrigin, OutLine, Pane};
+use patok_core::settings::SettingValue;
 use tokio::sync::mpsc;
 
 /// Messages sent to the history writer.
@@ -42,6 +43,9 @@ pub struct HistoryWriter {
     output_pane: Pane,
     /// Pane for accumulating orchestrator-only lines.
     orchestrator_pane: Pane,
+    /// The line limit both panes keep (T31.1); kept across sessions and
+    /// updated live by a `ConfigChanged` for `output_line_limit`.
+    line_limit: usize,
 }
 
 impl HistoryWriter {
@@ -53,7 +57,16 @@ impl HistoryWriter {
             task_path: None,
             output_pane: Pane::default(),
             orchestrator_pane: Pane::default(),
+            line_limit: DEFAULT_OUTPUT_LIMIT,
         }
+    }
+
+    /// Sets the line limit both panes keep (T31.1), at least one line.
+    pub fn with_line_limit(mut self, limit: usize) -> Self {
+        self.line_limit = limit.max(1);
+        self.output_pane.set_limit(self.line_limit);
+        self.orchestrator_pane.set_limit(self.line_limit);
+        self
     }
 
     /// Creates a new HistoryWriter with its own channel.
@@ -71,6 +84,17 @@ impl HistoryWriter {
 
     /// Processes an event by applying it to both panes and writing lines to disk.
     fn process_event(&mut self, event: EngineEvent) {
+        // T31.1: a live `output_line_limit` change re-caps both panes before
+        // the event's own lines are applied.
+        if let EngineEvent::ConfigChanged { field, value, .. } = &event
+            && field == "output_line_limit"
+            && let SettingValue::Uint(limit) = value
+        {
+            self.line_limit = usize::try_from(*limit).unwrap_or(usize::MAX).max(1);
+            self.output_pane.set_limit(self.line_limit);
+            self.orchestrator_pane.set_limit(self.line_limit);
+        }
+
         // Apply the event to both panes
         let open = self.output_pane.is_open();
         let event_lines = patok_core::output::event_lines(&event, open);
@@ -144,9 +168,9 @@ impl HistoryWriter {
     fn handle_session_open(&mut self, path: PathBuf) {
         self.session_path = Some(path);
         self.task_path = None;
-        // Reset panes when session opens
-        self.output_pane = Pane::default();
-        self.orchestrator_pane = Pane::default();
+        // Reset panes when session opens, keeping the configured line limit.
+        self.output_pane = Pane::with_limit(self.line_limit);
+        self.orchestrator_pane = Pane::with_limit(self.line_limit);
     }
 
     /// Handles a SessionClose message.

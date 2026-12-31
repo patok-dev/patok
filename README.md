@@ -110,7 +110,10 @@ trimmed, with empty/absent meaning the provider default.
 Note: Review, discovery and queue-creation extra agents run today (through `discovery_extra_agents` and `research_extra_agents`). With 2+ agents configured for the research (per-task, groupwise and queue creation), plan or discovery steps, all run in parallel as read-only proposers returning proposals as their final message, then agent 1 runs again as orchestrator with every proposal and is the only one that appends. For discovery and queue creation, it alone appends. Failed agents are skipped. If all fail or the orchestrator fails, research continues without a report and planning fails the task. Research and plan member files get `-N`, and only unsuffixed reports are reused. The add-tasks planner still runs a single agent.
 The settings overlay's sections are, in order: **General** (run mode and the Profile
 row), **Research**, **Planner**, **Builder**, **Reviewer**, **Discovery**, **Timeouts and
-pauses**, **Git**, **History** and **Display and theme**. Each role section starts with an
+pauses**, **Git**, **History** and **Display and theme**. The **History** section's output
+line limit row (`output_line_limit`, default 10000) caps the lines every output pane
+keeps -- the main stream, the agent tabs and the history's `output.log` and
+`orchestrator.log`; older lines are dropped. Each role section starts with an
 `agents` row -- one summary row per role (`provider/model` for each agent, joined with
 ` · `); the section header and the dialog's title carry the role's name. Enter, Space or a
 click on the `agents` row opens the role's dialog, which lists

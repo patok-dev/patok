@@ -581,6 +581,9 @@ message SettingsChange {
     string review_task_severity = 55;
     // The maximum rounds of R tasks per group; 0 adds none.
     uint32 review_fix_rounds = 56;
+    // Output lines kept in each output pane and in the history's output.log
+    // and orchestrator.log; older lines are dropped (T31.1).
+    uint32 output_line_limit = 57;
   }
 }
 

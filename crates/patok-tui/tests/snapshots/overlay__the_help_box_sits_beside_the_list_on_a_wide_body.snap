@@ -23,7 +23,7 @@ expression: screen
 │      │  ▾ Reviewer                                                                       ┃│                                      ││      │
 │      │      agents  claude/sonnet                                                        ┃│                                      ││      │
 │      │      [ ] enabled                                                                  ┃│                                      ││      │
-│      │      [ ] skip for simple tasks                                                    ┃│                                      ││      │
+│      │      [ ] skip for simple tasks                                                    ││                                      ││      │
 │      │      skip after N passes  5                                                       ││                                      ││      │
 │      │      [ ] groupwise                                                                ││                                      ││      │
 │      │      multipass threshold  8                                                       ││                                      ││      │
