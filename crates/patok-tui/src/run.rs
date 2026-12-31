@@ -279,7 +279,7 @@ where
                             terminal.draw(|frame| ui::render(frame, app))?;
                         }
                         // A closed or errored input stream detaches too,
-                        // matching the main loop's key arm.
+                        // matching the main loop's input branch.
                         Some(Err(_)) | None => return Ok(true),
                     },
                     update = progress.message() => match update {
@@ -375,9 +375,9 @@ fn interrupt_status(app: &App) -> String {
     }
 }
 
-/// Runs one shutdown-family action's dispatch (T143.1): the one dispatch both
-/// the key arm and the mouse arm of [`event_loop`] route `Detach`, `Quit` and
-/// `Interrupt` through, so a click runs exactly its key's flow. `request` is
+/// Runs one shutdown-family action's dispatch (T143.1): the one dispatch
+/// [`dispatch_action`] routes `Detach`, `Quit` and `Interrupt` through, so a
+/// click runs exactly its key's flow. `request` is
 /// the shutdown RPC, a generic function instead of a concrete `EngineClient`,
 /// so tests pass fakes; the event loop needs a terminal and a live engine,
 /// and tonic's `Streaming` has no public constructor, so the Ok paths stay
@@ -541,8 +541,8 @@ where
     }
 }
 
-/// Runs one submit-family action's dispatch (T144.1): the one dispatch both
-/// the key arm and the mouse arm of [`event_loop`] route `SubmitTasks`,
+/// Runs one submit-family action's dispatch (T144.1): the one dispatch
+/// [`dispatch_action`] routes `SubmitTasks`,
 /// `InjectTask` and `EditTask` through, so a click on the add-task dialog's
 /// primary footer button runs exactly its Enter key's flow. `ResearchQueue`
 /// left the family in T5.5 (it now comes from main-screen Enter, not the
@@ -664,6 +664,176 @@ where
     }
 }
 
+/// What one input left the event loop to do (D1.1).
+enum Flow {
+    /// Keep looping.
+    Continue,
+    /// The loop returns this outcome: the shell leaves, the engine keeps
+    /// running.
+    Detach(Outcome),
+    /// A shutdown was requested; the loop stores this pair and its
+    /// `next_shutdown` branch polls it. The stream is boxed to keep the enum
+    /// small.
+    Pending(
+        shutdown_request::Scope,
+        Box<Streaming<patok_proto::ShutdownUpdate>>,
+    ),
+    /// The restart command: it needs the terminal, the update stream, the
+    /// spawner and the key stream, so the loop performs it.
+    Restart,
+}
+
+/// Turns one terminal event into an action and runs the one shared dispatch
+/// (D1.1): the single input path both the key and the mouse events of
+/// [`event_loop`] go through, so no action can be dropped by one input path.
+/// Pastes, focus changes and resizes change the app state directly and
+/// dispatch no action.
+async fn handle_input<R: EngineRpc>(
+    app: &mut App,
+    event: TermEvent,
+    shell_settings: &mut ShellSettings,
+    rpc: &mut R,
+) -> anyhow::Result<Flow> {
+    let action = match event {
+        TermEvent::Key(key) => app.on_key(key),
+        TermEvent::Mouse(mouse) => app.on_mouse(mouse),
+        TermEvent::Paste(text) => {
+            app.on_paste(&text);
+            Action::None
+        }
+        TermEvent::FocusGained | TermEvent::FocusLost | TermEvent::Resize(_, _) => Action::None,
+    };
+    dispatch_action(app, action, shell_settings, rpc).await
+}
+
+/// The one action dispatch (D1.1): every `Action` variant has its own arm --
+/// no wildcard arm and no catch-all binding, and the deny attribute makes
+/// clippy enforce it -- so no input path can silently drop an action. Both
+/// the key and the mouse events reach it through [`handle_input`]; the arms
+/// are the flows the event loop's two hand-written matches used to run.
+#[deny(clippy::wildcard_enum_match_arm)]
+async fn dispatch_action<R: EngineRpc>(
+    app: &mut App,
+    action: Action,
+    shell_settings: &mut ShellSettings,
+    rpc: &mut R,
+) -> anyhow::Result<Flow> {
+    match action {
+        Action::None => Ok(Flow::Continue),
+        Action::StartBuild => {
+            start_build(rpc, app).await;
+            Ok(Flow::Continue)
+        }
+        Action::RunDiscovery => {
+            run_discovery(rpc, app).await;
+            Ok(Flow::Continue)
+        }
+        // The NeedsQueue bootstrap (T5.5): main-screen Enter, no
+        // longer a dialog submit.
+        Action::ResearchQueue(run) => {
+            research_queue(app, |command| rpc.command(command), run).await;
+            Ok(Flow::Continue)
+        }
+        // Esc while a soft stop is pending: the engine clears the
+        // stop, so the loop continues with the next task; the
+        // pending SOFT shutdown stream delivers the cancelled
+        // Complete update that follows.
+        Action::CancelSoftStop => {
+            cancel_soft_stop(app, |command| rpc.command(command)).await;
+            Ok(Flow::Continue)
+        }
+        // The submit family (T144.1): the add-task dialog's
+        // Enter key -- and every mouse
+        // path that runs that key, the primary footer button's
+        // click -- go through the one shared dispatch.
+        action @ (Action::SubmitTasks(_) | Action::InjectTask(_) | Action::EditTask { .. }) => {
+            run_submit_family(app, &action, |command| rpc.command(command)).await;
+            Ok(Flow::Continue)
+        }
+        // The loop performs the restart (T20.6): it reads the key and mouse
+        // stream itself while it drains the soft stop, so its detach button
+        // works.
+        Action::Restart => Ok(Flow::Restart),
+        // The shutdown family (T143.1): the `d` key, the first and
+        // second `q`, and every mouse path that runs one of those
+        // keys -- the m menu's Detach and Quit row clicks -- go
+        // through the one shared dispatch.
+        action @ (Action::Detach | Action::Quit | Action::Interrupt) => {
+            match run_shutdown_family(app, &action, |scope| rpc.request_shutdown(scope)).await? {
+                ShutdownFlow::Detach(outcome) => Ok(Flow::Detach(outcome)),
+                ShutdownFlow::Pending(scope, stream) => Ok(Flow::Pending(scope, stream)),
+                ShutdownFlow::Keep => Ok(Flow::Continue),
+            }
+        }
+        // The overlay closed with nothing left to apply (a clean close
+        // or a discard): the drafts are gone from the state already.
+        Action::CloseSettings => Ok(Flow::Continue),
+        // The close dialog's save choice, its Enter key (T149.1):
+        // the one shared dispatch also runs the Save row's
+        // click (T146.1). Apply and persist every drafted change
+        // through the settings-change flow, one by one; the first
+        // rejection stops the loop, keeps the overlay open with
+        // the reason and the remaining drafts, and a retry saves
+        // only what is left.
+        Action::SaveSettings => {
+            save_settings(app, shell_settings, rpc).await;
+            Ok(Flow::Continue)
+        }
+        // The theme picker's Enter or click (T43.1): the app state
+        // already carries the theme; persist it through the same
+        // tui-field path the settings overlay's theme row takes.
+        Action::SaveTheme(theme) => {
+            save_theme(shell_settings, app, theme);
+            Ok(Flow::Continue)
+        }
+        // S-Tab's run-mode flip (T60.1): the same settings-change
+        // flow the overlay's save takes, so the change validates,
+        // persists and reports back; the chip follows immediately
+        // through `on_settings_applied`, a rejection lands in the
+        // status bar.
+        Action::SetRunMode(mode) => {
+            change_setting(
+                app,
+                shell_settings,
+                Schema::Daemon,
+                "run_mode",
+                SettingValue::Str(mode),
+                rpc,
+            )
+            .await;
+            Ok(Flow::Continue)
+        }
+        // The model picker opened for a provider with no discovered
+        // models (T8.1): the picker stays open and follows the
+        // catalog events. A model row's click opens the picker like
+        // Enter does, so it can ask for discovery too.
+        Action::DiscoverModels(provider) => {
+            discover_models(app, &provider, |command| rpc.command(command)).await;
+            Ok(Flow::Continue)
+        }
+        // The task list's delete, move and indent keys (T4.2) -- and
+        // every mouse path that runs one of them, the delete dialog's
+        // Delete row and its footer's Confirm button (D1.1).
+        Action::ChangeTask { id, change } => {
+            change_task(app, &id, change, |command| rpc.command(command)).await;
+            Ok(Flow::Continue)
+        }
+        // The Profile row's switch (T8.3): the engine's profile
+        // command, sent at once.
+        Action::Profile(action) => {
+            change_profile(app, action, |command| rpc.command(command)).await;
+            Ok(Flow::Continue)
+        }
+        // A completed drag selection over the output (T23.1): the
+        // copy is out of band -- OSC 52 plus the first available
+        // helper tool -- and never touches the engine.
+        Action::Copy(text) => {
+            crate::clipboard::copy(text);
+            Ok(Flow::Continue)
+        }
+    }
+}
+
 async fn event_loop(
     terminal: &mut DefaultTerminal,
     app: &mut App,
@@ -732,194 +902,34 @@ async fn event_loop(
                     mirror_shell_settings(app, &shell_settings);
                 }
             }
-            key = keys.next() => match key {
-                Some(Ok(TermEvent::Key(key))) => match app.on_key(key) {
-                    Action::None => {}
-                    Action::StartBuild => start_build(client, app).await,
-                    Action::RunDiscovery => run_discovery(client, app).await,
-                    // The NeedsQueue bootstrap (T5.5): main-screen Enter, no
-                    // longer a dialog submit.
-                    Action::ResearchQueue(run) => {
-                        research_queue(app, |command| client.submit_command(command), run).await
-                    }
-                    // Esc while a soft stop is pending: the engine clears the
-                    // stop, so the loop continues with the next task; the
-                    // pending SOFT shutdown stream delivers the cancelled
-                    // Complete update that follows.
-                    Action::CancelSoftStop => {
-                        cancel_soft_stop(app, |command| client.submit_command(command)).await
-                    }
-                    // The submit family (T144.1): the add-task dialog's
-                    // Enter key -- and every mouse
-                    // path that runs that key, the primary footer button's
-                    // click -- go through the one shared dispatch.
-                    action @ (Action::SubmitTasks(_)
-                    | Action::InjectTask(_)
-                    | Action::EditTask { .. }) => {
-                        run_submit_family(app, &action, |command| {
-                            client.submit_command(command)
-                        })
-                        .await;
-                    }
-                    Action::Restart => {
-                        // T20.6: the restart reads the key and mouse stream
-                        // itself while it drains the soft stop, so its detach
-                        // button works; a detach leaves the shell here.
-                        if restart_with_input(terminal, app, client, &mut updates, spawn, &mut keys)
-                            .await?
-                        {
-                            return Ok(Outcome::Detached {
-                                completed: app.run.completed,
-                            });
-                        }
-                        // The restart replaced the app; give it the shell's settings.
-                        mirror_shell_settings(app, &shell_settings);
-                        stopped_reason = None;
-                    }
-                    // The shutdown family (T143.1): the `d` key, the first and
-                    // second `q`, and every mouse path that runs one of those
-                    // keys -- the m menu's Detach and Quit row clicks -- go
-                    // through the one shared dispatch.
-                    action @ (Action::Detach | Action::Quit | Action::Interrupt) => {
-                        match run_shutdown_family(app, &action, |scope| {
-                            client.shutdown(ShutdownRequest { scope: scope as i32 })
-                        })
-                        .await?
-                        {
-                            ShutdownFlow::Detach(outcome) => return Ok(outcome),
-                            ShutdownFlow::Pending(scope, stream) => {
-                                shutdown = Some((scope, *stream))
-                            }
-                            ShutdownFlow::Keep => {}
-                        }
-                    }
-                    // The overlay closed with nothing left to apply (a clean close
-                    // or a discard): the drafts are gone from the state already.
-                    Action::CloseSettings => {}
-                    // The close dialog's save choice, its Enter key (T149.1):
-                    // the one shared dispatch below also runs the Save row's
-                    // click (T146.1). Apply and persist every drafted change
-                    // through the settings-change flow, one by one; the first
-                    // rejection stops the loop, keeps the overlay open with
-                    // the reason and the remaining drafts, and a retry saves
-                    // only what is left.
-                    Action::SaveSettings => {
-                        save_settings(app, &mut shell_settings, client).await;
-                    }
-                    // The theme picker's Enter or click (T43.1): the app state
-                    // already carries the theme; persist it through the same
-                    // tui-field path the settings overlay's theme row takes.
-                    Action::SaveTheme(theme) => save_theme(&mut shell_settings, app, theme),
-                    // S-Tab's run-mode flip (T60.1): the same settings-change
-                    // flow the overlay's save takes, so the change validates,
-                    // persists and reports back; the chip follows immediately
-                    // through `on_settings_applied`, a rejection lands in the
-                    // status bar.
-                    Action::SetRunMode(mode) => {
-                        change_setting(
-                            app,
-                            &mut shell_settings,
-                            Schema::Daemon,
-                            "run_mode",
-                            SettingValue::Str(mode),
-                            client,
-                        )
-                        .await;
-                    }
-                    // The model picker opened for a provider with no discovered
-                    // models (T8.1): the picker stays open and follows the
-                    // catalog events.
-                    Action::DiscoverModels(provider) => {
-                        discover_models(app, &provider, |c| client.submit_command(c)).await;
-                    }
-                    // The task list's delete, move and indent keys (T4.2).
-                    Action::ChangeTask { id, change } => {
-                        change_task(app, &id, change, |c| client.submit_command(c)).await;
-                    }
-                    // The Profile row's switch (T8.3): the engine's profile
-                    // command, sent at once.
-                    Action::Profile(action) => {
-                        change_profile(app, action, |c| client.submit_command(c)).await;
-                    }
-                    // A completed drag selection over the output (T23.1): the
-                    // copy is out of band -- OSC 52 plus the first available
-                    // helper tool -- and never touches the engine.
-                    Action::Copy(text) => crate::clipboard::copy(text),
-                },
-                Some(Ok(TermEvent::Paste(text))) => app.on_paste(&text),
-                // A click inside one of the two frames focuses it (T30.1);
-                // the theme picker's row click saves its theme (T43.1); the
-                // status bar's chips run their keys' actions (T134.1); the m
-                // menu's Detach and Quit row clicks run their keys' shutdown
-                // flows through the same shared dispatch the key arm takes
-                // (T143.1); a click on the add-task dialog's
-                // primary footer button runs its Enter
-                // key's submit flow through the same shared dispatch the key
-                // arm takes (T144.1); the unsaved-changes dialog's Save row
-                // click runs its Enter key's apply-and-persist flow through
-                // the same shared dispatch the key arm takes (T149.1).
-                Some(Ok(TermEvent::Mouse(mouse))) => match app.on_mouse(mouse) {
-                    Action::None => {}
-                    Action::StartBuild => start_build(client, app).await,
-                    Action::RunDiscovery => run_discovery(client, app).await,
-                    // The NeedsQueue bootstrap (T5.5): main-screen Enter, no
-                    // longer a dialog submit.
-                    Action::ResearchQueue(run) => {
-                        research_queue(app, |command| client.submit_command(command), run).await
-                    }
-                    // Esc while a soft stop is pending, from the button bar's
-                    // resume chip (T20.6): the same dispatch the key arm takes;
-                    // the wildcard below would drop it silently.
-                    Action::CancelSoftStop => {
-                        cancel_soft_stop(app, |command| client.submit_command(command)).await
-                    }
-                    Action::SaveTheme(theme) => save_theme(&mut shell_settings, app, theme),
-                    action @ (Action::SubmitTasks(_)
-                    | Action::InjectTask(_)
-                    | Action::EditTask { .. }) => {
-                        run_submit_family(app, &action, |command| {
-                            client.submit_command(command)
-                        })
-                        .await;
-                    }
-                    action @ (Action::Detach | Action::Quit | Action::Interrupt) => {
-                        match run_shutdown_family(app, &action, |scope| {
-                            client.shutdown(ShutdownRequest { scope: scope as i32 })
-                        })
-                        .await?
-                        {
-                            ShutdownFlow::Detach(outcome) => return Ok(outcome),
-                            ShutdownFlow::Pending(scope, stream) => {
-                                shutdown = Some((scope, *stream))
-                            }
-                            ShutdownFlow::Keep => {}
-                        }
-                    }
-                    // The unsaved-changes dialog's Save row click (T146.1,
-                    // T149.1): the same shared dispatch the key arm's Enter
-                    // takes, so a click applies and persists every draft
-                    // exactly like the key.
-                    Action::SaveSettings => {
-                        save_settings(app, &mut shell_settings, client).await;
-                    }
-                    // A model row's click opens the model picker like Enter
-                    // does (T8.1), so it can ask for discovery too.
-                    Action::DiscoverModels(provider) => {
-                        discover_models(app, &provider, |c| client.submit_command(c)).await;
-                    }
-                    // The Profile row's switch (T8.3), dispatched like the key
-                    // arm's: the mouse arm's wildcard would silently drop it.
-                    Action::Profile(action) => {
-                        change_profile(app, action, |c| client.submit_command(c)).await;
-                    }
-                    // A completed drag selection over the output (T23.1): the
-                    // mouse arm's wildcard would silently drop it.
-                    Action::Copy(text) => crate::clipboard::copy(text),
-                    _ => {}
-                },
-                Some(Ok(_)) => {}
+            event = keys.next() => match event {
                 Some(Err(e)) => return Err(e.into()),
                 None => return Ok(Outcome::Detached { completed: app.run.completed }),
+                // Every input -- key, mouse, paste, focus, resize -- goes
+                // through the one shared dispatch (D1.1), so no action can
+                // be dropped by one input path.
+                Some(Ok(event)) => {
+                    match handle_input(app, event, &mut shell_settings, &mut *client).await? {
+                        Flow::Continue => {}
+                        Flow::Detach(outcome) => return Ok(outcome),
+                        Flow::Pending(scope, stream) => shutdown = Some((scope, *stream)),
+                        Flow::Restart => {
+                            // T20.6: the restart reads the key and mouse stream
+                            // itself while it drains the soft stop, so its detach
+                            // button works; a detach leaves the shell here.
+                            if restart_with_input(terminal, app, client, &mut updates, spawn, &mut keys)
+                                .await?
+                            {
+                                return Ok(Outcome::Detached {
+                                    completed: app.run.completed,
+                                });
+                            }
+                            // The restart replaced the app; give it the shell's settings.
+                            mirror_shell_settings(app, &shell_settings);
+                            stopped_reason = None;
+                        }
+                    }
+                }
             },
             update = crate::driver::next_update(&mut updates) => match update {
                 Update::Event(event) => {
@@ -1049,9 +1059,9 @@ async fn next_pty(pty: &mut Option<tokio::sync::mpsc::Receiver<PtyEvent>>) -> Op
     }
 }
 
-async fn start_build(client: &mut EngineClient<Channel>, app: &mut App) {
+async fn start_build<R: EngineRpc>(rpc: &mut R, app: &mut App) {
     app.status = crate::driver::submit(
-        |command| client.submit_command(command),
+        |command| rpc.command(command),
         command_request::Action::StartBuild(StartBuild {
             sprint: false,
             profile: None,
@@ -1066,9 +1076,9 @@ async fn start_build(client: &mut EngineClient<Channel>, app: &mut App) {
 /// runs in the background, and its output and outcome reach the shell through the
 /// attach stream; only a rejection (e.g. a run that just started) lands in the
 /// status bar.
-async fn run_discovery(client: &mut EngineClient<Channel>, app: &mut App) {
+async fn run_discovery<R: EngineRpc>(rpc: &mut R, app: &mut App) {
     app.status = crate::driver::submit(
-        |command| client.submit_command(command),
+        |command| rpc.command(command),
         command_request::Action::RunDiscovery(RunDiscovery {}),
         "discovery failed",
     )
@@ -1127,21 +1137,32 @@ pub fn save_theme(shell_settings: &mut ShellSettings, app: &mut App, theme: Them
     }
 }
 
-/// The settings-change RPC as the shared dispatches ask the engine for it:
-/// one method instead of a concrete `EngineClient`, so tests pass fakes. The
-/// returned future borrows the submitter, so one save flow can run the RPC
-/// once per drafted change in sequence.
-trait SettingsSubmit {
-    /// Sends one settings-change command and reports its call result.
-    fn settings_change(
+/// The engine RPCs the shared dispatch asks for (D1.1): one method per call
+/// instead of a concrete `EngineClient`, so tests pass fakes. The returned
+/// futures borrow the caller, so one flow can run several RPCs in sequence.
+trait EngineRpc {
+    /// Sends one command and reports its call result.
+    fn command(
         &mut self,
         request: CommandRequest,
     ) -> impl std::future::Future<Output = CommandCall>;
+    /// Asks for a shutdown of `scope` and reports its call result.
+    fn request_shutdown(
+        &mut self,
+        scope: shutdown_request::Scope,
+    ) -> impl std::future::Future<Output = ShutdownCall>;
 }
 
-impl SettingsSubmit for EngineClient<Channel> {
-    async fn settings_change(&mut self, request: CommandRequest) -> CommandCall {
+impl EngineRpc for EngineClient<Channel> {
+    async fn command(&mut self, request: CommandRequest) -> CommandCall {
         self.submit_command(request).await
+    }
+
+    async fn request_shutdown(&mut self, scope: shutdown_request::Scope) -> ShutdownCall {
+        self.shutdown(ShutdownRequest {
+            scope: scope as i32,
+        })
+        .await
     }
 }
 
@@ -1149,15 +1170,15 @@ impl SettingsSubmit for EngineClient<Channel> {
 /// daemon-schema field goes through the engine's settings-change flow, a tui-schema
 /// field is applied by the shell itself with no round trip. Returns whether the
 /// change applied; the overlay learns the outcome either way -- accepted or rejected
-/// with the reason. The submit RPC goes through [`SettingsSubmit`] instead of a
+/// with the reason. The submit RPC goes through [`EngineRpc`] instead of a
 /// concrete `EngineClient`, so tests pass fakes.
-async fn change_setting<S: SettingsSubmit>(
+async fn change_setting<R: EngineRpc>(
     app: &mut App,
     shell_settings: &mut ShellSettings,
     schema: Schema,
     field: &str,
     value: patok_config::SettingValue,
-    submitter: &mut S,
+    submitter: &mut R,
 ) -> bool {
     match schema {
         Schema::Daemon => {
@@ -1169,7 +1190,7 @@ async fn change_setting<S: SettingsSubmit>(
                 }
             };
             match crate::driver::submit(
-                |request| submitter.settings_change(request),
+                |request| submitter.command(request),
                 command_request::Action::SettingsChange(SettingsChange {
                     change: Some(change),
                 }),
@@ -1204,19 +1225,19 @@ async fn change_setting<S: SettingsSubmit>(
     }
 }
 
-/// Runs the close dialog's save choice (T149.1): the one dispatch both the
-/// key arm and the mouse arm of [`event_loop`] route `SaveSettings` through,
-/// so a click on the Save row runs exactly its Enter key's flow. Every
+/// Runs the close dialog's save choice (T149.1): the one dispatch
+/// [`dispatch_action`] routes `SaveSettings` through, so a click on the Save
+/// row runs exactly its Enter key's flow. Every
 /// drafted change is applied and persisted one by one through the
 /// settings-change flow; the first rejection stops the loop and keeps the
 /// overlay open with the reason and the remaining drafts, and the overlay
 /// closes only once nothing dirty remains. The submit RPC goes through
-/// [`SettingsSubmit`] instead of a concrete `EngineClient`, so tests pass
+/// [`EngineRpc`] instead of a concrete `EngineClient`, so tests pass
 /// fakes.
-async fn save_settings<S: SettingsSubmit>(
+async fn save_settings<R: EngineRpc>(
     app: &mut App,
     shell_settings: &mut ShellSettings,
-    submitter: &mut S,
+    submitter: &mut R,
 ) {
     let pending = app.overlay.pending();
     for (schema, field, value) in pending {
@@ -1256,7 +1277,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use crossterm::event::{
-        KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+        Event as TermEvent, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
+        MouseEventKind,
     };
     use patok_config::{ConfigFiles, SettingValue, Theme as ThemeKey};
     use patok_core::event::{EngineEvent, Phase, Snapshot};
@@ -1264,19 +1286,24 @@ mod tests {
     use patok_core::task;
     use patok_core::update::UpdateChannel;
     use patok_proto::{
-        AddTasksKind, CommandRequest, CommandResponse, SettingsChange, command_request,
+        AddTasksKind, CommandRequest, CommandResponse, RemoveTask, SettingsChange, command_request,
         settings_change::Change,
     };
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
     use ratatui::layout::Rect;
 
+    use crate::hit::footer_button_rects;
     use crate::overlay::StatusLevel;
     use crate::settings::ShellSettings;
+    use crate::ui;
 
     use super::{
-        Action, App, CommandCall, FrameFocus, Outcome, QueueRun, Schema, SettingsSubmit,
+        Action, App, CommandCall, EngineRpc, Flow, FrameFocus, Outcome, QueueRun, Schema,
         ShutdownCall, ShutdownFlow, StopButtons, SubmitFlow, cancel_soft_stop, change_profile,
-        change_task, discover_models, interrupt_status, research_queue, run_shutdown_family,
-        run_submit_family, save_settings, shutdown_accepted, shutdown_progress,
+        change_task, discover_models, handle_input, interrupt_status, research_queue,
+        run_shutdown_family, run_submit_family, save_settings, shutdown_accepted,
+        shutdown_progress,
     };
     use super::{ModifyOtherKeys, shutdown_request};
     use crate::app::TaskChange;
@@ -1332,7 +1359,8 @@ mod tests {
     /// A shutdown-request fake that always fails: it records the scope it was
     /// asked for and answers with the given status. tonic's `Streaming` has no
     /// public constructor, so only the failure paths are unit-testable here;
-    /// the Ok paths are the key arm's moved code plus the e2e protocol tests.
+    /// the Ok paths are the shared dispatch's moved code plus the e2e protocol
+    /// tests.
     fn failing_request(
         scopes: &Arc<Mutex<Vec<shutdown_request::Scope>>>,
         message: &'static str,
@@ -1408,15 +1436,15 @@ mod tests {
     /// A save-flow submit fake: it records the command it was asked for into
     /// the shared list and answers with the given outcome -- the same
     /// recording-and-answer shape as [`recording_submit`], on the
-    /// [`SettingsSubmit`] trait the multi-draft save dispatch takes.
+    /// [`EngineRpc`] trait the shared dispatch takes.
     struct RecordingSave {
         commands: Arc<Mutex<Vec<CommandRequest>>>,
         accepted: bool,
         error: &'static str,
     }
 
-    impl SettingsSubmit for RecordingSave {
-        async fn settings_change(&mut self, request: CommandRequest) -> CommandCall {
+    impl EngineRpc for RecordingSave {
+        async fn command(&mut self, request: CommandRequest) -> CommandCall {
             self.commands.lock().unwrap().push(request);
             Ok(tonic::Response::new(CommandResponse {
                 accepted: self.accepted,
@@ -1424,15 +1452,23 @@ mod tests {
                 ..Default::default()
             }))
         }
+
+        async fn request_shutdown(&mut self, scope: shutdown_request::Scope) -> ShutdownCall {
+            panic!("no shutdown request was expected, got {scope:?}")
+        }
     }
 
-    /// A save-flow submit fake that is never supposed to run: its RPC panics,
+    /// A save-flow submit fake that is never supposed to run: its RPCs panic,
     /// so any call fails the test.
     struct UnusedSave;
 
-    impl SettingsSubmit for UnusedSave {
-        async fn settings_change(&mut self, request: CommandRequest) -> CommandCall {
+    impl EngineRpc for UnusedSave {
+        async fn command(&mut self, request: CommandRequest) -> CommandCall {
             panic!("no submit was expected, got {request:?}")
+        }
+
+        async fn request_shutdown(&mut self, scope: shutdown_request::Scope) -> ShutdownCall {
+            panic!("no shutdown request was expected, got {scope:?}")
         }
     }
 
@@ -1535,8 +1571,8 @@ mod tests {
     }
 
     /// The interrupt status line is the true quit's stopping message while
-    /// idle and the keep-running notice otherwise -- the key arm's exact
-    /// texts.
+    /// idle and the keep-running notice otherwise -- the shared dispatch's
+    /// exact texts.
     #[test]
     fn interrupt_status_names_the_true_quit_while_idle() {
         assert_eq!(interrupt_status(&app()), "Stopping the engine...");
@@ -2003,10 +2039,10 @@ mod tests {
         assert_eq!(app.profile, None);
     }
 
-    /// Every other action keeps its own arm in the event loop: the shared
-    /// dispatch returns `Keep` for them without a request, so the mouse
-    /// arm's StartBuild/RunDiscovery/SaveTheme handling and the wildcard are
-    /// unchanged (the submit family goes through `run_submit_family`).
+    /// Every other action keeps its own arm in the shared dispatch: the
+    /// shutdown family returns `Keep` for them without a request, so their
+    /// own arms in [`dispatch_action`] are unchanged (the submit family goes
+    /// through `run_submit_family`).
     #[tokio::test]
     async fn other_actions_keep_looping_without_a_request() {
         for action in [
@@ -2315,8 +2351,8 @@ mod tests {
             commands: Arc<Mutex<Vec<CommandRequest>>>,
         }
 
-        impl SettingsSubmit for RejectingModels {
-            async fn settings_change(&mut self, request: CommandRequest) -> CommandCall {
+        impl EngineRpc for RejectingModels {
+            async fn command(&mut self, request: CommandRequest) -> CommandCall {
                 let accepted = matches!(
                     request.action,
                     Some(command_request::Action::SettingsChange(SettingsChange {
@@ -2333,6 +2369,10 @@ mod tests {
                     },
                     ..Default::default()
                 }))
+            }
+
+            async fn request_shutdown(&mut self, scope: shutdown_request::Scope) -> ShutdownCall {
+                panic!("no shutdown request was expected, got {scope:?}")
             }
         }
 
@@ -2405,8 +2445,9 @@ mod tests {
 
     /// A click and the Enter key on the Save row are indistinguishable end
     /// to end: both return `SaveSettings` over the identical pre-dispatch
-    /// state, and the one shared dispatch both event-loop arms call leaves
-    /// the identical applied state with the identical recorded command.
+    /// state, and the one shared dispatch both input paths reach through
+    /// [`handle_input`] leaves the identical applied state with the identical
+    /// recorded command.
     #[tokio::test]
     async fn a_click_and_the_enter_key_on_the_save_row_run_the_same_save_flow() {
         // The mouse path: a left click on the dialog's Save row (row 0).
@@ -2476,5 +2517,142 @@ mod tests {
             }
             other => panic!("expected a SettingsChange command, got {other:?}"),
         }
+    }
+
+    /// One way the delete dialog's confirm can arrive (D1.1).
+    enum Confirm {
+        /// A left click on the dialog's Delete row.
+        DeleteRow,
+        /// A left click on the footer's Confirm button.
+        FooterButton,
+        /// The Enter key, the parity control.
+        Enter,
+    }
+
+    /// Runs one confirmed delete end to end through the shared input dispatch
+    /// (D1.1) -- `d` opens the dialog, one draw makes its rects real, the
+    /// confirm input goes through [`handle_input`] -- and reports the commands
+    /// the engine was asked, the flow the dispatch returned, the status before
+    /// the confirm and the app after it.
+    async fn confirmed_delete(
+        soft_stop: bool,
+        confirm: Confirm,
+    ) -> (Vec<CommandRequest>, Flow, Option<String>, App) {
+        let (_temp, mut shell) = shell();
+        let mut app = four_task_app();
+        if soft_stop {
+            app.apply(EngineEvent::PhaseChanged {
+                phase: Phase::Running,
+            });
+            assert_eq!(app.on_key(key('q')), Action::Quit);
+            shutdown_accepted(&mut app, shutdown_request::Scope::Soft);
+            assert_eq!(app.run.stop_buttons, Some(StopButtons::SoftStop));
+            // The idle->busy flip points the focus at the output frame and
+            // the cursor follows the run; the delete key belongs to the task
+            // list, so the setup takes both back.
+            app.focus = FrameFocus::Tasks;
+            app.task_cursor = Some(1);
+        }
+        // `d` opens the dialog through the same input path the loop uses; it
+        // dispatches no action and asks the engine for nothing.
+        let mut unused = UnusedSave;
+        let flow = handle_input(&mut app, TermEvent::Key(key('d')), &mut shell, &mut unused)
+            .await
+            .unwrap();
+        assert!(matches!(flow, Flow::Continue));
+        assert!(app.delete_open());
+        // Draw once on a real (test) terminal, so the dialog's rects are the
+        // ones the renderer recorded, not zero rects.
+        let mut terminal = Terminal::new(TestBackend::new(60, 16)).unwrap();
+        terminal.draw(|frame| ui::render(frame, &app)).unwrap();
+        let event = match confirm {
+            Confirm::DeleteRow => {
+                let body = app.delete.body.get();
+                TermEvent::Mouse(mouse(
+                    MouseEventKind::Down(MouseButton::Left),
+                    body.x + 3,
+                    body.y,
+                ))
+            }
+            Confirm::FooterButton => {
+                let button = footer_button_rects(
+                    app.delete.footer.get(),
+                    &[("Enter", "Confirm"), ("Esc", "Cancel")],
+                )[0];
+                TermEvent::Mouse(mouse(
+                    MouseEventKind::Down(MouseButton::Left),
+                    button.x + button.width / 2,
+                    button.y,
+                ))
+            }
+            Confirm::Enter => TermEvent::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        };
+        let status_before = app.status.clone();
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let mut rpc = RecordingSave {
+            commands: Arc::clone(&commands),
+            accepted: true,
+            error: "",
+        };
+        let flow = handle_input(&mut app, event, &mut shell, &mut rpc)
+            .await
+            .unwrap();
+        let commands = commands.lock().unwrap().clone();
+        (commands, flow, status_before, app)
+    }
+
+    /// D1.1: a mouse-confirmed delete submits the remove command to the engine
+    /// exactly like the Enter key -- on the Delete row, on the footer's
+    /// Confirm button and on Enter, each both while idle and during a pending
+    /// soft stop. Before the shared dispatch existed, the event loop's mouse
+    /// arm had no `ChangeTask` case and its wildcard dropped the action, so
+    /// the dialog closed and the task stayed; the dispatch now names every
+    /// variant, so no input path can drop one. All six cases run and collect
+    /// their failures before any assert, so one run shows every broken case.
+    #[tokio::test]
+    async fn a_mouse_confirmed_delete_submits_the_remove_command() {
+        let expected = CommandRequest {
+            action: Some(command_request::Action::RemoveTask(RemoveTask {
+                id: "T1.2".into(),
+            })),
+        };
+        let mut failures = Vec::new();
+        for soft_stop in [false, true] {
+            for (name, confirm) in [
+                ("Delete row click", Confirm::DeleteRow),
+                ("footer Confirm click", Confirm::FooterButton),
+                ("Enter key", Confirm::Enter),
+            ] {
+                let state = if soft_stop {
+                    "a pending soft stop"
+                } else {
+                    "idle"
+                };
+                let case = format!("{name} while {state}");
+                let (commands, flow, status_before, app) =
+                    confirmed_delete(soft_stop, confirm).await;
+                if commands != vec![expected.clone()] {
+                    failures.push(format!("{case}: engine was asked {commands:?}"));
+                }
+                if !matches!(flow, Flow::Continue) {
+                    failures.push(format!("{case}: the dispatch did not keep looping"));
+                }
+                if app.delete_open() {
+                    failures.push(format!("{case}: the dialog stayed open"));
+                }
+                if app.status != status_before {
+                    failures.push(format!(
+                        "{case}: the status changed from {status_before:?} to {:?}",
+                        app.status
+                    ));
+                }
+                if app.run.soft_stop_pending != soft_stop
+                    || app.run.stop_buttons != soft_stop.then_some(StopButtons::SoftStop)
+                {
+                    failures.push(format!("{case}: the pending soft stop moved"));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }
