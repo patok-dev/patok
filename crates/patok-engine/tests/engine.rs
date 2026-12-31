@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use std::sync::Arc;
 
-use patok_core::event::{AgentEvent, EngineEvent, NoticeLevel, Phase, SessionOutcome, TaskOutcome};
+use patok_core::event::{
+    AgentEvent, AgentSlot, EngineEvent, NoticeLevel, Phase, SessionOutcome, TaskOutcome,
+};
 use patok_core::pipeline::{PipelineState, Stage, Tile, TileStatus};
 use patok_engine::{Engine, QueueCreation, TASK_FILE};
 use patok_providers::ExitKind;
@@ -5339,6 +5341,193 @@ async fn multi_agent_review_reports_one_member_finished_per_member() {
     assert_eq!(
         finished,
         [(1, SessionOutcome::Failed), (2, SessionOutcome::Finished)],
+        "{events:#?}"
+    );
+}
+
+/// T29.2: in a fan-out multipass review each member runs several passes on
+/// its own slot, and its single MemberFinished comes only after that
+/// member's last AgentFinished -- the signal a shell needs to show the done
+/// symbol only after the last pass, never between passes.
+#[tokio::test]
+async fn multipass_review_reports_member_finished_only_after_the_last_pass() {
+    let fixture = Fixture::new("- [ ] T1.1: add the greeting file\n");
+    // A per-file pass with no findings.
+    let file_pass = || {
+        vec![Step::Event(AgentEvent::Result {
+            text: "Verdict: PASS\n\n{\"high\": [], \"medium\": [], \"low\": []}\n".into(),
+        })]
+    };
+    // Two changed files with a threshold of one: each member runs one pass
+    // per file plus its integration pass, then the orchestrator reviews.
+    let claude = MockProvider::per_session(vec![
+        builder_with_claims("a.txt", "a\n", "none"),
+        file_pass(),
+        file_pass(),
+        review_pass(),
+        // The orchestrator review.
+        review_pass(),
+    ]);
+    let codex = MockProvider::per_session(vec![file_pass(), file_pass(), review_pass()]);
+    std::fs::create_dir_all(fixture.user_config().parent().unwrap()).unwrap();
+    std::fs::write(
+        fixture.user_config(),
+        "[daemon]\nplan_enabled = false\nrun_mode = \"sprint\"\nreview_in_loop = true\nskip_review_for_simple = false\nbuilder_provider = \"claude\"\nreviewer_provider = \"claude\"\nreviewer_extra_agents = [{ provider = \"codex\" }]\nreview_multipass_threshold = 1\npause_between_tasks_secs = 0\npause_between_agents_secs = 0\npause_between_cycles_secs = 0\n",
+    )
+    .unwrap();
+    let config = fixture.config_review();
+    let claude_provider = Arc::new(claude.with_slug("claude"));
+    let codex_provider = Arc::new(codex.with_slug("codex"));
+    let engine =
+        Engine::configured_with_env(config, &patok_config::DaemonEnv::default(), move |kind| {
+            use patok_providers::ProviderKind;
+            match kind {
+                ProviderKind::Claude => Ok(claude_provider.clone()),
+                ProviderKind::Codex => Ok(codex_provider.clone()),
+                ProviderKind::Vibe => Ok(claude_provider.clone()),
+            }
+        });
+    // The second changed file lands as an untracked file the way scaffolding
+    // tools leave it.
+    std::fs::write(fixture.path().join("b.txt"), "b\n").unwrap();
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    let events = collect_until(&mut attachment.events, is_phase_startup).await;
+
+    for member in [1u32, 2] {
+        let slot = Some(AgentSlot::Agent(member));
+        // Each member ran three passes on its own slot.
+        let passes = events
+            .iter()
+            .filter(|e| matches!(e, EngineEvent::AgentFinished { slot: s, .. } if *s == slot))
+            .count();
+        assert_eq!(passes, 3, "member {member} ran three passes: {events:#?}");
+        // ... and reports exactly one MemberFinished, positioned after its
+        // own last pass.
+        let reports: Vec<usize> = events
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| match e {
+                EngineEvent::MemberFinished { member: m, .. } if *m == member => Some(i),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            reports.len(),
+            1,
+            "member {member} reports once: {events:#?}"
+        );
+        let last_pass = events
+            .iter()
+            .rposition(|e| matches!(e, EngineEvent::AgentFinished { slot: s, .. } if *s == slot))
+            .expect("the member ran passes");
+        assert!(
+            reports[0] > last_pass,
+            "member {member}'s MemberFinished comes after its last pass: {events:#?}"
+        );
+    }
+    // Both members' integration passes produced reports: both finished.
+    let mut finished: Vec<(u32, SessionOutcome)> = events
+        .iter()
+        .filter_map(|event| match event {
+            EngineEvent::MemberFinished { member, outcome } => Some((*member, *outcome)),
+            _ => None,
+        })
+        .collect();
+    finished.sort_by_key(|(member, _)| *member);
+    assert_eq!(
+        finished,
+        [(1, SessionOutcome::Finished), (2, SessionOutcome::Finished)],
+        "{events:#?}"
+    );
+}
+
+/// T29.2: a member whose review session completes without a report (no
+/// findings block in its final message) reports Failed, while a member with
+/// a real report reports Finished.
+#[tokio::test]
+async fn a_missing_review_report_reports_the_member_failed() {
+    let fixture = Fixture::new("- [ ] T1.1: add the greeting file\n");
+    let claude = MockProvider::per_session(vec![
+        builder_with_claims("greeting.txt", "hello\n", "none"),
+        // Member 1's final message carries no findings block: the report is
+        // missing, which counts as failed.
+        vec![Step::Event(AgentEvent::Result {
+            text: "I could not finish the review in time.".into(),
+        })],
+        // The orchestrator review.
+        review_pass(),
+    ]);
+    let codex = MockProvider::per_session(vec![review_pass()]);
+    let engine = fixture.engine_multi_agent_review(claude.clone(), codex.clone(), false);
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    let events = collect_until(&mut attachment.events, is_phase_startup).await;
+
+    let mut finished: Vec<(u32, SessionOutcome)> = events
+        .iter()
+        .filter_map(|event| match event {
+            EngineEvent::MemberFinished { member, outcome } => Some((*member, *outcome)),
+            _ => None,
+        })
+        .collect();
+    finished.sort_by_key(|(member, _)| *member);
+    assert_eq!(
+        finished,
+        [(1, SessionOutcome::Failed), (2, SessionOutcome::Finished)],
+        "{events:#?}"
+    );
+}
+
+/// T29.2: a stop-now that cancels the members' running review sessions
+/// reports each of them Cancelled.
+#[tokio::test]
+async fn a_cancelled_review_reports_the_member_cancelled() {
+    let fixture = Fixture::new("- [ ] T1.1: add the greeting file\n");
+    let sleep = || vec![Step::Sleep(Duration::from_secs(60))];
+    let claude = MockProvider::per_session(vec![
+        builder_with_claims("greeting.txt", "hello\n", "none"),
+        // Member 1's review session runs until cancelled.
+        sleep(),
+    ]);
+    let codex = MockProvider::per_session(vec![sleep()]);
+    let engine = fixture.engine_multi_agent_review(claude.clone(), codex.clone(), false);
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    // Wait until both members' review sessions are actually running (the
+    // builder has finished and each member's session is recorded), then stop
+    // now, which cancels the in-flight sessions.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if claude.sessions().len() >= 2 && !codex.sessions().is_empty() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the members' review sessions never started"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    engine.request_stop(true);
+    let events = collect_until(&mut attachment.events, is_phase_startup).await;
+
+    let mut finished: Vec<(u32, SessionOutcome)> = events
+        .iter()
+        .filter_map(|event| match event {
+            EngineEvent::MemberFinished { member, outcome } => Some((*member, *outcome)),
+            _ => None,
+        })
+        .collect();
+    finished.sort_by_key(|(member, _)| *member);
+    assert_eq!(
+        finished,
+        [
+            (1, SessionOutcome::Cancelled),
+            (2, SessionOutcome::Cancelled)
+        ],
         "{events:#?}"
     );
 }

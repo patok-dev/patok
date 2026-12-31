@@ -471,8 +471,9 @@ async fn forward(
 }
 
 fn wire(event: &EngineEvent) -> engine_update::Payload {
-    // The pipeline-state and model-catalog changes ride the typed oneof;
-    // `kind`/`payload` stay set for the replay path through the recent events.
+    // The pipeline-state, model-catalog and member-finished changes ride the
+    // typed oneof; `kind`/`payload` stay set for the replay path through the
+    // recent events.
     let typed = match event {
         EngineEvent::PipelineChanged { state } => {
             Some(event::Typed::PipelineState(pipeline_proto(state)))
@@ -480,6 +481,9 @@ fn wire(event: &EngineEvent) -> engine_update::Payload {
         EngineEvent::ModelCatalogChanged { catalog } => {
             patok_wire::catalog_to_proto(catalog).map(event::Typed::ModelCatalogChanged)
         }
+        EngineEvent::MemberFinished { member, outcome } => Some(event::Typed::MemberFinished(
+            patok_wire::member_finished_to_proto(*member, *outcome),
+        )),
         _ => None,
     };
     engine_update::Payload::Event(Event {
@@ -662,5 +666,54 @@ mod tests {
             run_state_proto(EngineRunState::SessionDiscovery),
             RunState::Discovering
         );
+    }
+
+    /// T29.2: `wire()` sets the typed member-finished variant and still sets
+    /// `kind` and the JSON `payload`, which the client and the replay decode.
+    #[test]
+    fn wire_sets_the_typed_member_finished_and_keeps_the_payload() {
+        use patok_core::event::SessionOutcome;
+        use patok_proto::MemberOutcome;
+
+        let event = EngineEvent::MemberFinished {
+            member: 2,
+            outcome: SessionOutcome::Finished,
+        };
+        let engine_update::Payload::Event(update) = wire(&event) else {
+            panic!("not an Event payload");
+        };
+        assert_eq!(update.kind, "member_finished");
+        // The JSON payload still decodes to the same event.
+        assert_eq!(EngineEvent::from_payload(&update.payload).unwrap(), event);
+        let Some(event::Typed::MemberFinished(finished)) = update.typed else {
+            panic!("the typed variant is not set: {update:?}");
+        };
+        assert_eq!(finished.member, 2);
+        assert_eq!(finished.outcome, MemberOutcome::Done as i32);
+        assert_eq!(
+            patok_wire::member_finished_from_proto(&finished),
+            (2, SessionOutcome::Finished)
+        );
+
+        // A failed member maps to FAILED; the orchestrator never reports.
+        let engine_update::Payload::Event(failed) = wire(&EngineEvent::MemberFinished {
+            member: 1,
+            outcome: SessionOutcome::Failed,
+        }) else {
+            panic!("not an Event payload");
+        };
+        let Some(event::Typed::MemberFinished(finished)) = failed.typed else {
+            panic!("the typed variant is not set: {failed:?}");
+        };
+        assert_eq!(finished.outcome, MemberOutcome::Failed as i32);
+
+        // Any other event keeps the typed oneof unset.
+        let engine_update::Payload::Event(notice) = wire(&EngineEvent::Notice {
+            level: patok_core::event::NoticeLevel::Info,
+            text: "hi".into(),
+        }) else {
+            panic!("not an Event payload");
+        };
+        assert!(notice.typed.is_none());
     }
 }

@@ -363,7 +363,7 @@ fn render_tabs(frame: &mut Frame, app: &App, group: &AgentTabs, row: Rect) {
     let labels: Vec<String> = group
         .tabs
         .iter()
-        .map(|tab| format!(" {} ", tab.label()))
+        .map(|tab| format!(" {} ", tab.title()))
         .collect();
     let widths: Vec<usize> = labels.iter().map(|l| l.chars().count()).collect();
     let selected = group

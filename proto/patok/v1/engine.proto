@@ -115,7 +115,29 @@ message Event {
     // One provider's model discovery state changed; it replaces that
     // provider's previous state.
     ProviderModelCatalog model_catalog_changed = 7;
+    // One fan-out member finished all its sessions (T29.2); `kind` and
+    // `payload` stay set alongside, as for the model catalog.
+    MemberFinished member_finished = 8;
   }
+}
+
+// How a fan-out member's sessions ended (T29.2). The zero value is
+// UNSPECIFIED, which the shell decodes as failed: an unset outcome never
+// reads as a success.
+enum MemberOutcome {
+  MEMBER_OUTCOME_UNSPECIFIED = 0;
+  MEMBER_OUTCOME_DONE = 1;
+  MEMBER_OUTCOME_FAILED = 2;
+  MEMBER_OUTCOME_CANCELLED = 3;
+}
+
+// One fan-out member finished all its sessions (T29.2): emitted once per
+// member after its last session, so a multipass reviewer's tab shows done
+// only after its last pass. Never sent for the orchestrator or a single
+// agent.
+message MemberFinished {
+  uint32 member = 1;
+  MemberOutcome outcome = 2;
 }
 
 // One pipeline stage with a rail tile.

@@ -8370,7 +8370,7 @@ fn agent_tabs_switch_by_key_click_and_orchestrator_start() {
     // own output does not.
     let screen = draw(&app, 80, 14);
     assert!(
-        screen.contains(" orchestrator  claude-sonnet  vibe "),
+        screen.contains(" orchestrator  claude-sonnet ●  vibe ● "),
         "{screen}"
     );
     assert!(screen.contains("Discovery 1 started"), "{screen}");
@@ -8841,6 +8841,126 @@ fn a_reattach_recreates_a_tab_whose_start_was_evicted() {
     assert_eq!(tabs.id, id, "the start fills the empty role in");
     let tab1 = tabs.tabs.iter().find(|t| t.slot == one).unwrap();
     assert_eq!(tab1.label(), "claude");
+}
+
+/// T29.2: a member tab's title carries a static status symbol -- `●` in
+/// progress, `✓` done, `✘` failed or cancelled -- and the orchestrator tab
+/// carries none (SPEC section 7). The symbol depends only on
+/// `MemberFinished`, never on `AgentFinished`, so it stays `●` across a
+/// multipass reviewer's passes and flips only when the member reports.
+#[test]
+fn member_tab_titles_carry_a_static_status_symbol() {
+    let one = AgentSlot::Agent(1);
+    let two = AgentSlot::Agent(2);
+    let mut app = app();
+    app.focus = FrameFocus::Output;
+    app.apply(started("claude", Some("claude-sonnet-5-5"), one));
+    app.apply(started("vibe", None, two));
+
+    let title_of = |app: &App, slot: AgentSlot| {
+        app.run
+            .tabs
+            .as_ref()
+            .unwrap()
+            .tabs
+            .iter()
+            .find(|t| t.slot == slot)
+            .unwrap()
+            .title()
+    };
+
+    // In progress: `●` on both members, none on the orchestrator.
+    assert_eq!(title_of(&app, one), "claude-sonnet ●");
+    assert_eq!(title_of(&app, two), "vibe ●");
+    assert_eq!(title_of(&app, AgentSlot::Orchestrator), "orchestrator");
+    let screen = draw(&app, 80, 14);
+    assert!(
+        screen.contains(" orchestrator  claude-sonnet ●  vibe ● "),
+        "{screen}"
+    );
+
+    // Several started/finished pairs on one slot (a multipass reviewer's
+    // passes): the symbol stays `●` -- an AgentFinished never flips it.
+    for _ in 0..3 {
+        app.apply(EngineEvent::AgentFinished {
+            agent: "discovery".into(),
+            outcome: SessionOutcome::Finished,
+            duration_ms: 1000,
+            slot: Some(one),
+        });
+        app.apply(started("claude", Some("claude-sonnet-5-5"), one));
+        assert_eq!(
+            title_of(&app, one),
+            "claude-sonnet ●",
+            "the symbol stays in progress between passes"
+        );
+    }
+
+    // `✓` appears only after MemberFinished, for both success spellings.
+    app.apply(EngineEvent::MemberFinished {
+        member: 1,
+        outcome: SessionOutcome::Finished,
+    });
+    assert_eq!(title_of(&app, one), "claude-sonnet ✓");
+    assert_eq!(title_of(&app, two), "vibe ●");
+
+    // `✘` for a failed and a cancelled member.
+    app.apply(EngineEvent::MemberFinished {
+        member: 2,
+        outcome: SessionOutcome::Failed,
+    });
+    assert_eq!(title_of(&app, two), "vibe ✘");
+    let screen = draw(&app, 80, 14);
+    assert!(
+        screen.contains(" orchestrator  claude-sonnet ✓  vibe ✘ "),
+        "{screen}"
+    );
+
+    // A fresh fan-out reopens in-progress tabs; a cancelled member shows `✘`.
+    app.apply(started("claude", None, AgentSlot::Agent(1)));
+    app.apply(started("vibe", None, AgentSlot::Agent(2)));
+    assert_eq!(title_of(&app, one), "claude ●");
+    app.apply(EngineEvent::MemberFinished {
+        member: 2,
+        outcome: SessionOutcome::Cancelled,
+    });
+    assert_eq!(title_of(&app, two), "vibe ✘");
+    // The orchestrator never carries a symbol, whatever the members report.
+    assert_eq!(title_of(&app, AgentSlot::Orchestrator), "orchestrator");
+}
+
+/// T29.2: the status symbols survive a reattach replay -- a member whose
+/// `MemberFinished` is in the recent events shows `✓` or `✘`, one still
+/// running shows `●`, and the orchestrator shows none.
+#[test]
+fn the_status_symbols_survive_a_reattach_replay() {
+    let one = AgentSlot::Agent(1);
+    let two = AgentSlot::Agent(2);
+    let three = AgentSlot::Agent(3);
+    let recent = vec![
+        started("claude", Some("claude-sonnet-5-5"), one),
+        started("vibe", None, two),
+        started("codex", None, three),
+        EngineEvent::MemberFinished {
+            member: 1,
+            outcome: SessionOutcome::Finished,
+        },
+        EngineEvent::MemberFinished {
+            member: 2,
+            outcome: SessionOutcome::Cancelled,
+        },
+    ];
+    let app = App::with_main_stream(
+        snapshot(TASKS).recent(recent).build(),
+        "0.1.0".into(),
+        patok_tui::MainStream::Shell,
+    );
+    let tabs = app.run.tabs.as_ref().expect("the replay rebuilds the tabs");
+    let title_of = |slot: AgentSlot| tabs.tabs.iter().find(|t| t.slot == slot).unwrap().title();
+    assert_eq!(title_of(AgentSlot::Orchestrator), "orchestrator");
+    assert_eq!(title_of(one), "claude-sonnet ✓");
+    assert_eq!(title_of(two), "vibe ✘");
+    assert_eq!(title_of(three), "codex ●");
 }
 
 /// T12.1: in a two-agent run each tab shows its own prompt after its started

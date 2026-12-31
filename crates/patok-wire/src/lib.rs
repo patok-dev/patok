@@ -24,11 +24,12 @@ use patok_config::{
     AcceptPolicy as CoreAcceptPolicy, AgentEntry, EnumSpelling, RunMode as CoreRunMode,
     SettingValue,
 };
-use patok_core::event::{CatalogModel, ModelCatalogStatus, ProviderCatalog};
+use patok_core::event::{CatalogModel, ModelCatalogStatus, ProviderCatalog, SessionOutcome};
 use patok_proto::command_request;
 use patok_proto::settings_change::Change;
 use patok_proto::{
     AcceptPolicy, CatalogModel as ProtoCatalogModel, DiscoverModels, ExtraAgentEntry,
+    MemberFinished as ProtoMemberFinished, MemberOutcome,
     ModelCatalogStatus as ProtoModelCatalogStatus, Provider, ProviderModelCatalog, Role,
     RoleExtraAgents, RoleModel, RoleProvider, RunMode,
 };
@@ -641,13 +642,39 @@ pub fn catalog_from_proto(catalog: &ProviderModelCatalog) -> ProviderCatalog {
     }
 }
 
+/// The wire form of one fan-out member's finish (T29.2), the engine
+/// direction. Both success spellings of the core outcome (`Done` and
+/// `Finished`) map to `DONE`: the shell only distinguishes done from not-done.
+pub fn member_finished_to_proto(member: u32, outcome: SessionOutcome) -> ProtoMemberFinished {
+    let outcome = match outcome {
+        SessionOutcome::Done | SessionOutcome::Finished => MemberOutcome::Done,
+        SessionOutcome::Failed => MemberOutcome::Failed,
+        SessionOutcome::Cancelled => MemberOutcome::Cancelled,
+    };
+    ProtoMemberFinished {
+        member,
+        outcome: outcome as i32,
+    }
+}
+
+/// The core form of a wire member finish (T29.2), the shell direction. An
+/// `UNSPECIFIED` outcome decodes as `Failed`: an unset outcome never reads
+/// as a success.
+pub fn member_finished_from_proto(finished: &ProtoMemberFinished) -> (u32, SessionOutcome) {
+    let outcome = match of::<MemberOutcome>(finished.outcome) {
+        MemberOutcome::Done => SessionOutcome::Finished,
+        MemberOutcome::Cancelled => SessionOutcome::Cancelled,
+        MemberOutcome::Unspecified | MemberOutcome::Failed => SessionOutcome::Failed,
+    };
+    (finished.member, outcome)
+}
+
 /// The `DiscoverModels` command for `provider`'s config slug (T8.1), the shell direction.
 pub fn discover_models_to_proto(provider: &str) -> command_request::Action {
     command_request::Action::DiscoverModels(DiscoverModels {
         provider: provider.to_string(),
     })
 }
-
 /// The provider slug a `DiscoverModels` command carries (T8.1), the engine direction.
 /// Unknown slugs pass through: rejecting them is the engine's job.
 pub fn discover_models_from_proto(command: &DiscoverModels) -> &str {
@@ -776,6 +803,57 @@ mod tests {
             panic!("not an OutdentTask action");
         };
         assert_eq!(outdent.id, "T3.2");
+    }
+
+    #[test]
+    fn member_finished_round_trips_the_wire() {
+        use patok_proto::Event;
+
+        for (member, outcome, wire_outcome) in [
+            (1u32, SessionOutcome::Finished, MemberOutcome::Done),
+            (2, SessionOutcome::Done, MemberOutcome::Done),
+            (3, SessionOutcome::Failed, MemberOutcome::Failed),
+            (4, SessionOutcome::Cancelled, MemberOutcome::Cancelled),
+        ] {
+            let finished = member_finished_to_proto(member, outcome);
+            assert_eq!(finished.member, member);
+            assert_eq!(finished.outcome, wire_outcome as i32);
+            // The typed variant rides inside the Event oneof.
+            let event = Event {
+                kind: "member_finished".into(),
+                payload: Vec::new(),
+                typed: Some(patok_proto::event::Typed::MemberFinished(finished)),
+            };
+            let decoded = Event::decode(event.encode_to_vec().as_slice()).unwrap();
+            let Some(patok_proto::event::Typed::MemberFinished(finished)) = decoded.typed else {
+                panic!("not a MemberFinished typed event: {decoded:?}");
+            };
+            let (member, outcome) = member_finished_from_proto(&finished);
+            let expected = match wire_outcome {
+                MemberOutcome::Done => SessionOutcome::Finished,
+                MemberOutcome::Cancelled => SessionOutcome::Cancelled,
+                _ => SessionOutcome::Failed,
+            };
+            assert_eq!((member, outcome), (finished.member, expected));
+        }
+        // An unset outcome decodes as failed, never as a success.
+        let unset = ProtoMemberFinished {
+            member: 7,
+            outcome: MemberOutcome::Unspecified as i32,
+        };
+        assert_eq!(
+            member_finished_from_proto(&unset),
+            (7, SessionOutcome::Failed)
+        );
+        // An out-of-range wire number decodes as failed too.
+        let bogus = ProtoMemberFinished {
+            member: 7,
+            outcome: 99,
+        };
+        assert_eq!(
+            member_finished_from_proto(&bogus),
+            (7, SessionOutcome::Failed)
+        );
     }
 
     #[test]

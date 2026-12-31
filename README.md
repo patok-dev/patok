@@ -453,10 +453,14 @@ overlay's Research and Planner sections.
 
 When a role runs two or more agents, the output frame shows one tab per agent
 plus `orchestrator`, which comes first and is selected by default. A tab's
-title is the agent's name without a number (`claude-sonnet`, `vibe`);
-identical agents keep identical names. With the frame focused, Left and Right
-switch tabs; clicking a tab does too. The view never moves by itself: a tab
-you picked stays picked. One agent means no tabs.
+title is the agent's name without a number (`claude-sonnet`, `vibe`) plus a
+static status symbol: `●` while the agent runs, `✓` once it is done, `✘` when
+it failed, was cancelled or returned a blank result; `orchestrator` carries no
+symbol. Identical agents keep identical names. With multipass review an agent
+shows `✓` only after its last pass -- the symbol never flips between passes.
+With the frame focused, Left and Right switch tabs; clicking a tab does too.
+The view never moves by itself: a tab you picked stays picked. One agent means
+no tabs.
 
 The `orchestrator` tab is the main output stream itself: the earlier history
 continues there, followed by the orchestrator's output without an

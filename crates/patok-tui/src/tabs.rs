@@ -78,6 +78,25 @@ impl Tab {
             format!("{}-{short}", self.provider)
         }
     }
+
+    /// The tab's title: the label plus a space and a static status symbol
+    /// (T29.2, SPEC section 7) -- `●` while the member runs, `✓` once the
+    /// engine reported it done, `✘` for failed, cancelled or a blank result.
+    /// The orchestrator tab carries no symbol. The symbol depends only on
+    /// [`EngineEvent::MemberFinished`], never on `AgentFinished`, so a
+    /// multipass reviewer's symbol cannot flip between its passes.
+    pub fn title(&self) -> String {
+        let label = self.label();
+        if self.slot == AgentSlot::Orchestrator {
+            return label;
+        }
+        let symbol = match self.outcome {
+            None => '●',
+            Some(SessionOutcome::Done | SessionOutcome::Finished) => '✓',
+            Some(SessionOutcome::Failed | SessionOutcome::Cancelled) => '✘',
+        };
+        format!("{label} {symbol}")
+    }
 }
 
 /// The tabs of one multi-agent run. They stay on screen after the run ends,
