@@ -8843,6 +8843,127 @@ fn a_reattach_recreates_a_tab_whose_start_was_evicted() {
     assert_eq!(tab1.label(), "claude");
 }
 
+/// R29.4: a replay that evicted a member's AgentStarted can leave the
+/// rebuilt group closed while a member still runs; a member tab the replay
+/// fallback adds without an outcome reopens the group, so the running
+/// member's next multipass AgentStarted joins it instead of replacing it
+/// and losing both tabs' output and the picked tab.
+#[test]
+fn a_replayed_member_tab_reopens_the_group() {
+    let one = AgentSlot::Agent(1);
+    let two = AgentSlot::Agent(2);
+    // Member 1's AgentStarted fell out of the ring; its output and outcome
+    // survived, and so did member 2's output -- but not its start.
+    let recent = vec![
+        delta("member one text", one),
+        EngineEvent::MemberFinished {
+            member: 1,
+            outcome: SessionOutcome::Finished,
+        },
+        delta("member two text", two),
+    ];
+    let mut app = App::with_main_stream(
+        snapshot(TASKS).recent(recent).build(),
+        "0.1.0".into(),
+        patok_tui::MainStream::Shell,
+    );
+    app.focus = FrameFocus::Output;
+    let id = app.run.tabs.as_ref().unwrap().id;
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Right);
+    assert_eq!(app.run.tabs.as_ref().unwrap().selected, two);
+
+    // Member 2's next multipass AgentStarted joins the reopened group.
+    app.apply(started("vibe", None, two));
+    let tabs = app.run.tabs.as_ref().unwrap();
+    assert_eq!(tabs.id, id, "the start joins the reopened group");
+    assert_eq!(tabs.selected, two, "the picked tab survives");
+    let tab1 = tabs.tabs.iter().find(|t| t.slot == one).unwrap();
+    let tab2 = tabs.tabs.iter().find(|t| t.slot == two).unwrap();
+    assert_eq!(tab1.outcome, Some(SessionOutcome::Finished));
+    let texts1: Vec<&str> = tab1.pane.lines.iter().map(|l| l.text.as_str()).collect();
+    assert!(texts1.contains(&"member one text"), "{texts1:?}");
+    let texts2: Vec<&str> = tab2.pane.lines.iter().map(|l| l.text.as_str()).collect();
+    assert!(texts2.contains(&"member two text"), "{texts2:?}");
+    assert_eq!(tab2.title(), "vibe ●");
+
+    // The reopened group still closes normally once every member reported.
+    app.apply(EngineEvent::MemberFinished {
+        member: 2,
+        outcome: SessionOutcome::Finished,
+    });
+    app.apply(started("claude", None, one));
+    assert_ne!(
+        app.run.tabs.as_ref().unwrap().id,
+        id,
+        "a start after all members reported opens a fresh group"
+    );
+}
+
+/// R29.4: a replayed MemberFinished for a member whose tab the ring evicted
+/// creates that tab with its outcome in the existing group, so the group
+/// still closes once every member has reported.
+#[test]
+fn a_replayed_member_finished_creates_the_missing_tab() {
+    let one = AgentSlot::Agent(1);
+    let two = AgentSlot::Agent(2);
+    // Member 2's AgentStarted and output fell out of the ring; only its
+    // outcome survived.
+    let recent = vec![
+        delta("member one text", one),
+        EngineEvent::MemberFinished {
+            member: 2,
+            outcome: SessionOutcome::Failed,
+        },
+    ];
+    let mut app = App::with_main_stream(
+        snapshot(TASKS).recent(recent).build(),
+        "0.1.0".into(),
+        patok_tui::MainStream::Shell,
+    );
+    {
+        let tabs = app
+            .run
+            .tabs
+            .as_ref()
+            .expect("the replay rebuilds the group");
+        let slots: Vec<AgentSlot> = tabs.tabs.iter().map(|t| t.slot).collect();
+        assert_eq!(slots, [AgentSlot::Orchestrator, one, two]);
+        let tab1 = tabs.tabs.iter().find(|t| t.slot == one).unwrap();
+        let tab2 = tabs.tabs.iter().find(|t| t.slot == two).unwrap();
+        assert_eq!(tab1.outcome, None, "member 1 still runs");
+        assert_eq!(tab2.outcome, Some(SessionOutcome::Failed));
+        assert_eq!(tab2.title(), "agent ✘");
+        assert!(
+            tab2.pane.lines.is_empty(),
+            "no output survived for member 2: {:?}",
+            tab2.pane.lines
+        );
+    }
+
+    // Member 1 still runs, so its next start joins the group.
+    let id = app.run.tabs.as_ref().unwrap().id;
+    app.apply(started("claude", None, one));
+    assert_eq!(
+        app.run.tabs.as_ref().unwrap().id,
+        id,
+        "member 1 is still running: the start joins the group"
+    );
+
+    // Once member 1 reports too, the group closes and the next start opens
+    // a fresh one.
+    app.apply(EngineEvent::MemberFinished {
+        member: 1,
+        outcome: SessionOutcome::Finished,
+    });
+    app.apply(started("claude", None, one));
+    assert_ne!(
+        app.run.tabs.as_ref().unwrap().id,
+        id,
+        "a start after all members reported opens a fresh group"
+    );
+}
+
 /// T29.2: a member tab's title carries a static status symbol -- `●` in
 /// progress, `✓` done, `✘` failed or cancelled -- and the orchestrator tab
 /// carries none (SPEC section 7). The symbol depends only on

@@ -225,7 +225,11 @@ pub(crate) fn update_tabs(tabs: &mut Option<AgentTabs>, event: &EngineEvent) {
         // stream, so a member-slot agent event recreates a missing group
         // (with an empty role) and a missing tab. The next AgentStarted
         // fills the role and the tab's provider in; an existing tab is
-        // left untouched.
+        // left untouched. A newly added tab has no outcome yet, so it
+        // reopens a closed group (R29.4); an existing tab does not, so late
+        // output from a finished member keeps the group closed. A replayed
+        // MemberFinished for a member without a tab creates that tab with
+        // its outcome (R29.4, below).
         EngineEvent::Agent {
             slot: Some(slot @ AgentSlot::Agent(_)),
             ..
@@ -234,28 +238,28 @@ pub(crate) fn update_tabs(tabs: &mut Option<AgentTabs>, event: &EngineEvent) {
                 *tabs = Some(AgentTabs::new(String::new()));
             }
             if let Some(group) = tabs.as_mut() {
+                if !group.tabs.iter().any(|tab| tab.slot == *slot) {
+                    group.closed = false;
+                }
                 group.tab_mut(*slot);
             }
         }
         EngineEvent::MemberFinished { member, outcome } => {
             if let Some(group) = tabs.as_mut() {
-                if let Some(tab) = group
-                    .tabs
-                    .iter_mut()
-                    .find(|tab| tab.slot == AgentSlot::Agent(*member))
-                {
-                    tab.outcome = Some(*outcome);
-                }
+                // A replayed MemberFinished whose member's own events fell
+                // out of the ring creates the missing tab with its outcome
+                // (R29.4); the tab already carries an outcome, so it does
+                // not reopen the group.
+                group.tab_mut(AgentSlot::Agent(*member)).outcome = Some(*outcome);
                 // Every member tab has reported: the fan-out is over, and
                 // the next member start opens a fresh group -- also after a
                 // fan-out in which all agents failed.
-                let outcomes: Vec<bool> = group
+                let all_reported = group
                     .tabs
                     .iter()
                     .filter(|tab| tab.slot != AgentSlot::Orchestrator)
-                    .map(|tab| tab.outcome.is_some())
-                    .collect();
-                if !outcomes.is_empty() && outcomes.iter().all(|done| *done) {
+                    .all(|tab| tab.outcome.is_some());
+                if all_reported {
                     group.closed = true;
                 }
             }
