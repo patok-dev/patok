@@ -8152,41 +8152,62 @@ mod pipeline {
         assert!(rail_tile_rects(&app, Rect::new(0, 0, 30, 1)).len() < 5);
     }
 
-    /// The status word wears its state's colour on the rail: Running in green
-    /// while the engine is busy (session, planner, discovery round or a stop
-    /// winding down), Stopped in neutral otherwise.
+    /// The status word wears its state's colour on the rail: Stopping in
+    /// green while a stop or restart winds down (the engine is still busy),
+    /// Running in green while the engine is busy (session, planner or
+    /// discovery round), Stopped in neutral otherwise.
     #[test]
     fn the_rail_status_word_wears_the_state_colour() {
         let theme = Theme::DARK;
+        // The whole status word on the rail's row, after the leading "─ ",
+        // and the foreground every one of its cells wears.
         let word = |app: &App| {
             let buffer = draw_buffer(app);
-            // After the leading "─ ".
-            (
-                buffer[(2, 0)].symbol().to_string(),
-                buffer[(2, 0)].style().fg,
-            )
+            let mut text = String::new();
+            let mut fg = None;
+            for x in 2u16..80 {
+                let cell = &buffer[(x, 0)];
+                if cell.symbol() == " " {
+                    break;
+                }
+                text.push_str(cell.symbol());
+                let cell_fg = cell.style().fg;
+                assert!(fg.is_none() || fg == cell_fg, "one word, one colour");
+                fg = cell_fg;
+            }
+            (text, fg)
         };
         let mut app = app();
-        assert_eq!(word(&app), ("S".into(), Some(theme.chip_neutral)));
+        assert_eq!(word(&app), ("Stopped".into(), Some(theme.chip_neutral)));
         app.apply(EngineEvent::PhaseChanged {
             phase: Phase::Running,
         });
-        assert_eq!(word(&app), ("R".into(), Some(theme.success)));
+        assert_eq!(word(&app), ("Running".into(), Some(theme.success)));
         app.apply(EngineEvent::PlanningChanged { planning: true });
-        assert_eq!(word(&app), ("R".into(), Some(theme.success)));
+        assert_eq!(word(&app), ("Running".into(), Some(theme.success)));
         app.apply(EngineEvent::PlanningChanged { planning: false });
         app.apply(EngineEvent::PhaseChanged {
             phase: Phase::Startup,
         });
         // A discovery round on an idle Startup engine.
         app.apply(EngineEvent::DiscoveryChanged { discovering: true });
-        assert_eq!(word(&app), ("R".into(), Some(theme.success)));
+        assert_eq!(word(&app), ("Running".into(), Some(theme.success)));
         app.apply(EngineEvent::DiscoveryChanged { discovering: false });
-        // A stop still winding down keeps the loop running.
+        // A stop still winding down reads Stopping, in the busy colour.
         app.run.stopping = true;
-        assert_eq!(word(&app), ("R".into(), Some(theme.success)));
+        assert_eq!(word(&app), ("Stopping".into(), Some(theme.success)));
+        // The phase reading Running again (a second q, an interrupt) does not
+        // flip the word back while the stop winds down.
+        app.apply(EngineEvent::PhaseChanged {
+            phase: Phase::Running,
+        });
+        assert_eq!(word(&app), ("Stopping".into(), Some(theme.success)));
         app.run.stopping = false;
-        assert_eq!(word(&app), ("S".into(), Some(theme.chip_neutral)));
+        assert_eq!(word(&app), ("Running".into(), Some(theme.success)));
+        app.apply(EngineEvent::PhaseChanged {
+            phase: Phase::Startup,
+        });
+        assert_eq!(word(&app), ("Stopped".into(), Some(theme.chip_neutral)));
     }
 
     /// The smallest window the layout is designed for -- 43 columns by 10

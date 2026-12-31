@@ -249,13 +249,17 @@ fn pick_detail(state: &PipelineState, text: &RailText, width: usize) -> RailDeta
         .unwrap_or(RailDetail::Minimal)
 }
 
-/// The status word and its colour: the engine is running while its loop is
-/// busy — a session phase, a planner or discovery round (either may run on an
-/// idle engine), or a stop still winding down — and stopped otherwise.
+/// The status word and its colour: Stopping while a stop or restart is
+/// winding down -- the engine is still busy, so the word keeps the success
+/// colour -- Running while the engine's loop is busy (a session phase, a
+/// planner or discovery round, either of which may run on an idle engine),
+/// and Stopped otherwise.
 fn rail_status(app: &App) -> (&'static str, Color) {
     let theme = app.theme();
     let run = &app.run;
-    if matches!(run.phase, Phase::Running) || run.planning || run.discovering || run.stopping {
+    if run.stopping {
+        ("Stopping", theme.success)
+    } else if matches!(run.phase, Phase::Running) || run.planning || run.discovering {
         ("Running", theme.success)
     } else {
         ("Stopped", theme.chip_neutral)

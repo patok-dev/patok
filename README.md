@@ -529,7 +529,9 @@ pending), and only Enter and `r` do nothing. A shell that
 reattaches during a pending soft stop, or a
 second shell attached alongside the one that requested it, shows the same
 message and buttons, with the same keys, until the stop is cancelled or
-completes.
+completes. The top-left status on the pipeline rail reads `Stopping` while a
+stop or restart is winding down, in the same colour as `Running`, since the
+engine is still busy.
 
 The frame's top-right corner carries a clickable `[x]` button -- a mouse
 button, not a key binding. It only hides the message and changes no other
