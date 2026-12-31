@@ -36,9 +36,15 @@ impl App {
     }
 
     /// The add dialog's agent path is idle-only (T5.3): while the engine is busy
-    /// the "Use agent to add" box is forced unchecked and disabled.
+    /// or a stop is pending the "Use agent to add" box is forced unchecked and
+    /// disabled. The stop gate (T27.1) covers the wind-down, when the phase can
+    /// stop reading Running just before the stop completes: the engine's
+    /// `check_start` rejects `SubmitTasks` while any stop is pending, so a
+    /// checked box would produce a rejected submit. `busy_status()` itself is
+    /// unchanged -- Enter reads it too, and a pending soft stop keeps Enter
+    /// inert through the keys guard instead.
     pub(crate) fn agent_available(&self) -> bool {
-        self.busy_status().is_none()
+        self.busy_status().is_none() && !self.run.stopping
     }
 
     /// The checkbox state submit and render act on: the stored choice, forced

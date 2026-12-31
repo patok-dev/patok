@@ -51,9 +51,10 @@ impl App {
     /// Whether the stop-family state on screen is a pending soft stop
     /// (T20.6, D23.1): its button bar shows `Esc resume`, `q interrupt` and
     /// `d detach`, and the main view stays navigable -- scrolling, the task
-    /// cursor, edit, move/indent and settings behave as during a normal run.
-    /// A NOW interrupt, the idle quit and an engine restart have other
-    /// `stop_buttons` (or none) and keep swallowing every key but their own.
+    /// cursor, add (T27.1), edit, move/indent and settings behave as during a
+    /// normal run. A NOW interrupt, the idle quit and an engine restart have
+    /// other `stop_buttons` (or none) and keep swallowing every key but their
+    /// own.
     pub(crate) fn soft_stop_shown(&self) -> bool {
         self.run.stop_buttons == Some(StopButtons::SoftStop)
     }
@@ -165,14 +166,15 @@ impl App {
             // The stop-family guard (T20.6, D23.1): a NOW interrupt, the
             // idle quit and an engine restart swallow every key but their
             // own. A pending soft stop keeps the main view navigable -- it
-            // claims only `q` (interrupt), Esc (cancel) and the inert `a`,
-            // Enter and `r`; every other key falls through to the normal
-            // arms below, the done and running refusals included.
+            // claims only `q` (interrupt), Esc (cancel), Enter and `r`;
+            // every other key, `a` (add task, T27.1) included, falls through
+            // to the normal arms below, the done and running refusals
+            // included.
             _ if self.run.stopping
                 && (!self.soft_stop_shown()
                     || matches!(
                         key.code,
-                        KeyCode::Char('q' | 'a' | 'r') | KeyCode::Esc | KeyCode::Enter
+                        KeyCode::Char('q' | 'r') | KeyCode::Esc | KeyCode::Enter
                     )) =>
             {
                 match key.code {
@@ -713,17 +715,52 @@ mod tests {
     }
 
     #[test]
-    fn pending_soft_stop_keeps_add_enter_and_r_inert() {
+    fn pending_soft_stop_keeps_enter_and_r_inert() {
         let mut app = pending_stop_app();
         app.version_mismatch = true;
-        assert_eq!(app.on_key(ev('a', KeyModifiers::NONE)), Action::None);
-        assert!(app.modals.is_empty());
         assert_eq!(
             app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
             Action::None
         );
         assert_eq!(app.on_key(ev('r', KeyModifiers::NONE)), Action::None);
         assert!(app.modals.is_empty());
+        assert!(app.run.stopping);
+        assert_eq!(app.run.stop_buttons, Some(StopButtons::SoftStop));
+    }
+
+    /// T27.1: `a` with the task list focused opens the add dialog during a
+    /// pending soft stop, exactly as during a running build, and the submit
+    /// is a plain add. The agent checkbox stays disabled while the stop is
+    /// pending -- even once the phase stops reading Running just before the
+    /// stop completes, because the engine's `check_start` rejects
+    /// `SubmitTasks` while any stop is pending.
+    #[test]
+    fn pending_soft_stop_lets_a_add_a_task() {
+        let mut app = pending_stop_app();
+        assert_eq!(app.on_key(ev('a', KeyModifiers::NONE)), Action::None);
+        assert_eq!(app.modals.top(), Some(Modal::Dialog));
+        assert_eq!(app.dialog.kind, DialogKind::Add);
+        for c in "new task".chars() {
+            app.on_key(ev(c, KeyModifiers::NONE));
+        }
+        assert_eq!(
+            app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            Action::InjectTask("new task".into())
+        );
+        // The phase no longer reads Running, but the stop is still pending:
+        // a checked "Use agent to add" box must not produce a `SubmitTasks`
+        // the engine would reject.
+        let mut app = pending_stop_app();
+        app.run.phase = Phase::Startup;
+        app.on_key(ev('a', KeyModifiers::NONE));
+        assert_eq!(app.modals.top(), Some(Modal::Dialog));
+        app.dialog.use_agent = true;
+        app.dialog.editor.insert_paste("agent task");
+        assert!(!app.agent_available());
+        assert_eq!(
+            app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            Action::InjectTask("agent task".into())
+        );
         assert!(app.run.stopping);
         assert_eq!(app.run.stop_buttons, Some(StopButtons::SoftStop));
     }

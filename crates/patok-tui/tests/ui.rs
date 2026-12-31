@@ -6174,7 +6174,7 @@ mod hints {
     }
 
     #[test]
-    fn a_pending_soft_stop_drops_the_add_and_delete_hints() {
+    fn a_pending_soft_stop_keeps_the_add_hint_and_drops_the_delete_hint() {
         let mut app = running();
         app.on_key(key(KeyCode::Tab));
         assert_eq!(app.focus, FrameFocus::Tasks);
@@ -6182,13 +6182,15 @@ mod hints {
         assert!(app.run.stopping);
         let pending = buffer(&app);
         let rendered = row_text(&pending, bottom_row(app.layout.tasks_area.get()));
-        assert!(!rendered.contains("a add"), "{rendered}");
+        // T27.1: `a` opens the add dialog during a pending soft stop too, so
+        // its hint stays; `d` still detaches there, so its hint stays out.
+        assert!(rendered.contains("a add"), "{rendered}");
         assert!(!rendered.contains("d delete"), "{rendered}");
         assert!(
-            rendered.starts_with(" e edit · Space read · ↑↓ select"),
+            rendered.starts_with(" a add · e edit · Space read · ↑↓ select"),
             "{rendered}"
         );
-        // Esc cancels the stop: the add hint is back.
+        // Esc cancels the stop: the add hint stays.
         assert_eq!(
             app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
             Action::CancelSoftStop

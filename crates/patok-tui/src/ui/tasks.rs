@@ -20,8 +20,8 @@ use crate::view::FrameFocus;
 /// owns, the most important leading so the trailing hints drop first on a
 /// narrow frame. Every label matches what `App::on_key` does with the key
 /// while no modal holds the keyboard and the task list frame has the focus:
-/// `a` opens the add-task dialog (T74.1) -- except during a pending soft
-/// stop, where `a` does nothing, so the hint is left out (D23.1) --, `e` edits
+/// `a` opens the add-task dialog (T74.1) -- during a pending soft stop too
+/// (T27.1), where the dialog's agent checkbox stays disabled --, `e` edits
 /// the selected pending task (T4.3), Space opens the task reader on the
 /// selected task (SPEC section 13, T18.1), `d` deletes the selected task
 /// (T4.2) -- except during a pending soft stop, where `d` detaches, so the
@@ -30,13 +30,11 @@ use crate::view::FrameFocus;
 /// keys (and `j`/`k`) move the selection (T4.1), Shift+H/J/K/L move, indent or
 /// outdent the selected task (T4.2), Tab moves the keys to the next frame in
 /// the cycle -- the message frame while one is visible, the agent output
-/// otherwise (T20.3). During a pending soft stop the edit, select and move
-/// hints stay (D23.1): those keys behave exactly as during a normal run.
+/// otherwise (T20.3). During a pending soft stop the add, edit, select and
+/// move hints stay (D23.1, T27.1): those keys behave exactly as during a
+/// normal run.
 pub(super) fn task_hints(app: &App) -> Vec<&'static str> {
-    let mut hints = vec!["e edit", "Space read"];
-    if !app.soft_stop_shown() {
-        hints.insert(0, "a add");
-    }
+    let mut hints = vec!["a add", "e edit", "Space read"];
     if !app.run.stopping {
         hints.push("d delete");
     }

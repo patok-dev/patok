@@ -522,7 +522,9 @@ its soft-stop phase. A pending soft stop also keeps the main view navigable:
 scrolling the agent output, moving the task list cursor, editing a task with
 `e`, moving or indenting tasks with Shift+H/J/K/L and opening settings with
 `?` all behave as during a normal run, the done and running refusals
-included, while `a` (add task), Enter and `r` do nothing. A shell that
+included; `a` opens the add-task dialog exactly as during a running build
+(the dialog's agent checkbox stays disabled while the stop is pending), and
+only Enter and `r` do nothing. A shell that
 reattaches during a pending soft stop, or a
 second shell attached alongside the one that requested it, shows the same
 message and buttons, with the same keys, until the stop is cancelled or
