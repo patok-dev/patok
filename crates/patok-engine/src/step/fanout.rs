@@ -94,78 +94,6 @@ pub(crate) fn collect(results: Vec<(u32, MemberResult)>) -> Proposals {
     Proposals::Ready(proposals)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn collect_empty_is_all_failed() {
-        assert_eq!(collect(vec![]), Proposals::AllFailed);
-    }
-
-    #[test]
-    fn collect_all_failed_is_all_failed() {
-        let results = vec![
-            (1, MemberResult::Failed),
-            (2, MemberResult::Failed),
-            (3, MemberResult::Failed),
-        ];
-        assert_eq!(collect(results), Proposals::AllFailed);
-    }
-
-    #[test]
-    fn collect_one_success_is_ready_sorted() {
-        let results = vec![
-            (3, MemberResult::Failed),
-            (1, MemberResult::Proposal("prop1".into())),
-            (2, MemberResult::Failed),
-        ];
-        assert_eq!(
-            collect(results),
-            Proposals::Ready(vec![(1, "prop1".into())])
-        );
-    }
-
-    #[test]
-    fn collect_multiple_success_is_ready_sorted() {
-        let results = vec![
-            (3, MemberResult::Proposal("prop3".into())),
-            (1, MemberResult::Proposal("prop1".into())),
-            (2, MemberResult::Proposal("prop2".into())),
-        ];
-        assert_eq!(
-            collect(results),
-            Proposals::Ready(vec![
-                (1, "prop1".into()),
-                (2, "prop2".into()),
-                (3, "prop3".into()),
-            ])
-        );
-    }
-
-    #[test]
-    fn collect_any_cancelled_is_cancelled() {
-        let results = vec![
-            (1, MemberResult::Proposal("prop1".into())),
-            (2, MemberResult::Cancelled),
-            (3, MemberResult::Proposal("prop3".into())),
-        ];
-        assert_eq!(collect(results), Proposals::Cancelled);
-    }
-
-    #[test]
-    fn collect_all_cancelled_is_cancelled() {
-        let results = vec![(1, MemberResult::Cancelled), (2, MemberResult::Cancelled)];
-        assert_eq!(collect(results), Proposals::Cancelled);
-    }
-
-    #[test]
-    fn collect_cancelled_and_failed_is_cancelled() {
-        let results = vec![(1, MemberResult::Cancelled), (2, MemberResult::Failed)];
-        assert_eq!(collect(results), Proposals::Cancelled);
-    }
-}
-
 /// The word-specific configuration for run_proposals.
 #[derive(Clone)]
 pub(crate) struct ProposalConfig {
@@ -463,5 +391,77 @@ pub(crate) fn save_member_reports(ctx: &SessionContext, prefix: &str, proposals:
                 ),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collect_empty_is_all_failed() {
+        assert_eq!(collect(vec![]), Proposals::AllFailed);
+    }
+
+    #[test]
+    fn collect_all_failed_is_all_failed() {
+        let results = vec![
+            (1, MemberResult::Failed),
+            (2, MemberResult::Failed),
+            (3, MemberResult::Failed),
+        ];
+        assert_eq!(collect(results), Proposals::AllFailed);
+    }
+
+    #[test]
+    fn collect_one_success_is_ready_sorted() {
+        let results = vec![
+            (3, MemberResult::Failed),
+            (1, MemberResult::Proposal("prop1".into())),
+            (2, MemberResult::Failed),
+        ];
+        assert_eq!(
+            collect(results),
+            Proposals::Ready(vec![(1, "prop1".into())])
+        );
+    }
+
+    #[test]
+    fn collect_multiple_success_is_ready_sorted() {
+        let results = vec![
+            (3, MemberResult::Proposal("prop3".into())),
+            (1, MemberResult::Proposal("prop1".into())),
+            (2, MemberResult::Proposal("prop2".into())),
+        ];
+        assert_eq!(
+            collect(results),
+            Proposals::Ready(vec![
+                (1, "prop1".into()),
+                (2, "prop2".into()),
+                (3, "prop3".into()),
+            ])
+        );
+    }
+
+    #[test]
+    fn collect_any_cancelled_is_cancelled() {
+        let results = vec![
+            (1, MemberResult::Proposal("prop1".into())),
+            (2, MemberResult::Cancelled),
+            (3, MemberResult::Proposal("prop3".into())),
+        ];
+        assert_eq!(collect(results), Proposals::Cancelled);
+    }
+
+    #[test]
+    fn collect_all_cancelled_is_cancelled() {
+        let results = vec![(1, MemberResult::Cancelled), (2, MemberResult::Cancelled)];
+        assert_eq!(collect(results), Proposals::Cancelled);
+    }
+
+    #[test]
+    fn collect_cancelled_and_failed_is_cancelled() {
+        let results = vec![(1, MemberResult::Cancelled), (2, MemberResult::Failed)];
+        assert_eq!(collect(results), Proposals::Cancelled);
     }
 }

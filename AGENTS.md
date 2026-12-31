@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Before pushing any commit, every CI gate must pass locally on this machine. CI (`.github/workflows/ci.yml`) runs the same gates on both the pinned stable toolchain (`rust-toolchain.toml`, currently 1.98.1) and the MSRV toolchain (1.96, the `rust-version` in `Cargo.toml`), so local validation must cover both. Run all commands from the repository root.
+Before pushing any commit, every CI gate must pass locally on this machine. CI (`.github/workflows/ci.yml`) runs the same gates on both the pinned stable toolchain (`rust-toolchain.toml`, currently 1.101.0) and the MSRV toolchain (1.96, the `rust-version` in `Cargo.toml`), so local validation must cover both. Run all commands from the repository root.
 
 ## Format gate
 

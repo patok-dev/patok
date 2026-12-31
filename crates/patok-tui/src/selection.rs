@@ -345,9 +345,14 @@ pub(crate) fn extract(pane: &Pane, from: Pos, to: Pos) -> String {
         return String::new();
     }
     let mut slices: Vec<String> = Vec::new();
-    for index in first..=last {
+    for (index, line) in pane
+        .lines
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(last - first + 1)
+    {
         let line_no = evicted + index;
-        let line = &pane.lines[index];
         let line_parts = parts(line);
         let line_runs = part_runs(line);
         let first_part = if line_no == from.line { from.part } else { 0 };
