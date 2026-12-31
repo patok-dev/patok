@@ -676,4 +676,20 @@ mod tests {
         exit(&mut out, &mut app, &mut printer, HeadlessOutcome::Completed);
         assert_eq!(String::from_utf8_lossy(&out), "done\nstopping\n[2] tail\n");
     }
+
+    /// T29.3: the engine's waiting line is printed by headless output
+    /// (SPEC section 7), unlabelled like every orchestrator-origin line.
+    #[test]
+    fn the_waiting_line_is_printed() {
+        let mut app = app_with_one_task();
+        let mut out = Vec::new();
+        let mut printer = Printer::default();
+        app.apply(EngineEvent::AwaitingMembers { count: 2 });
+        printer.drain(&mut out, &app).unwrap();
+        printer.finish(&mut out).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "Waiting for 2 sub-agents to finish…\n"
+        );
+    }
 }

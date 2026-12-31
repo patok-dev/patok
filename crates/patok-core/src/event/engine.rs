@@ -108,6 +108,15 @@ pub enum EngineEvent {
         member: u32,
         outcome: SessionOutcome,
     },
+    /// The members of a multi-agent step have been announced and the engine
+    /// waits for them (T29.3, SPEC section 7): emitted once per fan-out,
+    /// after the members' started lines, with the member count. Maps to one
+    /// status line in the main output stream, headless output and
+    /// `orchestrator.log`; never shown on the agent member tabs. Never
+    /// emitted for a single-agent step.
+    AwaitingMembers {
+        count: u32,
+    },
     /// The task list as read from disk after the engine changed it.
     TasksChanged {
         tasks: Vec<Task>,
@@ -193,6 +202,7 @@ impl EngineEvent {
             Self::AgentStarted { .. } => "agent_started",
             Self::AgentFinished { .. } => "agent_finished",
             Self::MemberFinished { .. } => "member_finished",
+            Self::AwaitingMembers { .. } => "awaiting_members",
             Self::TasksChanged { .. } => "tasks_changed",
             Self::PlanningChanged { .. } => "planning_changed",
             Self::DiscoveryChanged { .. } => "discovery_changed",
@@ -379,6 +389,19 @@ mod tests {
         let json = String::from_utf8(event.to_payload()).unwrap();
         assert!(json.contains(r#""kind":"member_finished""#), "{json}");
         assert!(json.contains(r#""member":2"#), "{json}");
+    }
+
+    #[test]
+    fn awaiting_members_round_trips_with_kind() {
+        let event = EngineEvent::AwaitingMembers { count: 3 };
+        assert_eq!(event.kind(), "awaiting_members");
+        assert_eq!(
+            EngineEvent::from_payload(&event.to_payload()).unwrap(),
+            event
+        );
+        let json = String::from_utf8(event.to_payload()).unwrap();
+        assert!(json.contains(r#""kind":"awaiting_members""#), "{json}");
+        assert!(json.contains(r#""count":3"#), "{json}");
     }
 
     #[test]

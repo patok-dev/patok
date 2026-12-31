@@ -268,6 +268,15 @@ impl SessionContext {
             .emit(EngineEvent::MemberFinished { member, outcome });
     }
 
+    /// Emits the waiting line once a multi-agent step's members are
+    /// announced (T29.3, SPEC section 7): one status line in the main
+    /// output stream, headless output and `orchestrator.log`, never on the
+    /// agent member tabs. `count` is the fan-out's member count. Never
+    /// called for a single-agent step.
+    pub(crate) fn awaiting_members(&self, count: u32) {
+        self.engine().emit(EngineEvent::AwaitingMembers { count });
+    }
+
     /// One stage-tile update followed by the rail refresh -- the single
     /// update path every tile change goes through.
     pub(crate) fn update_tiles(&self, update: impl FnOnce(&mut Tiles)) {

@@ -185,6 +185,11 @@ fn sort_key(slot: AgentSlot) -> u32 {
 
 /// Folds one engine event into the tab state.
 pub(crate) fn update_tabs(tabs: &mut Option<AgentTabs>, event: &EngineEvent) {
+    // T29.3: the waiting line is a main-stream status line; it never
+    // reaches a member tab, so the event folds into nothing here.
+    if matches!(event, EngineEvent::AwaitingMembers { .. }) {
+        return;
+    }
     match event {
         EngineEvent::TaskStarted { .. } | EngineEvent::AgentStarted { slot: None, .. } => {
             *tabs = None;

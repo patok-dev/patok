@@ -600,3 +600,61 @@ async fn test_history_slotted_prompts_stay_with_their_agent() {
     // Agent 1's prompt does not appear after agent 2's started line.
     assert_ne!(lines[started2 + 1], "[1] alpha prompt");
 }
+
+/// T29.3: the engine's waiting line lands in output.log and orchestrator.log
+/// (it is an Orchestrator-origin status line), and in events.jsonl.
+#[tokio::test]
+async fn test_history_files_carry_the_waiting_line() {
+    use patok_core::event::EngineEvent;
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let root = temp_dir.path();
+
+    let session_dir = root.join("2024-01-15/12-30-45");
+    fs::create_dir_all(&session_dir).unwrap();
+    let task_dir = session_dir.join("1705315845000-task-1");
+    fs::create_dir_all(&task_dir).unwrap();
+
+    let (writer, sender) = HistoryWriter::with_channel();
+    tokio::spawn(writer.run());
+
+    sender
+        .send(HistoryMsg::SessionOpen {
+            path: session_dir.clone(),
+        })
+        .unwrap();
+    sender
+        .send(HistoryMsg::TaskOpen {
+            path: task_dir.clone(),
+        })
+        .unwrap();
+
+    sender
+        .send(HistoryMsg::Event(EngineEvent::AwaitingMembers { count: 2 }))
+        .unwrap();
+
+    sender.send(HistoryMsg::TaskClose).unwrap();
+    sender.send(HistoryMsg::SessionClose).unwrap();
+
+    tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+
+    let waiting = "Waiting for 2 sub-agents to finish…";
+
+    let output_content = fs::read_to_string(task_dir.join("output.log")).unwrap();
+    assert!(
+        output_content.contains(waiting),
+        "output.log has the waiting line: {output_content}"
+    );
+
+    let orchestrator_content = fs::read_to_string(task_dir.join("orchestrator.log")).unwrap();
+    assert!(
+        orchestrator_content.contains(waiting),
+        "orchestrator.log has the waiting line: {orchestrator_content}"
+    );
+
+    let events_content = fs::read_to_string(task_dir.join("events.jsonl")).unwrap();
+    assert!(
+        events_content.contains("\"kind\":\"awaiting_members\""),
+        "events.jsonl carries the event: {events_content}"
+    );
+}

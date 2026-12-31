@@ -202,6 +202,10 @@ impl App {
             // A member's outcome feeds the tab state (update_tabs), not the
             // run state or the pane (T29.1).
             EngineEvent::MemberFinished { .. } => {}
+            // The waiting line is a main-stream status line the shared
+            // mapping produces; it feeds no run state and no member tab
+            // (T29.3).
+            EngineEvent::AwaitingMembers { .. } => {}
         }
         // Use Pane::apply which handles per-slot buffering and labelling
         self.run.output.apply(out);

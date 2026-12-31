@@ -493,6 +493,16 @@ pub fn event_lines(event: &EngineEvent, open: bool) -> EventLines {
             result.slot = *slot;
             result
         }
+        // T29.3 (SPEC section 7): once a multi-agent step's members are
+        // announced, one status line tells the main stream how many
+        // sub-agents the engine waits for. Orchestrator-origin and
+        // slot-less, so it reaches the main stream, headless output and
+        // `orchestrator.log`; the member tabs filter it out.
+        EngineEvent::AwaitingMembers { count } => line(
+            LineOrigin::Orchestrator,
+            LineKind::Status,
+            format!("Waiting for {count} sub-agents to finish…"),
+        ),
         // The run-state events add no lines: phase, flags, the active agent,
         // the task list and the pipeline rail live in the caller's state.
         EngineEvent::PhaseChanged { .. }
@@ -1308,6 +1318,29 @@ mod tests {
         };
         assert_eq!(event_lines(&event, true), no_lines(true));
         assert_eq!(event_lines(&event, false), no_lines(false));
+    }
+
+    /// T29.3: `AwaitingMembers` maps to one Orchestrator-origin, slot-less
+    /// status line, so the main stream, headless output and
+    /// `orchestrator.log` show it and the member tabs can filter it out.
+    #[test]
+    fn awaiting_members_makes_one_orchestrator_status_line() {
+        let event = EngineEvent::AwaitingMembers { count: 3 };
+        let out = event_lines(&event, true);
+        assert_eq!(
+            out,
+            one(
+                LineKind::Status,
+                LineOrigin::Orchestrator,
+                "Waiting for 3 sub-agents to finish…"
+            )
+        );
+        assert_eq!(out.slot, None);
+        // The main-stream filter keeps the slot-less line unchanged.
+        assert_eq!(
+            event_lines(&event, false).for_main_stream(false),
+            event_lines(&event, false)
+        );
     }
 
     /// T12.1: a Pane fed two slotted AgentStarted events keeps each prompt

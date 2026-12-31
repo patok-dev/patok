@@ -9048,3 +9048,57 @@ fn agent_tabs_show_each_agents_own_prompt_after_its_started_line() {
         }
     }
 }
+
+/// T29.3: the engine's waiting line shows in the main output stream and on
+/// no agent member tab (SPEC section 7).
+#[test]
+fn the_waiting_line_shows_in_the_main_stream_and_on_no_member_tab() {
+    let one = AgentSlot::Agent(1);
+    let two = AgentSlot::Agent(2);
+    let mut app = app();
+    app.apply(EngineEvent::DiscoveryChanged { discovering: true });
+    app.apply(started("claude", None, one));
+    app.apply(started("vibe", None, two));
+    app.apply(EngineEvent::AwaitingMembers { count: 2 });
+
+    // The main stream holds the line.
+    let main_lines: Vec<&str> = app
+        .run
+        .output
+        .lines
+        .iter()
+        .map(|l| l.text.as_str())
+        .collect();
+    assert!(
+        main_lines.contains(&"Waiting for 2 sub-agents to finish…"),
+        "the main stream shows the waiting line: {main_lines:?}"
+    );
+
+    // No member tab holds it.
+    let tabs = app.run.tabs.as_ref().expect("two agents make tabs");
+    for tab in &tabs.tabs {
+        let tab_lines: Vec<&str> = tab.pane.lines.iter().map(|l| l.text.as_str()).collect();
+        assert!(
+            !tab_lines.iter().any(|l| l.contains("Waiting for")),
+            "tab {:?} must not show the waiting line: {tab_lines:?}",
+            tab.slot
+        );
+    }
+
+    // The frame renders the line while the orchestrator tab (the main
+    // stream) is selected.
+    let screen = draw(&app, 80, 14);
+    assert!(
+        screen.contains("Waiting for 2 sub-agents to finish…"),
+        "{screen}"
+    );
+
+    // A member tab selected shows its own output without the line.
+    press(&mut app, KeyCode::Right);
+    assert_eq!(app.run.tabs.as_ref().unwrap().selected, one);
+    let screen = draw(&app, 80, 14);
+    assert!(
+        !screen.contains("Waiting for"),
+        "a member tab never shows the waiting line: {screen}"
+    );
+}

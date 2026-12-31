@@ -367,6 +367,9 @@ impl<'a> ReviewStep<'a> {
                 );
                 let start_instants =
                     announce_members(ctx, AgentRole::Reviewer, members, &announced_prompt).await;
+                // T29.3: the reviewer members are announced, so the main
+                // stream gets one waiting line with the member count.
+                ctx.awaiting_members(members.len() as u32);
 
                 let mut futures = Vec::new();
                 for (i, member) in members.iter().enumerate() {

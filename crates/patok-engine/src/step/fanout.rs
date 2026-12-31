@@ -200,6 +200,13 @@ pub(crate) async fn run_proposals(
     agent: &impl crate::agents::Agent,
     config: ProposalConfig,
 ) -> Proposals {
+    // T29.3: the members are announced (here or by the caller, which for
+    // queue creation announced member 1 earlier), so the main stream gets
+    // one waiting line with the full member count. Every caller reaches
+    // this only with two or more members, so a single-agent step never
+    // emits it.
+    ctx.awaiting_members(members.len() as u32);
+
     let sequence = AtomicU32::new(ctx.next_sequence_number());
 
     // Run all members in parallel

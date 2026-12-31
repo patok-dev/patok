@@ -5532,6 +5532,156 @@ async fn a_cancelled_review_reports_the_member_cancelled() {
     );
 }
 
+/// The AwaitingMembers events of a run, as (position, count) pairs.
+fn waiting_lines(events: &[EngineEvent]) -> Vec<(usize, u32)> {
+    events
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| match e {
+            EngineEvent::AwaitingMembers { count } => Some((i, *count)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The position of the last member-slot AgentStarted, if any.
+fn last_member_start(events: &[EngineEvent]) -> Option<usize> {
+    events.iter().rposition(|e| {
+        matches!(
+            e,
+            EngineEvent::AgentStarted {
+                slot: Some(AgentSlot::Agent(_)),
+                ..
+            }
+        )
+    })
+}
+
+/// T29.3: a multi-agent review emits exactly one waiting line, after the
+/// members' started lines, with the member count (SPEC section 7).
+#[tokio::test]
+async fn multi_agent_review_emits_one_waiting_line_after_the_member_starts() {
+    let fixture = Fixture::new("- [ ] T1.1: add the greeting file\n");
+    let claude = MockProvider::per_session(vec![
+        builder_with_claims("greeting.txt", "hello\n", "none"),
+        review_pass(),
+        // The orchestrator review.
+        review_pass(),
+    ]);
+    let codex = MockProvider::per_session(vec![review_pass()]);
+    let engine = fixture.engine_multi_agent_review(claude.clone(), codex.clone(), false);
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    let events = collect_until(&mut attachment.events, is_phase_startup).await;
+
+    let waiting = waiting_lines(&events);
+    assert_eq!(
+        waiting.len(),
+        1,
+        "exactly one waiting line per fan-out: {events:#?}"
+    );
+    assert_eq!(waiting[0].1, 2, "the member count: {events:#?}");
+    let last_start = last_member_start(&events).expect("the members were announced");
+    assert!(
+        waiting[0].0 > last_start,
+        "the waiting line comes after the member starts: {events:#?}"
+    );
+}
+
+/// T29.3: a multi-agent discovery round emits exactly one waiting line with
+/// the member count, after the members' started lines.
+#[tokio::test]
+async fn multi_agent_discovery_emits_one_waiting_line_with_the_member_count() {
+    let fixture = Fixture::new(TASKS);
+    // Every session replays this one script: the proposers return non-blank
+    // text so the orchestrator runs, and the orchestrator appends nothing.
+    let provider = MockProvider::new(vec![Step::Event(AgentEvent::Result {
+        text: "- [ ] D2.1: x".into(),
+    })]);
+    let engine = fixture.engine_configured(
+        provider.clone(),
+        "discovery_extra_agents = [{ provider = \"codex\" }]\n",
+    );
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_discovery().unwrap();
+    let events = collect_until(&mut attachment.events, |e| {
+        matches!(e, EngineEvent::DiscoveryChanged { discovering: false })
+    })
+    .await;
+
+    let waiting = waiting_lines(&events);
+    assert_eq!(
+        waiting.len(),
+        1,
+        "exactly one waiting line per fan-out: {events:#?}"
+    );
+    assert_eq!(waiting[0].1, 2, "the member count: {events:#?}");
+    let last_start = last_member_start(&events).expect("the members were announced");
+    assert!(
+        waiting[0].0 > last_start,
+        "the waiting line comes after the member starts: {events:#?}"
+    );
+}
+
+/// T29.3: a multi-agent queue-creation run counts every member, including
+/// member 1, which the command announced before the fan-out.
+#[tokio::test]
+async fn multi_agent_queue_creation_counts_the_command_announced_member() {
+    let fixture = Fixture::new(TASKS);
+    // Every session replays this one script: the proposers return non-blank
+    // text so the orchestrator runs.
+    let provider = MockProvider::new(vec![Step::Event(AgentEvent::Result {
+        text: "1. What does the project build?\nIt builds the greeting file.".into(),
+    })]);
+    let engine = fixture.engine_configured(
+        provider.clone(),
+        "research_extra_agents = [{ provider = \"codex\" }]\n",
+    );
+    let mut attachment = engine.attach().unwrap();
+
+    engine
+        .start_queue_creation(QueueCreation::Bootstrap)
+        .unwrap();
+    let events = collect_until(&mut attachment.events, planning_finished).await;
+
+    let waiting = waiting_lines(&events);
+    assert_eq!(
+        waiting.len(),
+        1,
+        "exactly one waiting line per fan-out: {events:#?}"
+    );
+    // Member 1 was announced by the command, announce_members saw only
+    // members[1..], and the count still covers both.
+    assert_eq!(waiting[0].1, 2, "the count includes member 1: {events:#?}");
+    let last_start = last_member_start(&events).expect("the members were announced");
+    assert!(
+        waiting[0].0 > last_start,
+        "the waiting line comes after the member starts: {events:#?}"
+    );
+}
+
+/// T29.3: a single-agent step emits no waiting line at all.
+#[tokio::test]
+async fn a_single_agent_step_emits_no_waiting_line() {
+    let fixture = Fixture::new("- [ ] T1.1: add the greeting file\n");
+    let provider = MockProvider::per_session(vec![
+        builder_with_claims("greeting.txt", "hello\n", "none"),
+        review_pass(),
+    ]);
+    let engine = fixture.engine_configured(provider.clone(), "skip_review_for_simple = false\n");
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    let events = collect_until(&mut attachment.events, is_phase_startup).await;
+
+    assert!(
+        waiting_lines(&events).is_empty(),
+        "a single-agent step emits no waiting line: {events:#?}"
+    );
+}
+
 // ============================================================================
 // Group review scope: every covered task, its claims and every plan (T11.3)
 // ============================================================================

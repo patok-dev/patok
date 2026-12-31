@@ -466,7 +466,10 @@ The `orchestrator` tab is the main output stream itself: the earlier history
 continues there, followed by the orchestrator's output without an
 `[orchestrator]` prefix. An agent's own output -- prompt, text, tool lines --
 shows only on that agent's tab, not as `[n]` lines in the main stream; the
-agent started and finished lines stay in the main stream. Every fan-out gets
+agent started and finished lines stay in the main stream. Once the members
+are announced, the engine emits one status line to the main stream,
+`Waiting for N sub-agents to finish…`; it is not repeated on the agent tabs,
+and headless output and `orchestrator.log` show it too. Every fan-out gets
 fresh tabs, also for the same role with the same providers and also after a
 fan-out in which all agents failed.
 
