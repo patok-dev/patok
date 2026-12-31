@@ -427,6 +427,16 @@ mod tests {
     }
 
     #[test]
+    fn description_hash_of_hello_is_pinned() {
+        // sha256("hello"), pinned so a digest-altering dependency upgrade fails here.
+        let task = &parse("- [ ] T1.1: hello\n")[0];
+        assert_eq!(
+            task.description_hash(),
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        );
+    }
+
+    #[test]
     fn mark_done_by_line_preserves_everything_else() {
         let tasks = parse(FILE);
         let out = mark_done(FILE, &tasks[1]).unwrap();
