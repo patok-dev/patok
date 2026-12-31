@@ -325,7 +325,11 @@ fn snap_range(runs: &[String], start: usize, end: usize) -> (usize, usize) {
 /// The text between two content positions, read from the pane itself: parts
 /// and lines join with `\n`, wrapped rows never appear (a part is sliced, not
 /// the screen rows), and every resulting line -- including the ones an
-/// embedded `\n` splits a part into -- is `trim_end`ed. A start line that has
+/// embedded `\n` splits a part into -- is `trim_end`ed. Before the trim,
+/// every control character except `\n` and `\t` is dropped (R23.4): ratatui
+/// never draws them, the pane text comes from untrusted agent, tool and
+/// stderr output, and a pasted ESC or CR would be hidden terminal input.
+/// Tabs are kept even though they are not drawn. A start line that has
 /// been evicted clamps to the oldest line; an end line that has been evicted
 /// leaves nothing. The slice snaps outward to whole grapheme clusters
 /// ([`snap_range`]).
@@ -370,9 +374,12 @@ pub(crate) fn extract(pane: &Pane, from: Pos, to: Pos) -> String {
             slices.push(part.chars().skip(start).take(end - start).collect());
         }
     }
-    slices
+    let text: String = slices
         .join("\n")
-        .split('\n')
+        .chars()
+        .filter(|&c| matches!(c, '\n' | '\t') || !c.is_control())
+        .collect();
+    text.split('\n')
         .map(str::trim_end)
         .collect::<Vec<_>>()
         .join("\n")

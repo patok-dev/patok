@@ -27,8 +27,10 @@ pub(crate) fn wrap_chunks(
 /// and the width `ratatui::buffer::CellWidth` reports for the cluster.
 /// A cluster containing a control char gets width 0 -- ratatui filters such
 /// clusters out entirely, so they occupy no columns -- but the cluster stays
-/// in the text so copying never drops it. The control check comes first:
-/// `cell_width` debug-asserts on a lone ASCII control char.
+/// in the text so the char offsets are unaffected; `selection::extract`
+/// drops the control chars (except `\n` and `\t`) from the copy. The control
+/// check comes first: `cell_width` debug-asserts on a lone ASCII control
+/// char.
 pub(crate) fn clusters(text: &str) -> impl Iterator<Item = (&str, u16)> + '_ {
     text.graphemes(true).map(|cluster| {
         let width = if cluster.contains(char::is_control) {

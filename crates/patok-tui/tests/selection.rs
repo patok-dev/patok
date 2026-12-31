@@ -600,6 +600,29 @@ fn a_wrap_moves_a_wide_cluster_whole_to_the_next_row() {
     assert_eq!(up(&mut app, 3, 3), Action::Copy(line));
 }
 
+/// R23.4: the copy drops every control char but newline and tab -- ratatui
+/// draws none of them, and a pasted ESC or CR would be hidden terminal input.
+/// The printable remainder of an escape sequence stays, as drawn.
+#[test]
+fn a_copy_drops_control_characters_except_newline_and_tab() {
+    let mut app = app();
+    app.focus = FrameFocus::Output;
+    delta(
+        &mut app,
+        "a\u{1b}[201~b\u{8}c\u{7}d\re\u{9b}f\u{7f}g\th \u{1b}\nnext\r\nlast\n",
+    );
+    let buffer = draw_buffer_of(&app, 40, 24);
+    let (x, y) = find(&buffer, "a[201~");
+    let (lx, ly) = find(&buffer, "last");
+
+    down(&mut app, x, y);
+    drag(&mut app, lx + 20, ly);
+    assert_eq!(
+        up(&mut app, lx + 20, ly),
+        Action::Copy("a[201~bcdefg\th\nnext\nlast".into())
+    );
+}
+
 #[test]
 fn an_open_modal_swallows_the_drag() {
     let mut app = app();
