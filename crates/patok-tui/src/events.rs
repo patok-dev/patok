@@ -37,6 +37,25 @@ impl App {
             MainStream::Labelled => out,
         };
 
+        // T31.1: the output line limit applies live to the main pane and every
+        // tab pane, before this event's lines are folded in, so the change's
+        // own notice lands under the new limit. The labelled stream keeps its
+        // default scratch buffer.
+        if let EngineEvent::ConfigChanged {
+            field,
+            value: SettingValue::Uint(limit),
+            ..
+        } = &event
+            && field == "output_line_limit"
+            && self.main_stream == MainStream::Shell
+        {
+            let limit = usize::try_from(*limit).unwrap_or(usize::MAX);
+            self.run.output.set_limit(limit);
+            if let Some(tabs) = self.run.tabs.as_mut() {
+                tabs.set_line_limit(limit);
+            }
+        }
+
         // Update tabs before the existing match consumes the event. A scroll
         // position belongs to the pane it was made in (T29.1): it resets only
         // when the shown member pane changes, so tabs appearing or going
@@ -179,20 +198,6 @@ impl App {
                     "builder_model" => {
                         self.run.config_model = value.to_string();
                         self.run.model = self.run.config_model.clone();
-                    }
-                    // T31.1: the output line limit applies live to the main
-                    // pane and every tab pane; the labelled stream keeps its
-                    // default scratch buffer.
-                    "output_line_limit" => {
-                        if self.main_stream == MainStream::Shell
-                            && let SettingValue::Uint(limit) = value
-                        {
-                            let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-                            self.run.output.set_limit(limit);
-                            if let Some(tabs) = self.run.tabs.as_mut() {
-                                tabs.set_line_limit(limit);
-                            }
-                        }
                     }
                     _ => {}
                 }
@@ -704,6 +709,48 @@ mod tests {
         assert_eq!(
             tab_texts(&app, 1),
             ["m5", "Setting `output_line_limit` changed to `2`"]
+        );
+    }
+
+    /// R31.2: raising `output_line_limit` live takes effect before the
+    /// change's own notice line lands, so full panes lose no line.
+    #[test]
+    fn a_live_line_limit_raise_keeps_every_line_of_full_panes() {
+        let mut app = App::new(
+            snapshot_with(
+                BTreeMap::from([("output_line_limit".to_string(), SettingValue::Uint(3))]),
+                vec![],
+            ),
+            "0.1.0".into(),
+        );
+        for i in 1..=3 {
+            app.apply(notice(&format!("line {i}")));
+        }
+        app.apply(member_started(1));
+        for text in ["m1", "m2", "m3"] {
+            app.apply(member_text(1, text));
+        }
+        assert_eq!(tab_texts(&app, 1), ["m1", "m2", "m3"]);
+
+        app.apply(limit_changed(5));
+        assert_eq!(app.run.output.limit(), 5);
+        assert_eq!(
+            main_texts(&app),
+            [
+                "line 2",
+                "line 3",
+                "Research 1 started (mock)",
+                "Setting `output_line_limit` changed to `5`"
+            ]
+        );
+        assert_eq!(
+            tab_texts(&app, 1),
+            [
+                "m1",
+                "m2",
+                "m3",
+                "Setting `output_line_limit` changed to `5`"
+            ]
         );
     }
 
