@@ -47,6 +47,7 @@ tonic-prost-build = "0.14"
 tower = "0.5"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+unicode-segmentation = "1"
 vt100 = "0.16"
 protoc-bin-vendored = "3"
 schemars = { version = "1", features = ["derive"] }

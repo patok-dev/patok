@@ -477,6 +477,129 @@ fn a_cjk_selection_maps_columns_by_display_width() {
     assert_eq!(up(&mut app, x + 5, y), Action::Copy("CD".into()));
 }
 
+/// T23.3: an app whose output line mixes the emoji cluster kinds that broke
+/// the per-char column map: ⚠️ (a presentation sequence, drawn 2 columns,
+/// 2 chars), 👍🏽 (a modifier sequence, drawn 2, 2 chars) and 👨‍👩‍👧 (a ZWJ
+/// sequence, drawn 2, 5 chars).
+fn emoji_app() -> App {
+    let mut app = app();
+    app.focus = FrameFocus::Output;
+    delta(&mut app, "⚠️ab 👍🏽cd 👨‍👩‍👧ef\n");
+    app
+}
+
+/// T23.3: hit testing, highlighting and extraction work on whole grapheme
+/// clusters at the display widths ratatui draws. The line's columns are
+/// ⚠️ 0-1, a 2, b 3, space 4, 👍🏽 5-6, c 7, d 8, space 9, 👨‍👩‍👧 10-11,
+/// e 12, f 13, with the text origin at (1, 2); cells are addressed by
+/// column offset because the wide clusters leave unset trailing cells that
+/// `find` cannot match. Each drag gets a fresh app so the previous case's
+/// "Copied" message never moves the text under the next one.
+#[test]
+fn a_selection_maps_emoji_by_grapheme_clusters() {
+    // A drag over the columns of "ab" copies "ab" and highlights exactly
+    // those two cells, not their neighbours.
+    let mut app = emoji_app();
+    let buffer = draw_buffer_of(&app, 40, 24);
+    assert_eq!(buffer[(3, 2)].symbol(), "a");
+    assert_eq!(buffer[(8, 2)].symbol(), "c");
+    assert_eq!(buffer[(13, 2)].symbol(), "e");
+    assert_eq!(down(&mut app, 3, 2), Action::None);
+    assert_eq!(drag(&mut app, 4, 2), Action::None);
+    let buffer = draw_buffer_of(&app, 40, 24);
+    for (x, symbol) in [(3u16, "a"), (4, "b")] {
+        let cell = &buffer[(x, 2)];
+        assert_eq!(cell.symbol(), symbol);
+        assert!(
+            cell.modifier.contains(Modifier::REVERSED),
+            "the copied cell ({x}, 2) is highlighted"
+        );
+    }
+    for x in [2u16, 5] {
+        assert!(
+            !buffer[(x, 2)].modifier.contains(Modifier::REVERSED),
+            "the neighbour cell ({x}, 2) is not highlighted"
+        );
+    }
+    assert_eq!(up(&mut app, 4, 2), Action::Copy("ab".into()));
+
+    // The same over the columns of "cd" and of "ef".
+    let mut app = emoji_app();
+    draw_buffer_of(&app, 40, 24);
+    down(&mut app, 8, 2);
+    drag(&mut app, 9, 2);
+    assert_eq!(up(&mut app, 9, 2), Action::Copy("cd".into()));
+    let mut app = emoji_app();
+    draw_buffer_of(&app, 40, 24);
+    down(&mut app, 13, 2);
+    drag(&mut app, 14, 2);
+    assert_eq!(up(&mut app, 14, 2), Action::Copy("ef".into()));
+
+    // Either column of a wide cluster hits it: a drag from the second
+    // column of 👍🏽 to c copies the whole cluster plus the c.
+    let mut app = emoji_app();
+    draw_buffer_of(&app, 40, 24);
+    down(&mut app, 7, 2);
+    drag(&mut app, 8, 2);
+    assert_eq!(up(&mut app, 8, 2), Action::Copy("👍🏽c".into()));
+}
+
+/// T23.3: a selection ending on a decomposed accented letter keeps its
+/// combining mark -- the whole cluster, not the base char, is the unit.
+#[test]
+fn a_selection_ending_on_a_decomposed_letter_keeps_its_combining_mark() {
+    let mut app = app();
+    app.focus = FrameFocus::Output;
+    delta(&mut app, "cafe\u{301} ok\n");
+    let buffer = draw_buffer_of(&app, 40, 24);
+    // Columns: c 0, a 1, f 2, e + combining acute 3, space 4, o 5, k 6,
+    // with the text origin at (1, 2).
+    assert_eq!(find(&buffer, "caf"), (1, 2));
+    assert_eq!(buffer[(4, 2)].symbol(), "e\u{301}");
+
+    // A drag over columns 0-3 ends on the accented cluster: the copy keeps
+    // the combining mark the per-char walk used to drop.
+    assert_eq!(down(&mut app, 1, 2), Action::None);
+    assert_eq!(drag(&mut app, 4, 2), Action::None);
+    let buffer = draw_buffer_of(&app, 40, 24);
+    for x in 1u16..=4 {
+        assert!(
+            buffer[(x, 2)].modifier.contains(Modifier::REVERSED),
+            "the copied cell ({x}, 2) is highlighted"
+        );
+    }
+    assert!(!buffer[(5, 2)].modifier.contains(Modifier::REVERSED));
+    assert_eq!(up(&mut app, 4, 2), Action::Copy("cafe\u{301}".into()));
+}
+
+/// T23.3: wrapping is by display columns over whole clusters, so a wide
+/// cluster that no longer fits moves whole to the next row instead of
+/// splitting across rows or overflowing the row, and a selection across
+/// the break copies the full original line.
+#[test]
+fn a_wrap_moves_a_wide_cluster_whole_to_the_next_row() {
+    let mut app = app();
+    app.focus = FrameFocus::Output;
+    let line = format!("{}⚠️z", "x".repeat(37));
+    delta(&mut app, &format!("{line}\n"));
+    let buffer = draw_buffer_of(&app, 40, 24);
+    // The text rect is 38 columns: the 37 x's fill the first row's columns
+    // 0-36, and the two-column ⚠️ moves whole to the second row, followed
+    // by the z. Unset cells (the unfilled column, the emoji's trailing
+    // column) read as a space.
+    assert_eq!(buffer[(37, 2)].symbol(), "x");
+    assert_eq!(buffer[(38, 2)].symbol(), " ");
+    assert_eq!(buffer[(1, 3)].symbol(), "⚠️");
+    assert_eq!(buffer[(2, 3)].symbol(), " ");
+    assert_eq!(buffer[(3, 3)].symbol(), "z");
+
+    // Selecting from the first x across the break to the z copies the
+    // whole line: the wrap is invisible to the extraction.
+    assert_eq!(down(&mut app, 1, 2), Action::None);
+    assert_eq!(drag(&mut app, 3, 3), Action::None);
+    assert_eq!(up(&mut app, 3, 3), Action::Copy(line));
+}
+
 #[test]
 fn an_open_modal_swallows_the_drag() {
     let mut app = app();

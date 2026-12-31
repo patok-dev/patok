@@ -4,15 +4,19 @@
 //! -- the absolute line number, the logical row inside that line and the
 //! char offset inside the row -- so none of it depends on the frame width,
 //! the scroll or newly appended output: a selection keeps pointing at the
-//! same text while the view moves around it.
+//! same text while the view moves around it. T23.3: the offsets fall on
+//! grapheme-cluster boundaries and the columns are the display widths
+//! ratatui draws, so emoji, wide and combining characters hit, highlight
+//! and copy as whole clusters.
 
 use patok_core::event::AgentSlot;
 use patok_core::output::{LineKind, OutLine, Pane};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
-use ratatui::text::Span as TextSpan;
+use ratatui::text::Line;
 
+use crate::geom::clusters;
 use crate::markdown::markdown_lines;
 use crate::view::FrameFocus;
 
@@ -29,7 +33,8 @@ pub(crate) struct Pos {
     /// The logical row inside the line: a plain line has one part, its whole
     /// text; a Thinking line has one part per rendered markdown row.
     pub part: usize,
-    /// The char offset inside the part.
+    /// The char offset inside the part; T23.3: it only falls on grapheme
+    /// cluster boundaries, so a position always covers whole clusters.
     pub ch: usize,
 }
 
@@ -41,8 +46,18 @@ pub(crate) struct Span {
     pub to: Pos,
 }
 
+/// One grapheme cluster of a visible row (T23.3): how many chars of the part
+/// it covers and the display columns ratatui draws it at.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Glyph {
+    /// The chars of the part this cluster covers.
+    pub chars: usize,
+    /// The display columns ratatui draws the cluster at.
+    pub width: u16,
+}
+
 /// One visible row of the output text at the last render: where its content
-/// lives and the slice of the part actually on screen.
+/// lives and the grapheme clusters actually on screen (T23.3).
 #[derive(Clone, Debug)]
 pub(crate) struct RowRef {
     /// The absolute line number.
@@ -51,17 +66,23 @@ pub(crate) struct RowRef {
     pub part: usize,
     /// The char offset inside the part where this visual row begins.
     pub start: usize,
-    /// The visible slice: `width` chars of the part from `start`.
-    pub text: String,
+    /// The row's clusters, one [`Glyph`] per grapheme cluster.
+    pub glyphs: Vec<Glyph>,
 }
 
 impl RowRef {
-    /// The half-open span under the column: the pointed char as
-    /// `(ch, ch + 1)`, or `(end, end)` past the text's last column.
+    /// The chars of the part this row covers.
+    fn chars(&self) -> usize {
+        self.glyphs.iter().map(|glyph| glyph.chars).sum()
+    }
+
+    /// The half-open span under the column: the pointed cluster as
+    /// `(cluster start, cluster start + chars)` -- either column of a wide
+    /// cluster hits it -- or `(end, end)` past the text's last column.
     fn hit(&self, col: u16, width: u16) -> Span {
-        for (offset, (start, end)) in column_walk(&self.text, width).iter().enumerate() {
-            if col >= *start && col < *end {
-                let ch = self.start + offset;
+        let mut ch = self.start;
+        for (glyph, (start, end)) in self.glyphs.iter().zip(column_walk(&self.glyphs, width)) {
+            if col >= start && col < end {
                 let from = Pos {
                     line: self.line,
                     part: self.part,
@@ -69,9 +90,13 @@ impl RowRef {
                 };
                 return Span {
                     from,
-                    to: Pos { ch: ch + 1, ..from },
+                    to: Pos {
+                        ch: ch + glyph.chars,
+                        ..from
+                    },
                 };
             }
+            ch += glyph.chars;
         }
         self.end_span()
     }
@@ -81,7 +106,7 @@ impl RowRef {
         let pos = Pos {
             line: self.line,
             part: self.part,
-            ch: self.start + self.text.chars().count(),
+            ch: self.start + self.chars(),
         };
         Span { from: pos, to: pos }
     }
@@ -162,34 +187,59 @@ pub(crate) struct SelectionState {
     pub selection: Option<Selection>,
 }
 
-/// The logical rows (parts) of one output line, shared by the row refs and
-/// the extraction: a plain line is one part, its whole text; a Thinking line
-/// is one part per rendered markdown row, markers stripped.
-pub(crate) fn parts(line: &OutLine) -> Vec<String> {
+/// The styled runs of one rendered line (T23.3): adjacent spans of equal
+/// style merged into one run. ratatui segments grapheme clusters per span
+/// and never joins a cluster across spans, and the output renderer
+/// re-merges equal-style neighbours into one span, so the runs are the
+/// segmentation units drawing, hit testing and extraction must agree on.
+pub(crate) fn merge_runs(line: &Line<'_>) -> Vec<(Style, String)> {
+    let mut runs: Vec<(Style, String)> = Vec::new();
+    for span in &line.spans {
+        match runs.last_mut() {
+            Some((style, text)) if *style == span.style => text.push_str(&span.content),
+            _ => runs.push((span.style, span.content.to_string())),
+        }
+    }
+    runs
+}
+
+/// The logical rows (parts) of one output line as runs of text (T23.3): a
+/// plain line is one part of one run, its whole text; a Thinking line is one
+/// part per rendered markdown row, markers stripped, each part split into
+/// the row's runs (see [`merge_runs`]). The row refs, the hit testing and
+/// the extraction all segment these runs into grapheme clusters.
+pub(crate) fn part_runs(line: &OutLine) -> Vec<Vec<String>> {
     if line.kind == LineKind::Thinking {
         markdown_lines(&line.text, Style::new())
             .iter()
-            .map(|row| row.spans.iter().map(|span| span.content.as_ref()).collect())
+            .map(|row| merge_runs(row).into_iter().map(|(_, text)| text).collect())
             .collect()
     } else {
-        vec![line.text.clone()]
+        vec![vec![line.text.clone()]]
     }
 }
 
-/// The display-column interval of each char of `text`, relative to the text
-/// rect's left edge and clipped to its `width`: control chars are zero
-/// width, everything else is its rendered width, so a wide (CJK) char
-/// occupies two columns and a char straddling the right edge ends at the
-/// edge. Hit testing and the highlight walk share this one mapping.
-fn column_walk(text: &str, width: u16) -> Vec<(u16, u16)> {
+/// The logical rows (parts) of one output line as plain text: each part is
+/// its [`part_runs`] concatenated. The extraction slices these texts and
+/// snaps the slice to the runs' cluster boundaries.
+pub(crate) fn parts(line: &OutLine) -> Vec<String> {
+    part_runs(line)
+        .into_iter()
+        .map(|runs| runs.concat())
+        .collect()
+}
+
+/// The display-column interval of each glyph of a row, relative to the text
+/// rect's left edge and clipped to its `width`: a wide cluster occupies two
+/// columns and a cluster straddling the right edge ends at the edge. A
+/// cluster wider than the whole rect -- which ratatui skips rather than
+/// drawing -- gets an empty interval and shifts nothing. Hit testing and the
+/// highlight walk share this one mapping.
+fn column_walk(glyphs: &[Glyph], width: u16) -> Vec<(u16, u16)> {
     let mut cols = Vec::new();
     let mut col = 0u16;
-    for c in text.chars() {
-        let w = if c.is_control() {
-            0
-        } else {
-            u16::try_from(TextSpan::raw(c.to_string()).width()).unwrap_or(u16::MAX)
-        };
+    for glyph in glyphs {
+        let w = if glyph.width > width { 0 } else { glyph.width };
         let start = col.min(width);
         col = col.saturating_add(w);
         cols.push((start, col.min(width)));
@@ -197,10 +247,10 @@ fn column_walk(text: &str, width: u16) -> Vec<(u16, u16)> {
     cols
 }
 
-/// Paints the selection's cells into the buffer: every visible char inside
-/// the content range gets `style`, mapped to columns by display width and
-/// clipped to the text rect -- so frame borders, the scroll bar and the task
-/// list cells are never touched.
+/// Paints the selection's cells into the buffer: every column of each
+/// visible cluster that overlaps the content range gets `style`, mapped to
+/// columns by display width and clipped to the text rect -- so frame
+/// borders, the scroll bar and the task list cells are never touched.
 pub(crate) fn highlight(buf: &mut Buffer, view: &View, range: (Pos, Pos), style: Style) {
     let (from, to) = range;
     for (index, row) in view.rows.iter().enumerate() {
@@ -210,7 +260,7 @@ pub(crate) fn highlight(buf: &mut Buffer, view: &View, range: (Pos, Pos), style:
             ch: row.start,
         };
         let row_to = Pos {
-            ch: row.start + row.text.chars().count(),
+            ch: row.start + row.chars(),
             ..row_from
         };
         let lo = from.max(row_from);
@@ -222,15 +272,54 @@ pub(crate) fn highlight(buf: &mut Buffer, view: &View, range: (Pos, Pos), style:
             .rect
             .y
             .saturating_add(u16::try_from(index).unwrap_or(u16::MAX));
-        for (offset, (start, end)) in column_walk(&row.text, view.rect.width).iter().enumerate() {
-            if offset < lo.ch - row.start || offset >= hi.ch - row.start {
-                continue;
+        let mut ch = row.start;
+        for (glyph, (start, end)) in row
+            .glyphs
+            .iter()
+            .zip(column_walk(&row.glyphs, view.rect.width))
+        {
+            // A cluster overlaps the range when any of its chars does.
+            if ch < hi.ch && ch + glyph.chars > lo.ch {
+                for x in start..end {
+                    buf[(view.rect.x + x, y)].set_style(style);
+                }
             }
-            for x in *start..*end {
-                buf[(view.rect.x + x, y)].set_style(style);
-            }
+            ch += glyph.chars;
         }
     }
+}
+
+/// The char range of a part's concatenated runs snapped outward to grapheme
+/// cluster boundaries (T23.3): `start` rounds down to the boundary at or
+/// before it and a non-empty `end` rounds up to the boundary at or after
+/// it, so a selection never drops a cluster's combining marks or half of a
+/// wide cluster -- including when a streamed delta extended the last cluster
+/// after it was selected. An empty range stays empty. The segmentation is
+/// per run, the same units the hit testing uses.
+fn snap_range(runs: &[String], start: usize, end: usize) -> (usize, usize) {
+    let total: usize = runs.iter().map(|run| run.chars().count()).sum();
+    let start = start.min(total);
+    let end = end.min(total).max(start);
+    if start == end {
+        return (start, end);
+    }
+    let mut lo = 0usize;
+    let mut hi = total;
+    let mut ch = 0usize;
+    'runs: for run in runs {
+        for (cluster, _) in clusters(run) {
+            let next = ch + cluster.chars().count();
+            if next <= start {
+                lo = next;
+            }
+            if ch >= end {
+                hi = ch;
+                break 'runs;
+            }
+            ch = next;
+        }
+    }
+    (lo, hi)
 }
 
 /// The text between two content positions, read from the pane itself: parts
@@ -238,7 +327,8 @@ pub(crate) fn highlight(buf: &mut Buffer, view: &View, range: (Pos, Pos), style:
 /// the screen rows), and every resulting line -- including the ones an
 /// embedded `\n` splits a part into -- is `trim_end`ed. A start line that has
 /// been evicted clamps to the oldest line; an end line that has been evicted
-/// leaves nothing.
+/// leaves nothing. The slice snaps outward to whole grapheme clusters
+/// ([`snap_range`]).
 pub(crate) fn extract(pane: &Pane, from: Pos, to: Pos) -> String {
     let evicted = pane.evicted();
     if pane.lines.is_empty() || to.line < evicted {
@@ -253,18 +343,19 @@ pub(crate) fn extract(pane: &Pane, from: Pos, to: Pos) -> String {
     let mut slices: Vec<String> = Vec::new();
     for index in first..=last {
         let line_no = evicted + index;
-        let line_parts = parts(&pane.lines[index]);
+        let line = &pane.lines[index];
+        let line_parts = parts(line);
+        let line_runs = part_runs(line);
         let first_part = if line_no == from.line { from.part } else { 0 };
         let last_part = if line_no == to.line {
             to.part
         } else {
             line_parts.len().saturating_sub(1)
         };
-        for (part_no, part) in line_parts.iter().enumerate() {
+        for (part_no, (part, runs)) in line_parts.iter().zip(&line_runs).enumerate() {
             if part_no < first_part || part_no > last_part {
                 continue;
             }
-            let chars: Vec<char> = part.chars().collect();
             let from_ch = if line_no == from.line && part_no == from.part {
                 from.ch
             } else {
@@ -273,11 +364,10 @@ pub(crate) fn extract(pane: &Pane, from: Pos, to: Pos) -> String {
             let to_ch = if line_no == to.line && part_no == to.part {
                 to.ch
             } else {
-                chars.len()
+                part.chars().count()
             };
-            let start = from_ch.min(chars.len());
-            let end = to_ch.min(chars.len()).max(start);
-            slices.push(chars[start..end].iter().collect());
+            let (start, end) = snap_range(runs, from_ch, to_ch);
+            slices.push(part.chars().skip(start).take(end - start).collect());
         }
     }
     slices

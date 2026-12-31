@@ -17,9 +17,9 @@ use super::common::{
     render_hints_strip, split_hints_row,
 };
 use crate::app::App;
-use crate::geom::wrap_chunks;
+use crate::geom::{clusters, wrap_widths};
 use crate::markdown::markdown_lines;
-use crate::selection::{PaneKey, RowRef, View, parts};
+use crate::selection::{Glyph, PaneKey, RowRef, View, merge_runs, part_runs};
 use crate::tabs::AgentTabs;
 use crate::theme::Theme;
 use crate::view::FrameFocus;
@@ -424,36 +424,38 @@ pub(super) fn render_pane(
     (max_scroll, rows)
 }
 
-/// The [`RowRef`]s of the visual rows in `range`, in render order (T23.1):
-/// one pass over the pane's lines, the parts computed once per line. Each
-/// part hard-wraps at `width` chars exactly like [`wrap`] and [`wrap_line`],
-/// so a row's `start` is its chunk's first char and its `text` the visible
-/// slice; an empty part is one empty row, matching them.
+/// The [`RowRef`]s of the visual rows in `range`, in render order (T23.1,
+/// T23.3): one pass over the pane's lines, the parts computed once per line.
+/// Each part's runs segment into grapheme clusters and wrap by display
+/// columns exactly like [`wrap`] and [`wrap_line`], so a row's `start` is the
+/// summed char count of the clusters before it and its `glyphs` the row's own
+/// clusters; an empty part is one empty row, matching them.
 fn row_refs(pane: &Pane, width: usize, range: std::ops::Range<usize>) -> Vec<RowRef> {
     let mut rows = Vec::new();
     let mut index = 0usize;
+    let width = u16::try_from(width).unwrap_or(u16::MAX);
     'lines: for (line_index, line) in pane.lines.iter().enumerate() {
         let abs = pane.evicted() + line_index;
-        for (part, text) in parts(line).iter().enumerate() {
-            let chars: Vec<char> = text.chars().collect();
-            let starts: Vec<usize> = if chars.is_empty() {
-                vec![0]
-            } else {
-                wrap_chunks(chars.len(), width)
-                    .map(|chunk| chunk.start)
-                    .collect()
-            };
-            for start in starts {
+        for (part, runs) in part_runs(line).iter().enumerate() {
+            let mut glyphs: Vec<Glyph> = Vec::new();
+            for run in runs {
+                glyphs.extend(clusters(run).map(|(cluster, w)| Glyph {
+                    chars: cluster.chars().count(),
+                    width: w,
+                }));
+            }
+            let widths: Vec<u16> = glyphs.iter().map(|glyph| glyph.width).collect();
+            for chunk in wrap_widths(&widths, width) {
                 if index >= range.end {
                     break 'lines;
                 }
                 if index >= range.start {
-                    let slice: String = chars.iter().skip(start).take(width).collect();
+                    let start: usize = glyphs[..chunk.start].iter().map(|g| g.chars).sum();
                     rows.push(RowRef {
                         line: abs,
                         part,
                         start,
-                        text: slice,
+                        glyphs: glyphs[chunk].to_vec(),
                     });
                 }
                 index += 1;
@@ -482,23 +484,28 @@ pub(super) fn visual_lines(theme: Theme, line: &OutLine, width: usize) -> Vec<Li
     }
 }
 
-/// Wraps a styled line at `width` columns, keeping each span's style.
+/// Wraps a styled line at `width` display columns, keeping each span's style
+/// (T23.3). Adjacent equal-style spans merge into one run first -- ratatui
+/// never joins a grapheme cluster across spans -- and each run segments into
+/// whole clusters that never split across two rows.
 pub(super) fn wrap_line(line: &Line<'_>, width: usize) -> Vec<Line<'static>> {
-    let cells: Vec<(char, Style)> = line
-        .spans
+    let runs = merge_runs(line);
+    let cells: Vec<(&str, u16, Style)> = runs
         .iter()
-        .flat_map(|span| span.content.chars().map(move |c| (c, span.style)))
+        .flat_map(|(style, text)| clusters(text).map(move |(cluster, w)| (cluster, w, *style)))
         .collect();
     if cells.is_empty() {
         return vec![Line::default()];
     }
-    wrap_chunks(cells.len(), width.max(1))
+    let widths: Vec<u16> = cells.iter().map(|(_, w, _)| *w).collect();
+    wrap_widths(&widths, u16::try_from(width).unwrap_or(u16::MAX))
+        .into_iter()
         .map(|range| {
             let mut spans: Vec<Span> = Vec::new();
-            for (c, style) in &cells[range] {
+            for (cluster, _, style) in &cells[range] {
                 match spans.last_mut() {
-                    Some(last) if last.style == *style => last.content.to_mut().push(*c),
-                    _ => spans.push(Span::styled(c.to_string(), *style)),
+                    Some(last) if last.style == *style => last.content.to_mut().push_str(cluster),
+                    _ => spans.push(Span::styled(cluster.to_string(), *style)),
                 }
             }
             Line::from(spans)
@@ -520,13 +527,16 @@ pub(super) fn style_of(theme: Theme, kind: LineKind) -> Style {
     }
 }
 
-/// Hard-wraps at `width` characters; an empty line stays one empty line.
+/// Hard-wraps at `width` display columns in whole grapheme clusters (T23.3),
+/// the way ratatui draws them; an empty line stays one empty line.
 pub(super) fn wrap(text: &str, width: usize) -> Vec<String> {
-    let chars: Vec<char> = text.chars().collect();
-    if chars.is_empty() {
+    let glyphs: Vec<(&str, u16)> = clusters(text).collect();
+    if glyphs.is_empty() {
         return vec![String::new()];
     }
-    wrap_chunks(chars.len(), width)
-        .map(|range| chars[range].iter().collect())
+    let widths: Vec<u16> = glyphs.iter().map(|(_, w)| *w).collect();
+    wrap_widths(&widths, u16::try_from(width).unwrap_or(u16::MAX))
+        .into_iter()
+        .map(|range| glyphs[range].iter().map(|(cluster, _)| *cluster).collect())
         .collect()
 }
