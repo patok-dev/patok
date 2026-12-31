@@ -234,9 +234,10 @@ fn a_plain_click_selects_nothing_and_behaves_as_today() {
     // The press still focuses the output frame, exactly like today.
     assert_eq!(down(&mut app, x, y), Action::None);
     assert_eq!(app.focus, FrameFocus::Output);
-    // The redraw grows the frame; a same-cell drag after it is jitter, not
-    // a drag, and the release is a plain click: no copy, no message, no
-    // highlight.
+    // ...but holds the pre-press layout (T23.2): the redraw keeps the text
+    // under the pointer and the frame grows on the release. A same-cell
+    // drag is jitter, not a drag, and the release is a plain click: no
+    // copy, no message, no highlight.
     draw_buffer_of(&app, 40, 24);
     assert_eq!(drag(&mut app, x, y), Action::None);
     assert_eq!(up(&mut app, x, y), Action::None);
@@ -244,6 +245,101 @@ fn a_plain_click_selects_nothing_and_behaves_as_today() {
     let buffer = draw_buffer_of(&app, 40, 24);
     assert!(none_reversed(&buffer, "alpha"));
     assert!(none_reversed(&buffer, "short one"));
+}
+
+/// An app with the task list focused and twenty output lines overflowing
+/// the shrunk output frame's five content rows (T23.2): auto-follow shows
+/// only the last five, so the pressed text sits under a layout the press
+/// itself is about to grow.
+fn overflowing_app() -> App {
+    let mut app = app();
+    let text: String = (1..=20).map(|n| format!("line {n:02}\n")).collect();
+    delta(&mut app, &text);
+    assert_eq!(app.focus, FrameFocus::Tasks);
+    app
+}
+
+/// T23.2: a drag started while the output frame is unfocused stays relative
+/// to the pressed text. The press focuses the frame but holds the pre-press
+/// layout, so the redraw keeps "line 18" under the pointer and a one-cell
+/// drag copies exactly the pressed cells.
+#[test]
+fn a_drag_from_the_unfocused_frame_stays_on_the_pressed_text() {
+    let mut app = overflowing_app();
+    let buffer = draw_buffer_of(&app, 40, 24);
+    // The shrunk frame shows only the last five lines.
+    assert!(!draw(&app, 40, 24).contains("line 15"));
+    let (x, y) = find(&buffer, "line 18");
+
+    // The press focuses the output frame, but the redraw holds the
+    // pre-press layout: "line 18" has not moved.
+    assert_eq!(down(&mut app, x, y), Action::None);
+    assert_eq!(app.focus, FrameFocus::Output);
+    let buffer = draw_buffer_of(&app, 40, 24);
+    assert_eq!(find(&buffer, "line 18"), (x, y));
+
+    // A one-cell drag sideways and the release copy exactly the two pressed
+    // cells, not a range many lines away.
+    assert_eq!(drag(&mut app, x + 1, y), Action::None);
+    assert_eq!(up(&mut app, x + 1, y), Action::Copy("li".into()));
+
+    // The release grows the frame: an older line is visible now, and the
+    // highlight sits on the copied cells at their new position.
+    let buffer = draw_buffer_of(&app, 40, 24);
+    assert!(draw(&app, 40, 24).contains("line 12"));
+    let (nx, ny) = find(&buffer, "line 18");
+    assert_ne!((nx, ny), (x, y), "the grown frame moved the text");
+    for (i, c) in "li".chars().enumerate() {
+        let cell = &buffer[(nx + i as u16, ny)];
+        assert_eq!(cell.symbol(), c.to_string());
+        assert!(
+            cell.modifier.contains(Modifier::REVERSED),
+            "the copied cell ({}, {ny}) stays highlighted",
+            nx + i as u16
+        );
+    }
+    assert!(
+        !buffer[(nx + 2, ny)].modifier.contains(Modifier::REVERSED),
+        "the neighbour cell is not part of the selection"
+    );
+}
+
+/// T23.2: the same hold covers a release that never sent a Drag -- the Up
+/// one cell over re-resolves the head against the held layout and copies
+/// the same two cells.
+#[test]
+fn an_up_without_a_drag_from_the_unfocused_frame_copies_the_pressed_cells() {
+    let mut app = overflowing_app();
+    let buffer = draw_buffer_of(&app, 40, 24);
+    let (x, y) = find(&buffer, "line 18");
+
+    assert_eq!(down(&mut app, x, y), Action::None);
+    let buffer = draw_buffer_of(&app, 40, 24);
+    assert_eq!(find(&buffer, "line 18"), (x, y), "the layout is held");
+
+    assert_eq!(up(&mut app, x + 1, y), Action::Copy("li".into()));
+}
+
+/// T23.2: a same-cell press and release on the unfocused frame is still a
+/// plain click -- it copies nothing and highlights nothing -- and the next
+/// draw shows the grown frame.
+#[test]
+fn a_plain_click_on_the_unfocused_frame_grows_it_on_the_release() {
+    let mut app = overflowing_app();
+    let buffer = draw_buffer_of(&app, 40, 24);
+    let (x, y) = find(&buffer, "line 18");
+
+    assert_eq!(down(&mut app, x, y), Action::None);
+    assert_eq!(app.focus, FrameFocus::Output);
+    draw_buffer_of(&app, 40, 24);
+    assert_eq!(up(&mut app, x, y), Action::None);
+    assert_eq!(app.status, None);
+
+    // The release dropped the hold: the frame has grown, an older line is
+    // visible, and nothing is highlighted.
+    let buffer = draw_buffer_of(&app, 40, 24);
+    assert!(draw(&app, 40, 24).contains("line 10"));
+    assert!(none_reversed(&buffer, "line 18"));
 }
 
 #[test]

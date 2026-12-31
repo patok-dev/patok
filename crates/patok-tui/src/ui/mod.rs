@@ -85,8 +85,11 @@ pub fn render(frame: &mut Frame, app: &App) {
     // output and task frames lay out as if the frame the focus returns to
     // (`message_return`) held it -- the message frame takes its own rows off
     // the bottom on top of that split. A focus on a message-less frame (tests
-    // that assign `focus` directly) reads the same way.
-    let layout_focus = match app.focus {
+    // that assign `focus` directly) reads the same way. T23.2: `view_focus`
+    // keeps the pre-press focus while a drag selection holds the button
+    // down, so the frame a press focuses grows on the release, not under
+    // the pointer.
+    let layout_focus = match app.view_focus() {
         FrameFocus::Message => app.message_return,
         focus => focus,
     };
@@ -108,18 +111,20 @@ pub fn render(frame: &mut Frame, app: &App) {
     // frame collapses to a single line and the focused one takes all the
     // free space, leaving one row each for the output and task frames;
     // outside it the unfocused frame takes its wrapped height (T20.1) and
-    // the focused one the room for the whole text (T20.3).
+    // the focused one the room for the whole text (T20.3). T23.2: the focus
+    // checks read `view_focus`, so a press-held drag keeps the pre-press
+    // message height as well.
     let message_h = if app.status.is_none() {
         0
     } else if compact {
-        if app.focus == FrameFocus::Message {
+        if app.view_focus() == FrameFocus::Message {
             avail.saturating_sub(2)
         } else {
             // Never a row the unfocused height did not allow: a terminal
             // too short for any message row still shows none.
             full_h.min(1)
         }
-    } else if app.focus == FrameFocus::Message {
+    } else if app.view_focus() == FrameFocus::Message {
         focused_message_height(app, text_width, avail, full_h)
     } else {
         full_h

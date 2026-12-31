@@ -14,6 +14,7 @@ use ratatui::style::Style;
 use ratatui::text::Span as TextSpan;
 
 use crate::markdown::markdown_lines;
+use crate::view::FrameFocus;
 
 /// Which pane a view or a selection belongs to: `None` is the run's own
 /// output; `Some((group, slot))` is one tab of the agent tabs group `group`.
@@ -135,6 +136,11 @@ pub(crate) struct Selection {
     pub screen: Rect,
     /// The screen cell the head was last resolved at.
     pub pointer: (u16, u16),
+    /// T23.2: the focus the rendered layout keeps while the button is down --
+    /// the pre-press focus, so the frame the press focuses grows only on the
+    /// release and no text moves under the pointer mid-drag. `None` once the
+    /// button is up.
+    pub held_focus: Option<FrameFocus>,
 }
 
 impl Selection {

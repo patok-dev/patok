@@ -62,6 +62,9 @@ impl App {
         if key.kind == KeyEventKind::Release {
             return Action::None;
         }
+        // T23.2: a key press drops the layout hold a mouse press stored, so
+        // the next render lays the frames out by the real focus again.
+        self.release_layout_hold();
         // Runs before the terminal, modal and main-view dispatch, so every
         // text field and shortcut sees the same char.
         let key = shifted_char(key);

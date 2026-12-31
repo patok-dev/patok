@@ -259,7 +259,9 @@ pub(super) fn render_output(frame: &mut Frame, app: &App, area: Rect, collapsed:
     frame.render_widget(block, area);
     // The focused frame reserves its bottom inner row for the key hints strip
     // (T71.1); the unfocused frame keeps the full inner area and no strip.
-    let (mut content, hints_row) = split_hints_row(inner, app.focus == FrameFocus::Output);
+    // T23.2: the focus read is `view_focus`, so a press-held drag keeps the
+    // pre-press row -- a hints row appearing would shift the text by one row.
+    let (mut content, hints_row) = split_hints_row(inner, app.view_focus() == FrameFocus::Output);
     if let Some(group) = tabs
         && content.height > 1
     {

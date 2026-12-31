@@ -119,7 +119,11 @@ impl App {
     /// content, so streamed output or auto-follow during the drag does not
     /// change it; the next click, a tab switch or a terminal resize clears
     /// the highlight. A click without a drag, the wheel, the scroll bars, the
-    /// tab strip and the open modals behave exactly as before.
+    /// tab strip and the open modals behave exactly as before. T23.2: while
+    /// the button is down the rendered layout keeps the pre-press focus, so
+    /// a press that focuses the output frame grows it on the release, not
+    /// under the pointer -- the selection stays relative to the pressed
+    /// text, and a plain click still focuses as today.
     pub fn on_mouse(&mut self, mouse: MouseEvent) -> Action {
         let action = self.dispatch_mouse(mouse);
         // T20.3: a click that hides the message ([x]) returns a focused
@@ -128,12 +132,49 @@ impl App {
         action
     }
 
+    /// T23.2: drops the layout hold a press stored on the selection, so the
+    /// next render lays the frames out by the real focus again. Called on
+    /// every button release and bare pointer move -- an Up a modal swallows,
+    /// or one lost on the way, must not leave the layout stuck at the
+    /// pre-press focus -- and on every key press.
+    pub(crate) fn release_layout_hold(&self) {
+        if let Some(selection) = self.selection.borrow_mut().selection.as_mut() {
+            selection.held_focus = None;
+        }
+    }
+
+    /// T23.2: the focus the renderers lay the frames out by. While a drag
+    /// selection holds the button down after a press that focused the output
+    /// frame, this is the pre-press focus (`held_focus`), so the text does
+    /// not move under the pointer mid-drag; otherwise the real focus. The
+    /// screen check drops the hold on a resize, which drops the selection
+    /// anyway. The borrow ends inside the method: `record_view` borrows the
+    /// state mutably later in the same render.
+    pub(crate) fn view_focus(&self) -> FrameFocus {
+        let state = self.selection.borrow();
+        if self.focus == FrameFocus::Output
+            && let Some(selection) = state.selection.as_ref()
+            && selection.screen == self.layout.screen.get()
+            && let Some(held) = selection.held_focus
+        {
+            return held;
+        }
+        self.focus
+    }
+
     fn dispatch_mouse(&mut self, mouse: MouseEvent) -> Action {
         // T23.1: any button press drops a stored drag selection -- "clear on
         // the next click" -- before the modal check, so a click anywhere
         // clears the highlight.
         if matches!(mouse.kind, MouseEventKind::Down(_)) {
             self.selection.borrow_mut().selection = None;
+        }
+        // T23.2: a button release or a bare pointer move drops the layout
+        // hold, before the modal check, so an Up a modal swallows -- or one
+        // lost on the way -- cannot leave the layout stuck at the pre-press
+        // focus.
+        if matches!(mouse.kind, MouseEventKind::Up(_) | MouseEventKind::Moved) {
+            self.release_layout_hold();
         }
         // Every open modal handles its own mouse events and swallows the
         // rest, so nothing underneath reacts while it is open -- the theme
@@ -263,10 +304,12 @@ impl App {
                     }
                     Action::None
                 } else {
-                    // T23.1: a press inside the output text anchors a drag
-                    // selection, resolved against the pre-click render so the
-                    // frame growing on focus does not move it. The focus,
-                    // task and tab code below runs unchanged.
+                    // T23.1/T23.2: a press inside the output text anchors a
+                    // drag selection and stores the pre-press focus as the
+                    // layout hold, so the focus change below grows the frame
+                    // on the release instead of moving the text under the
+                    // pointer mid-drag. The focus, task and tab code below
+                    // runs unchanged.
                     {
                         let mut state = self.selection.borrow_mut();
                         if state.view.rect.contains(position)
@@ -280,6 +323,7 @@ impl App {
                                 pane,
                                 screen: self.layout.screen.get(),
                                 pointer: (mouse.column, mouse.row),
+                                held_focus: Some(self.focus),
                             });
                         }
                     }

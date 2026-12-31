@@ -118,7 +118,9 @@ pub(super) fn render_tasks(frame: &mut Frame, app: &App, area: Rect, collapsed: 
     let inner = block.inner(area);
     // The focused frame reserves its bottom inner row for the key hints strip
     // (T71.1); the unfocused frame keeps the full inner area and no strip.
-    let (content, hints_row) = split_hints_row(inner, app.focus == FrameFocus::Tasks);
+    // T23.2: `view_focus` keeps the pre-press row while a drag holds the
+    // button down; the row highlight below still reads the real focus.
+    let (content, hints_row) = split_hints_row(inner, app.view_focus() == FrameFocus::Tasks);
 
     // Keep the first pending task in view, a third of the way down; `task_scroll`
     // rows scrolled up from that auto view (toward earlier tasks).
