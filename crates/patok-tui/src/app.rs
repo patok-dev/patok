@@ -125,6 +125,11 @@ pub enum Action {
     /// the selected profile at once through the engine's existing profile
     /// command -- not as a draft, so nothing here waits for the save choice.
     Profile(patok_core::settings::ProfileAction),
+    /// Copy text to the clipboard (T23.1): a completed mouse drag selection
+    /// over the agent output. The driver writes it out of band -- an OSC 52
+    /// sequence plus the first available helper tool -- without touching the
+    /// engine.
+    Copy(String),
 }
 
 /// A structural change to one task line (T4.2), sent as the matching engine command.
@@ -775,6 +780,10 @@ pub struct App {
     /// from the attach snapshot and updated by every `ProfilesChanged`. The
     /// settings overlay's Profile row cycles through this list.
     pub profiles: Vec<String>,
+    /// The mouse drag selection over the agent output (T23.1): the last
+    /// render's view and the stored selection. The `RefCell` interior
+    /// mutability is load-bearing -- `render` takes `&App`.
+    pub(crate) selection: std::cell::RefCell<crate::selection::SelectionState>,
 }
 
 impl App {
@@ -850,6 +859,7 @@ impl App {
                 .collect(),
             profile: snapshot.profile.clone(),
             profiles: snapshot.profiles.clone(),
+            selection: std::cell::RefCell::new(crate::selection::SelectionState::default()),
         };
         for event in snapshot.recent {
             app.apply(event);

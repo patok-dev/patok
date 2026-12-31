@@ -3,8 +3,15 @@
 //! The engine tags only such runs' events with an [`AgentSlot`], so a single
 //! agent never gets tabs.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use patok_core::event::{AgentSlot, EngineEvent};
 use patok_core::output::{Pane, event_lines};
+
+/// The next tab group's id. A replaced group restarts line numbers, so the
+/// mouse selection (T23.1) tells groups apart by this id rather than by
+/// their slots.
+static NEXT_GROUP_ID: AtomicU64 = AtomicU64::new(1);
 
 /// A single tab holding one agent's output.
 pub struct Tab {
@@ -61,6 +68,9 @@ impl Tab {
 /// The tabs of one multi-agent run. They stay on screen after the run ends,
 /// until the next task or single-agent session replaces them.
 pub struct AgentTabs {
+    /// The group's unique id (T23.1): a new group is a different pane for
+    /// the mouse selection, even with the same role and slots.
+    pub(crate) id: u64,
     /// The agent type the group runs ("research", "reviewer", ...).
     role: String,
     /// Ordered by slot: the agents, then the orchestrator.
@@ -75,6 +85,7 @@ pub struct AgentTabs {
 impl AgentTabs {
     fn new(role: String) -> Self {
         Self {
+            id: NEXT_GROUP_ID.fetch_add(1, Ordering::Relaxed),
             role,
             tabs: vec![Tab::new(AgentSlot::Orchestrator)],
             selected: AgentSlot::Agent(1),

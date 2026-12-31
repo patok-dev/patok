@@ -841,6 +841,10 @@ async fn event_loop(
                     Action::Profile(action) => {
                         change_profile(app, action, |c| client.submit_command(c)).await;
                     }
+                    // A completed drag selection over the output (T23.1): the
+                    // copy is out of band -- OSC 52 plus the first available
+                    // helper tool -- and never touches the engine.
+                    Action::Copy(text) => crate::clipboard::copy(text),
                 },
                 Some(Ok(TermEvent::Paste(text))) => app.on_paste(&text),
                 // A click inside one of the two frames focuses it (T30.1);
@@ -908,6 +912,9 @@ async fn event_loop(
                     Action::Profile(action) => {
                         change_profile(app, action, |c| client.submit_command(c)).await;
                     }
+                    // A completed drag selection over the output (T23.1): the
+                    // mouse arm's wildcard would silently drop it.
+                    Action::Copy(text) => crate::clipboard::copy(text),
                     _ => {}
                 },
                 Some(Ok(_)) => {}

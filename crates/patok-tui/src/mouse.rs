@@ -7,11 +7,13 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use patok_core::event::Phase;
+use patok_core::output::Pane;
 use ratatui::layout::{Position, Rect};
 
 use crate::app::{Action, App, StopButtons};
 use crate::hit::{chip_clicked, frame_at, left_click_in};
 use crate::modal::ModalLayer;
+use crate::selection::{PaneKey, Selection};
 use crate::view::FrameFocus;
 
 /// The scroll target a left click on a frame's scroll bar jumps to (T19.1):
@@ -109,7 +111,15 @@ impl App {
     /// modal's bottom-line buttons respond to a click on their rectangle with
     /// exactly the action their key triggers (T59.1). T20.3: the message frame
     /// joins the focus cycle -- a click inside it focuses it -- and the wheel
-    /// over it scrolls nothing.
+    /// over it scrolls nothing. T23.1: a left press and drag inside the agent
+    /// output text selects it -- the drag highlights the range with the
+    /// theme's selection colours and releasing the button copies the text to
+    /// the clipboard (OSC 52 plus the first available helper tool) with a
+    /// confirming status message. The selection is anchored to the output
+    /// content, so streamed output or auto-follow during the drag does not
+    /// change it; the next click, a tab switch or a terminal resize clears
+    /// the highlight. A click without a drag, the wheel, the scroll bars, the
+    /// tab strip and the open modals behave exactly as before.
     pub fn on_mouse(&mut self, mouse: MouseEvent) -> Action {
         let action = self.dispatch_mouse(mouse);
         // T20.3: a click that hides the message ([x]) returns a focused
@@ -119,6 +129,12 @@ impl App {
     }
 
     fn dispatch_mouse(&mut self, mouse: MouseEvent) -> Action {
+        // T23.1: any button press drops a stored drag selection -- "clear on
+        // the next click" -- before the modal check, so a click anywhere
+        // clears the highlight.
+        if matches!(mouse.kind, MouseEventKind::Down(_)) {
+            self.selection.borrow_mut().selection = None;
+        }
         // Every open modal handles its own mouse events and swallows the
         // rest, so nothing underneath reacts while it is open -- the theme
         // picker keeps its row hover and click behaviour (T43.1) and every
@@ -247,6 +263,26 @@ impl App {
                     }
                     Action::None
                 } else {
+                    // T23.1: a press inside the output text anchors a drag
+                    // selection, resolved against the pre-click render so the
+                    // frame growing on focus does not move it. The focus,
+                    // task and tab code below runs unchanged.
+                    {
+                        let mut state = self.selection.borrow_mut();
+                        if state.view.rect.contains(position)
+                            && !state.view.rows.is_empty()
+                            && let Some(anchor) = state.view.hit(position)
+                        {
+                            let pane = state.view.pane;
+                            state.selection = Some(Selection {
+                                anchor,
+                                head: None,
+                                pane,
+                                screen: self.layout.screen.get(),
+                                pointer: (mouse.column, mouse.row),
+                            });
+                        }
+                    }
                     // Read before the focus assignment: a click on the
                     // already selected row opens the reader only when the
                     // list was already focused (T18.2).
@@ -318,8 +354,90 @@ impl App {
                 }
                 Action::None
             }
+            // T23.1: a left drag with a press stored in the output text moves
+            // the selection's head, clamped into the text rect. The modal and
+            // minimized-terminal early returns above stay first, so an open
+            // modal swallows the drag.
+            MouseEventKind::Drag(MouseButton::Left) => {
+                let mut state = self.selection.borrow_mut();
+                let Some(selection) = state.selection.as_ref() else {
+                    return Action::None;
+                };
+                // Cell jitter is not a drag, and new output under a still
+                // pointer must not move the head.
+                if (mouse.column, mouse.row) == selection.pointer {
+                    return Action::None;
+                }
+                let span = state.view.hit(position);
+                if let (Some(span), Some(selection)) = (span, state.selection.as_mut()) {
+                    selection.head = Some(span);
+                    selection.pointer = (mouse.column, mouse.row);
+                }
+                Action::None
+            }
+            // T23.1: releasing the left button completes the selection. A
+            // press that never dragged was a plain click and drops it;
+            // otherwise the text between the anchor and the head is copied
+            // and the highlight stays.
+            MouseEventKind::Up(MouseButton::Left) => {
+                let (range, pane) = {
+                    let mut state = self.selection.borrow_mut();
+                    let Some(selection) = state.selection.as_ref() else {
+                        return Action::None;
+                    };
+                    // Never re-resolve an unchanged position: new output
+                    // under a still pointer must not move the head.
+                    if (mouse.column, mouse.row) != selection.pointer {
+                        let span = state.view.hit(position);
+                        if let (Some(span), Some(selection)) = (span, state.selection.as_mut()) {
+                            selection.head = Some(span);
+                            selection.pointer = (mouse.column, mouse.row);
+                        }
+                    }
+                    let Some(selection) = state.selection.as_ref() else {
+                        return Action::None;
+                    };
+                    (selection.range(), selection.pane)
+                };
+                let Some((from, to)) = range else {
+                    // Pressed but never dragged: a plain click.
+                    self.selection.borrow_mut().selection = None;
+                    return Action::None;
+                };
+                let text = pane_by_key(self, pane)
+                    .map(|pane| crate::selection::extract(pane, from, to))
+                    .unwrap_or_default();
+                if text.trim().is_empty() {
+                    self.selection.borrow_mut().selection = None;
+                    return Action::None;
+                }
+                // The highlight stays; the copy is confirmed in the message
+                // frame, which may replace a pending soft-stop message.
+                let lines = text.lines().count();
+                self.status = Some(format!(
+                    "Copied {lines} line{} to the clipboard.",
+                    if lines == 1 { "" } else { "s" }
+                ));
+                Action::Copy(text)
+            }
             _ => Action::None,
         }
+    }
+}
+
+/// The pane a selection key names (T23.1): the run's own output, or one tab
+/// of the agent tabs group with that id -- `None` when the group or the tab
+/// is gone.
+fn pane_by_key(app: &App, key: PaneKey) -> Option<&Pane> {
+    match key {
+        None => Some(&app.run.output),
+        Some((id, slot)) => app
+            .run
+            .tabs
+            .as_ref()
+            .filter(|group| group.id == id)
+            .and_then(|group| group.tabs.iter().find(|tab| tab.slot == slot))
+            .map(|tab| &tab.pane),
     }
 }
 

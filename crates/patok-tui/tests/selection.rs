@@ -1,0 +1,403 @@
+//! The mouse drag selection over the agent output (T23.1): the extracted
+//! text of multi-line and wrapped selections, selections while output
+//! arrives or the view scrolls mid-drag, plain clicks, the clearing rules,
+//! the content cases (thinking markdown, CJK columns) and the open modals.
+
+mod support;
+
+use std::collections::BTreeMap;
+
+use crossterm::event::{KeyCode, MouseButton, MouseEventKind};
+use patok_core::event::{AgentEvent, AgentSlot, EngineEvent};
+use patok_tui::{Action, App, FrameFocus};
+use ratatui::buffer::Buffer;
+use ratatui::style::Modifier;
+
+use support::{draw, draw_buffer_of, mouse, press};
+
+const TASKS: &str = "## Group 1\n- [ ] T1.1: scaffold the workspace\n- [ ] T1.2: add the parser\n";
+
+fn app() -> App {
+    support::app(TASKS, "", BTreeMap::new(), None)
+}
+
+/// One unslotted agent delta, the way a streaming agent feeds the pane.
+fn delta(app: &mut App, text: &str) {
+    app.apply(EngineEvent::Agent {
+        event: AgentEvent::TextDelta { text: text.into() },
+        slot: None,
+    });
+}
+
+/// One agent delta tagged with a slot, feeding that agent's tab.
+fn slotted_delta(app: &mut App, text: &str, slot: AgentSlot) {
+    app.apply(EngineEvent::Agent {
+        event: AgentEvent::TextDelta { text: text.into() },
+        slot: Some(slot),
+    });
+}
+
+fn started(app: &mut App, slot: AgentSlot) {
+    app.apply(EngineEvent::AgentStarted {
+        agent: "builder".into(),
+        provider: "claude".into(),
+        model: None,
+        prompt: String::new(),
+        slot: Some(slot),
+    });
+}
+
+fn down(app: &mut App, x: u16, y: u16) -> Action {
+    app.on_mouse(mouse(MouseEventKind::Down(MouseButton::Left), x, y))
+}
+
+fn drag(app: &mut App, x: u16, y: u16) -> Action {
+    app.on_mouse(mouse(MouseEventKind::Drag(MouseButton::Left), x, y))
+}
+
+fn up(app: &mut App, x: u16, y: u16) -> Action {
+    app.on_mouse(mouse(MouseEventKind::Up(MouseButton::Left), x, y))
+}
+
+/// The (x, y) of the first cell of `needle` in the buffer, scanning row by
+/// row. A wide char matches its lead cell; the empty trailing cell it leaves
+/// behind is skipped.
+fn find(buffer: &Buffer, needle: &str) -> (u16, u16) {
+    let chars: Vec<char> = needle.chars().collect();
+    for y in 0..buffer.area.height {
+        for x in 0..buffer.area.width {
+            let mut cx = x;
+            let mut matched = true;
+            for c in &chars {
+                if cx >= buffer.area.width || buffer[(cx, y)].symbol() != c.to_string() {
+                    matched = false;
+                    break;
+                }
+                cx += 1;
+                while cx < buffer.area.width && buffer[(cx, y)].symbol().is_empty() {
+                    cx += 1;
+                }
+            }
+            if matched {
+                return (x, y);
+            }
+        }
+    }
+    panic!("needle {needle:?} not found in the buffer");
+}
+
+/// Whether every cell of `needle`'s first occurrence carries the REVERSED
+/// modifier -- the selection highlight (an ASCII needle: one cell per char).
+fn all_reversed(buffer: &Buffer, needle: &str) -> bool {
+    let (x, y) = find(buffer, needle);
+    needle.chars().enumerate().all(|(i, c)| {
+        let cell = &buffer[(x + i as u16, y)];
+        cell.symbol() == c.to_string() && cell.modifier.contains(Modifier::REVERSED)
+    })
+}
+
+/// Whether no cell of `needle`'s first occurrence carries REVERSED.
+fn none_reversed(buffer: &Buffer, needle: &str) -> bool {
+    let (x, y) = find(buffer, needle);
+    needle.chars().enumerate().all(|(i, c)| {
+        let cell = &buffer[(x + i as u16, y)];
+        cell.symbol() != c.to_string() || !cell.modifier.contains(Modifier::REVERSED)
+    })
+}
+
+/// A long line that wraps at 38 columns plus two short lines, the last
+/// carrying trailing spaces: the wrap and the trim the extraction must undo.
+const WRAPPED: &str = "alpha beta gamma delta epsilon zeta eta theta\nshort one   \nshort two\n";
+const WRAPPED_TEXT: &str = "alpha beta gamma delta epsilon zeta eta theta\nshort one\nshort two";
+
+#[test]
+fn drag_selects_multiple_lines_and_joins_wrapped_rows() {
+    let mut app = app();
+    app.focus = FrameFocus::Output;
+    delta(&mut app, WRAPPED);
+    let buffer = draw_buffer_of(&app, 40, 24);
+    // The long line wraps onto rows 2-3, "short one" sits on row 4 and
+    // "short two" on row 5, all inside the text rect that starts at (1, 2).
+    assert_eq!(find(&buffer, "alpha"), (1, 2));
+    assert_eq!(find(&buffer, "a theta"), (1, 3));
+    assert_eq!(find(&buffer, "short one"), (1, 4));
+    assert_eq!(find(&buffer, "short two"), (1, 5));
+
+    // Press on the first char and drag to the right border column of the
+    // "short two" row: the clamp keeps the head inside the text, past the
+    // line's last char.
+    assert_eq!(down(&mut app, 1, 2), Action::None);
+    assert_eq!(drag(&mut app, 39, 5), Action::None);
+    // Wrapped rows join back into their line, lines join with \n, the
+    // trailing spaces are trimmed, and no border or scroll bar cell appears.
+    assert_eq!(up(&mut app, 39, 5), Action::Copy(WRAPPED_TEXT.into()));
+    assert_eq!(
+        app.status.as_deref(),
+        Some("Copied 3 lines to the clipboard.")
+    );
+}
+
+#[test]
+fn a_drag_ending_in_the_task_frame_copies_only_output_text() {
+    let mut app = app();
+    app.focus = FrameFocus::Output;
+    delta(&mut app, WRAPPED);
+    let buffer = draw_buffer_of(&app, 40, 24);
+    assert_eq!(find(&buffer, "alpha"), (1, 2));
+
+    down(&mut app, 1, 2);
+    // The drag ends on a task row, below the output frame: the head clamps
+    // to the end of the last visible row.
+    let (tx, ty) = find(&buffer, "scaffold");
+    assert_eq!(drag(&mut app, tx, ty), Action::None);
+    let copied = up(&mut app, tx, ty);
+    assert_eq!(copied, Action::Copy(WRAPPED_TEXT.into()));
+    let Action::Copy(text) = copied else {
+        unreachable!()
+    };
+    assert!(!text.contains('│'));
+    assert!(!text.contains("scaffold"));
+    assert!(!text.contains("T1.1"));
+}
+
+#[test]
+fn a_selection_survives_output_arriving_mid_drag() {
+    let mut app = app();
+    app.focus = FrameFocus::Output;
+    // Twelve lines fill the twelve text rows exactly.
+    delta(
+        &mut app,
+        "line 01\nline 02\nline 03\nline 04\nline 05\nline 06\nline 07\nline 08\nline 09\nline 10\nline 11\nline 12\n",
+    );
+    let buffer = draw_buffer_of(&app, 40, 24);
+    assert_eq!(find(&buffer, "line 01"), (1, 2));
+    assert_eq!(find(&buffer, "line 12"), (1, 13));
+
+    // Press on "line 02" and drag onto the last char of "line 03".
+    down(&mut app, 1, 3);
+    drag(&mut app, 7, 4);
+
+    // More output arrives; the auto-follow view moves one row down-screen.
+    delta(&mut app, "line 13\n");
+    let buffer = draw_buffer_of(&app, 40, 24);
+    // The highlight moved with the selected text, not with the screen cells.
+    assert_eq!(find(&buffer, "line 02"), (1, 2));
+    assert!(all_reversed(&buffer, "line 02"));
+    assert!(all_reversed(&buffer, "line 03"));
+    assert!(none_reversed(&buffer, "line 04"));
+
+    // Releasing at the same cell never re-resolves the head, so the copy is
+    // the pre-append selection.
+    assert_eq!(up(&mut app, 7, 4), Action::Copy("line 02\nline 03".into()));
+}
+
+#[test]
+fn a_selection_survives_a_wheel_step_mid_drag() {
+    let mut app = app();
+    app.focus = FrameFocus::Output;
+    // Fourteen lines overflow the twelve text rows by two.
+    delta(
+        &mut app,
+        "line 01\nline 02\nline 03\nline 04\nline 05\nline 06\nline 07\nline 08\nline 09\nline 10\nline 11\nline 12\nline 13\nline 14\n",
+    );
+    let buffer = draw_buffer_of(&app, 40, 24);
+    // Auto-follow shows the last twelve: "line 03" on row 2.
+    assert_eq!(find(&buffer, "line 03"), (1, 2));
+
+    down(&mut app, 1, 2);
+    drag(&mut app, 7, 3);
+
+    // A wheel step over the output frame scrolls the view one row.
+    assert_eq!(
+        app.on_mouse(mouse(MouseEventKind::ScrollUp, 10, 5)),
+        Action::None
+    );
+    let buffer = draw_buffer_of(&app, 40, 24);
+    // The selected text moved down-screen and the highlight followed it.
+    assert_eq!(find(&buffer, "line 03"), (1, 3));
+    assert!(all_reversed(&buffer, "line 03"));
+    assert!(all_reversed(&buffer, "line 04"));
+    assert!(none_reversed(&buffer, "line 05"));
+
+    assert_eq!(up(&mut app, 7, 3), Action::Copy("line 03\nline 04".into()));
+}
+
+#[test]
+fn a_plain_click_selects_nothing_and_behaves_as_today() {
+    let mut app = app();
+    delta(&mut app, "alpha beta\nshort one\n");
+    // The idle app starts focused on the task list.
+    assert_eq!(app.focus, FrameFocus::Tasks);
+    let buffer = draw_buffer_of(&app, 40, 24);
+    let (x, y) = find(&buffer, "alpha");
+
+    // The press still focuses the output frame, exactly like today.
+    assert_eq!(down(&mut app, x, y), Action::None);
+    assert_eq!(app.focus, FrameFocus::Output);
+    // The redraw grows the frame; a same-cell drag after it is jitter, not
+    // a drag, and the release is a plain click: no copy, no message, no
+    // highlight.
+    draw_buffer_of(&app, 40, 24);
+    assert_eq!(drag(&mut app, x, y), Action::None);
+    assert_eq!(up(&mut app, x, y), Action::None);
+    assert_eq!(app.status, None);
+    let buffer = draw_buffer_of(&app, 40, 24);
+    assert!(none_reversed(&buffer, "alpha"));
+    assert!(none_reversed(&buffer, "short one"));
+}
+
+#[test]
+fn the_highlight_survives_the_copied_message_and_clears_on_the_next_click() {
+    let mut app = app();
+    app.focus = FrameFocus::Output;
+    delta(&mut app, "alpha beta\nshort one\n");
+    let buffer = draw_buffer_of(&app, 40, 24);
+    let (x, y) = find(&buffer, "alpha");
+
+    down(&mut app, x, y);
+    drag(&mut app, x + 4, y);
+    assert_eq!(up(&mut app, x + 4, y), Action::Copy("alpha".into()));
+    assert_eq!(
+        app.status.as_deref(),
+        Some("Copied 1 line to the clipboard.")
+    );
+
+    // The redraw that adds the "Copied" message resizes the frame but keeps
+    // the highlight.
+    let buffer = draw_buffer_of(&app, 40, 24);
+    assert!(all_reversed(&buffer, "alpha"));
+    assert!(none_reversed(&buffer, "beta"));
+    assert!(draw(&app, 40, 24).contains("Copied 1 line to the clipboard."));
+
+    // The next click -- here on a task row -- clears it.
+    let (tx, ty) = find(&buffer, "scaffold");
+    assert_eq!(down(&mut app, tx, ty), Action::None);
+    let buffer = draw_buffer_of(&app, 40, 24);
+    assert!(none_reversed(&buffer, "alpha"));
+}
+
+#[test]
+fn the_highlight_clears_on_a_tab_switch_by_key_and_by_click() {
+    let mut app = app();
+    app.focus = FrameFocus::Output;
+    let one = AgentSlot::Agent(1);
+    let two = AgentSlot::Agent(2);
+    started(&mut app, one);
+    started(&mut app, two);
+    slotted_delta(&mut app, "tab one text\n", one);
+    slotted_delta(&mut app, "tab two text\n", two);
+    let buffer = draw_buffer_of(&app, 40, 24);
+    let (x, y) = find(&buffer, "tab one text");
+
+    // Select the whole first tab's text.
+    down(&mut app, x, y);
+    drag(&mut app, x + 20, y);
+    assert_eq!(up(&mut app, x + 20, y), Action::Copy("tab one text".into()));
+    let buffer = draw_buffer_of(&app, 40, 24);
+    assert!(all_reversed(&buffer, "tab one text"));
+
+    // A tab switch by key drops the highlight...
+    press(&mut app, KeyCode::Right);
+    let buffer = draw_buffer_of(&app, 40, 24);
+    assert!(none_reversed(&buffer, "tab two text"));
+    // ...and switching back stays cleared: the selection is gone, not parked.
+    press(&mut app, KeyCode::Left);
+    let buffer = draw_buffer_of(&app, 40, 24);
+    assert!(none_reversed(&buffer, "tab one text"));
+
+    // Select again, then switch by clicking the other tab's label.
+    let (x, y) = find(&buffer, "tab one text");
+    down(&mut app, x, y);
+    drag(&mut app, x + 20, y);
+    assert!(matches!(up(&mut app, x + 20, y), Action::Copy(_)));
+    let buffer = draw_buffer_of(&app, 40, 24);
+    assert!(all_reversed(&buffer, "tab one text"));
+    let (tx, ty) = find(&buffer, "2 claude");
+    assert_eq!(down(&mut app, tx, ty), Action::None);
+    let buffer = draw_buffer_of(&app, 40, 24);
+    assert!(none_reversed(&buffer, "tab two text"));
+    // Clicking back stays cleared too.
+    let (tx, ty) = find(&buffer, "1 claude");
+    assert_eq!(down(&mut app, tx, ty), Action::None);
+    let buffer = draw_buffer_of(&app, 40, 24);
+    assert!(none_reversed(&buffer, "tab one text"));
+}
+
+#[test]
+fn the_highlight_clears_on_a_resize() {
+    let mut app = app();
+    app.focus = FrameFocus::Output;
+    delta(&mut app, "alpha beta\nshort one\n");
+    let buffer = draw_buffer_of(&app, 40, 24);
+    let (x, y) = find(&buffer, "alpha");
+
+    down(&mut app, x, y);
+    drag(&mut app, x + 20, y);
+    assert_eq!(up(&mut app, x + 20, y), Action::Copy("alpha beta".into()));
+    let buffer = draw_buffer_of(&app, 40, 24);
+    assert!(all_reversed(&buffer, "alpha beta"));
+
+    // Drawing at a different terminal size drops the selection.
+    let buffer = draw_buffer_of(&app, 40, 20);
+    assert!(none_reversed(&buffer, "alpha beta"));
+}
+
+#[test]
+fn thinking_text_copies_as_rendered() {
+    let mut app = app();
+    app.focus = FrameFocus::Output;
+    app.apply(EngineEvent::Agent {
+        event: AgentEvent::Thinking {
+            text: "## Plan\nRead `task.rs` first.".into(),
+        },
+        slot: None,
+    });
+    let buffer = draw_buffer_of(&app, 40, 24);
+    let (px, py) = find(&buffer, "Plan");
+    let (rx, ry) = find(&buffer, "Read task.rs first.");
+
+    // Select from the heading through the end of the second markdown row:
+    // the markers are stripped and the rows join with \n.
+    down(&mut app, px, py);
+    drag(&mut app, rx + 20, ry);
+    assert_eq!(
+        up(&mut app, rx + 20, ry),
+        Action::Copy("Plan\nRead task.rs first.".into())
+    );
+}
+
+#[test]
+fn a_cjk_selection_maps_columns_by_display_width() {
+    let mut app = app();
+    app.focus = FrameFocus::Output;
+    delta(&mut app, "AB你CD\n");
+    let buffer = draw_buffer_of(&app, 40, 24);
+    let (x, y) = find(&buffer, "AB");
+
+    // 你 occupies two columns, so 'C' sits at x + 4 and 'D' at x + 5;
+    // pointing at them selects exactly "CD", not the char-index neighbours.
+    down(&mut app, x + 4, y);
+    drag(&mut app, x + 5, y);
+    assert_eq!(up(&mut app, x + 5, y), Action::Copy("CD".into()));
+}
+
+#[test]
+fn an_open_modal_swallows_the_drag() {
+    let mut app = app();
+    app.focus = FrameFocus::Output;
+    delta(&mut app, "alpha beta\nshort one\n");
+    let buffer = draw_buffer_of(&app, 40, 24);
+    let (x, y) = find(&buffer, "alpha");
+
+    // The m menu open over the view: the drag never reaches the selection.
+    press(&mut app, KeyCode::Char('m'));
+    assert_eq!(down(&mut app, x, y), Action::None);
+    assert_eq!(drag(&mut app, x + 10, y + 1), Action::None);
+    assert_eq!(up(&mut app, x + 10, y + 1), Action::None);
+
+    press(&mut app, KeyCode::Esc);
+    let buffer = draw_buffer_of(&app, 40, 24);
+    assert!(none_reversed(&buffer, "alpha"));
+    assert!(none_reversed(&buffer, "short one"));
+    assert_eq!(app.status, None);
+}

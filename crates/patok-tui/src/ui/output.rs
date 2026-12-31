@@ -19,6 +19,7 @@ use super::common::{
 use crate::app::App;
 use crate::geom::wrap_chunks;
 use crate::markdown::markdown_lines;
+use crate::selection::{PaneKey, RowRef, View, parts};
 use crate::tabs::AgentTabs;
 use crate::theme::Theme;
 use crate::view::FrameFocus;
@@ -202,6 +203,13 @@ pub(super) fn render_output(frame: &mut Frame, app: &App, area: Rect, collapsed:
     app.layout.tab_areas.borrow_mut().clear();
     let tabs = app.run.tabs.as_ref();
     let tab = tabs.and_then(|group| group.selected_tab());
+    // T23.1: which pane the frame shows, for the mouse selection -- the
+    // run's own output, or the selected tab of the group (a replaced group
+    // restarts line numbers, so the group's unique id is part of the key).
+    let pane_key: PaneKey = match (tabs, tab) {
+        (Some(group), Some(tab)) => Some((group.id, tab.slot)),
+        _ => None,
+    };
     // The title names the selected tab's agent; an orchestrator that has not
     // started yet has none, so the run's readout stands in.
     let (provider, model) = match tab {
@@ -235,6 +243,8 @@ pub(super) fn render_output(frame: &mut Frame, app: &App, area: Rect, collapsed:
         // A single line has no pane: nothing to scroll while it is hidden.
         app.layout.max_scroll.set(0);
         app.layout.output_bar.set(Rect::default());
+        // T23.1: a collapsed frame records an empty view.
+        record_view(frame, app, theme, pane_key, Rect::default(), Vec::new());
         render_collapsed(frame, area, left, right, "↓", theme);
         return;
     }
@@ -265,7 +275,7 @@ pub(super) fn render_output(frame: &mut Frame, app: &App, area: Rect, collapsed:
         content.y += 1;
         content.height -= 1;
     }
-    let max_scroll = render_pane(
+    let (max_scroll, rows) = render_pane(
         frame,
         theme,
         tab.map_or(&app.run.output, |tab| &tab.pane),
@@ -274,6 +284,9 @@ pub(super) fn render_output(frame: &mut Frame, app: &App, area: Rect, collapsed:
         content,
     );
     app.layout.max_scroll.set(max_scroll);
+    // T23.1: record the view the render drew, drop a stale selection and
+    // paint the highlight of the one that survives.
+    record_view(frame, app, theme, pane_key, content, rows);
     // The scroll bar on the frame's right border column (T19.1), over the
     // content rows only -- the tab row and the hints row keep the plain
     // border -- recorded for the mouse hit-testing.
@@ -285,6 +298,45 @@ pub(super) fn render_output(frame: &mut Frame, app: &App, area: Rect, collapsed:
         hints.insert(0, "←→ agents");
     }
     render_hints_strip(frame, hints_row, &hints, theme);
+}
+
+/// T23.1: records the output text the last render drew and drops a stored
+/// selection whose pane or whole-screen rect no longer matches -- a tab
+/// switch (by key, click or engine event) or a terminal resize. Frame rects
+/// are deliberately not compared: the focus change and the "Copied" message
+/// resize the frame, and the highlight has to survive them. Paints the
+/// surviving selection's highlight over the drawn text.
+fn record_view(
+    frame: &mut Frame,
+    app: &App,
+    theme: Theme,
+    pane_key: PaneKey,
+    rect: Rect,
+    rows: Vec<RowRef>,
+) {
+    let mut state = app.selection.borrow_mut();
+    if let Some(selection) = state.selection.as_ref()
+        && (selection.pane != pane_key || selection.screen != app.layout.screen.get())
+    {
+        state.selection = None;
+    }
+    state.view = View {
+        rect,
+        pane: pane_key,
+        rows,
+    };
+    if let Some(range) = state
+        .selection
+        .as_ref()
+        .and_then(|selection| selection.range())
+    {
+        // The existing "selected" look (ui/tasks.rs): the theme's
+        // highlighted text on reversed cells.
+        let style = Style::new()
+            .fg(theme.highlighted_text)
+            .add_modifier(Modifier::REVERSED);
+        crate::selection::highlight(frame.buffer_mut(), &state.view, range, style);
+    }
 }
 
 /// Draws the one-row tab strip and records each drawn tab's rect. Leading tabs
@@ -327,7 +379,9 @@ fn render_tabs(frame: &mut Frame, app: &App, group: &AgentTabs, row: Rect) {
     }
 }
 
-/// Draws agent output scrolled up `scroll` visual lines from the bottom; returns the largest useful scroll.
+/// Draws agent output scrolled up `scroll` visual lines from the bottom;
+/// returns the largest useful scroll and the visible rows' content refs
+/// (T23.1), which the mouse selection hit-tests and highlights against.
 pub(super) fn render_pane(
     frame: &mut Frame,
     theme: Theme,
@@ -335,7 +389,7 @@ pub(super) fn render_pane(
     scroll: usize,
     empty: &str,
     inner: Rect,
-) -> usize {
+) -> (usize, Vec<RowRef>) {
     if pane.is_empty() {
         frame.render_widget(
             Paragraph::new(Line::styled(
@@ -344,7 +398,7 @@ pub(super) fn render_pane(
             )),
             inner,
         );
-        return 0;
+        return (0, Vec::new());
     }
 
     let width = usize::from(inner.width.max(1));
@@ -359,7 +413,52 @@ pub(super) fn render_pane(
     let end = visual.len() - scroll;
     let start = end.saturating_sub(height);
     frame.render_widget(Paragraph::new(visual[start..end].to_vec()), inner);
-    max_scroll
+    let rows = row_refs(pane, width, start..end);
+    debug_assert_eq!(
+        rows.len(),
+        end - start,
+        "the row walk matches the rendered rows"
+    );
+    (max_scroll, rows)
+}
+
+/// The [`RowRef`]s of the visual rows in `range`, in render order (T23.1):
+/// one pass over the pane's lines, the parts computed once per line. Each
+/// part hard-wraps at `width` chars exactly like [`wrap`] and [`wrap_line`],
+/// so a row's `start` is its chunk's first char and its `text` the visible
+/// slice; an empty part is one empty row, matching them.
+fn row_refs(pane: &Pane, width: usize, range: std::ops::Range<usize>) -> Vec<RowRef> {
+    let mut rows = Vec::new();
+    let mut index = 0usize;
+    'lines: for (line_index, line) in pane.lines.iter().enumerate() {
+        let abs = pane.evicted() + line_index;
+        for (part, text) in parts(line).iter().enumerate() {
+            let chars: Vec<char> = text.chars().collect();
+            let starts: Vec<usize> = if chars.is_empty() {
+                vec![0]
+            } else {
+                wrap_chunks(chars.len(), width)
+                    .map(|chunk| chunk.start)
+                    .collect()
+            };
+            for start in starts {
+                if index >= range.end {
+                    break 'lines;
+                }
+                if index >= range.start {
+                    let slice: String = chars.iter().skip(start).take(width).collect();
+                    rows.push(RowRef {
+                        line: abs,
+                        part,
+                        start,
+                        text: slice,
+                    });
+                }
+                index += 1;
+            }
+        }
+    }
+    rows
 }
 
 /// One logical output line as visual rows: plain text hard-wraps; thinking renders

@@ -1474,6 +1474,7 @@ name = "patok-tui"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "base64",
  "crossterm",
  "futures",
  "insta",

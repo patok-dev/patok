@@ -459,6 +459,25 @@ While the output overflows its frame, a scroll bar appears on the frame's
 right border; clicking it jumps to that position without moving the focus,
 and it is hidden when the frame is collapsed to a single line.
 
+Text in the output frame is selectable with the mouse: press the left button
+on the output text and drag to highlight a range, and releasing the button
+copies it. The copy holds the output content only -- no frame borders, scroll
+bar or task list cells -- with rows wrapped from one output line joined back
+into that line and trailing padding trimmed; thinking text copies as
+rendered, with its markdown markers stripped. The selection is anchored to
+the content, so output streaming in or the view auto-following during the
+drag does not change what is selected, and the highlight follows the text.
+The next click, a tab switch or a terminal resize clears the highlight; a
+click without a drag, the wheel, the scroll bars, the tabs and open modals
+behave as before. Releasing shows a short "Copied N lines" message.
+
+The copy goes two ways: an OSC 52 sequence written to the terminal, and the
+text piped to the first available of `wl-copy`, `xclip`, `xsel` or `pbcopy`.
+A terminal without OSC 52 support needs one of those helper tools on the
+PATH; tmux needs `set-clipboard on` for the OSC 52 route to reach the outer
+terminal. Either way the copy never blocks the UI and never fails when no
+route is available.
+
 Each agent's started line (`Builder started (mock)`, ...) is followed by the
 full prompt the session was sent, printed in the theme's notice colour (yellow
 by default), one output line per prompt line with blank lines kept. It appears

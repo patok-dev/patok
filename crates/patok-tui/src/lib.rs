@@ -4,6 +4,7 @@
 mod agents;
 mod app;
 mod choice;
+mod clipboard;
 mod dialog_editor;
 mod driver;
 mod events;
@@ -21,6 +22,7 @@ mod overlay;
 mod pipeline;
 mod reader;
 mod run;
+mod selection;
 mod settings;
 mod status;
 mod submit;
