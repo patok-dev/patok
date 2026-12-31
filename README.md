@@ -452,9 +452,19 @@ overlay's Research and Planner sections.
 ## Agent tabs
 
 When a role runs two or more agents, the output frame shows one tab per agent
-(`1 claude-sonnet`, `2 vibe`, ...) plus `orchestrator`. With the frame focused,
-Left and Right switch tabs; clicking a tab does too. The view moves to the
-orchestrator tab when it starts, unless you picked a tab. One agent means no tabs.
+plus `orchestrator`, which comes first and is selected by default. A tab's
+title is the agent's name without a number (`claude-sonnet`, `vibe`);
+identical agents keep identical names. With the frame focused, Left and Right
+switch tabs; clicking a tab does too. The view never moves by itself: a tab
+you picked stays picked. One agent means no tabs.
+
+The `orchestrator` tab is the main output stream itself: the earlier history
+continues there, followed by the orchestrator's output without an
+`[orchestrator]` prefix. An agent's own output -- prompt, text, tool lines --
+shows only on that agent's tab, not as `[n]` lines in the main stream; the
+agent started and finished lines stay in the main stream. Every fan-out gets
+fresh tabs, also for the same role with the same providers and also after a
+fan-out in which all agents failed.
 
 In headless mode, each agent output line of such a run starts with `[1]`, `[2]`
 or `[orchestrator]`, and is printed once the line is complete.
@@ -486,13 +496,15 @@ route is available.
 
 Each agent's started line (`Builder started (mock)`, ...) is followed by the
 full prompt the session was sent, printed in the theme's notice colour (yellow
-by default), one output line per prompt line with blank lines kept. It appears
-in the output pane, the per-agent tabs, `patok headless`, replayed events on
-reattach, and the history `output.log` and `events.jsonl`, but not
-`orchestrator.log`. In a multi-agent run each prompt line carries the `[n]`
-prefix of its own agent. The system prompt is not shown; Codex and Vibe prepend
-it inside the provider. The 5000-line output limit still applies, so a long
-prompt pushes older lines out sooner; `events.jsonl` keeps everything.
+by default), one output line per prompt line with blank lines kept. In a
+multi-agent run the prompt shows on the agent's own tab (the orchestrator's on
+the main stream); it also appears in `patok headless`, in replayed events on
+reattach, and in the history `output.log` and `events.jsonl`, but not
+`orchestrator.log`. The TUI shows no prefix; headless output and `output.log`
+keep the `[n]` prefix of the owning agent. The system prompt is not shown;
+Codex and Vibe prepend it inside the provider. The 5000-line output limit
+still applies, so a long prompt pushes older lines out sooner; `events.jsonl`
+keeps everything.
 
 ## Messages
 

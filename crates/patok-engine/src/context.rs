@@ -259,6 +259,15 @@ impl SessionContext {
         self.engine().finish_session(role, start, outcome, slot);
     }
 
+    /// Reports one fan-out member's outcome after all its sessions (T29.1):
+    /// emitted once per member, so a shell can tell a new fan-out from a
+    /// multipass reviewer's next pass. Never called for the orchestrator or
+    /// a single agent.
+    pub(crate) fn member_finished(&self, member: u32, outcome: SessionOutcome) {
+        self.engine()
+            .emit(EngineEvent::MemberFinished { member, outcome });
+    }
+
     /// One stage-tile update followed by the rail refresh -- the single
     /// update path every tile change goes through.
     pub(crate) fn update_tiles(&self, update: impl FnOnce(&mut Tiles)) {

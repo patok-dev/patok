@@ -378,43 +378,82 @@ fn the_highlight_clears_on_a_tab_switch_by_key_and_by_click() {
     app.focus = FrameFocus::Output;
     let one = AgentSlot::Agent(1);
     let two = AgentSlot::Agent(2);
+
+    // A selection on the main stream survives the tabs appearing (T29.1):
+    // the orchestrator tab, selected by default, is the main stream itself.
+    delta(&mut app, "main stream text\n");
+    let buffer = draw_buffer_of(&app, 40, 24);
+    let (x, y) = find(&buffer, "main stream text");
+    down(&mut app, x, y);
+    drag(&mut app, x + 20, y);
+    assert_eq!(
+        up(&mut app, x + 20, y),
+        Action::Copy("main stream text".into())
+    );
     started(&mut app, one);
     started(&mut app, two);
     slotted_delta(&mut app, "tab one text\n", one);
     slotted_delta(&mut app, "tab two text\n", two);
     let buffer = draw_buffer_of(&app, 40, 24);
-    let (x, y) = find(&buffer, "tab one text");
+    assert!(all_reversed(&buffer, "main stream text"));
 
-    // Select the whole first tab's text.
+    // A tab switch by key drops the highlight: Right reaches agent 1 from
+    // the orchestrator...
+    press(&mut app, KeyCode::Right);
+    assert_eq!(app.run.tabs.as_ref().unwrap().selected, one);
+    let buffer = draw_buffer_of(&app, 40, 24);
+    assert!(none_reversed(&buffer, "tab one text"));
+    // ...and switching back stays cleared: the selection is gone, not parked.
+    press(&mut app, KeyCode::Left);
+    let buffer = draw_buffer_of(&app, 40, 24);
+    assert!(none_reversed(&buffer, "main stream text"));
+
+    // Select agent 1's text, then switch away and back by key.
+    press(&mut app, KeyCode::Right);
+    let buffer = draw_buffer_of(&app, 40, 24);
+    let (x, y) = find(&buffer, "tab one text");
     down(&mut app, x, y);
     drag(&mut app, x + 20, y);
     assert_eq!(up(&mut app, x + 20, y), Action::Copy("tab one text".into()));
     let buffer = draw_buffer_of(&app, 40, 24);
     assert!(all_reversed(&buffer, "tab one text"));
-
-    // A tab switch by key drops the highlight...
-    press(&mut app, KeyCode::Right);
-    let buffer = draw_buffer_of(&app, 40, 24);
-    assert!(none_reversed(&buffer, "tab two text"));
-    // ...and switching back stays cleared: the selection is gone, not parked.
     press(&mut app, KeyCode::Left);
+    draw_buffer_of(&app, 40, 24);
+    press(&mut app, KeyCode::Right);
     let buffer = draw_buffer_of(&app, 40, 24);
     assert!(none_reversed(&buffer, "tab one text"));
 
-    // Select again, then switch by clicking the other tab's label.
+    // Select again, then switch by clicking the other tab. The tabs are
+    // clicked by their recorded areas: identical agents keep identical
+    // names, so the label text is ambiguous.
     let (x, y) = find(&buffer, "tab one text");
     down(&mut app, x, y);
     drag(&mut app, x + 20, y);
     assert!(matches!(up(&mut app, x + 20, y), Action::Copy(_)));
     let buffer = draw_buffer_of(&app, 40, 24);
     assert!(all_reversed(&buffer, "tab one text"));
-    let (tx, ty) = find(&buffer, "2 claude");
-    assert_eq!(down(&mut app, tx, ty), Action::None);
+    let area = app
+        .layout
+        .tab_areas
+        .borrow()
+        .iter()
+        .find(|(slot, _)| *slot == two)
+        .map(|(_, area)| *area)
+        .expect("agent 2's tab is drawn");
+    assert_eq!(down(&mut app, area.x, area.y), Action::None);
+    assert_eq!(app.run.tabs.as_ref().unwrap().selected, two);
     let buffer = draw_buffer_of(&app, 40, 24);
     assert!(none_reversed(&buffer, "tab two text"));
     // Clicking back stays cleared too.
-    let (tx, ty) = find(&buffer, "1 claude");
-    assert_eq!(down(&mut app, tx, ty), Action::None);
+    let area = app
+        .layout
+        .tab_areas
+        .borrow()
+        .iter()
+        .find(|(slot, _)| *slot == one)
+        .map(|(_, area)| *area)
+        .expect("agent 1's tab is drawn");
+    assert_eq!(down(&mut app, area.x, area.y), Action::None);
     let buffer = draw_buffer_of(&app, 40, 24);
     assert!(none_reversed(&buffer, "tab one text"));
 }

@@ -89,7 +89,7 @@ pub async fn run(
     spawn: Spawner,
     project_dir: PathBuf,
 ) -> anyhow::Result<Outcome> {
-    let (mut app, updates) = attach(&mut client).await?;
+    let (mut app, updates) = attach(&mut client, crate::app::MainStream::Shell).await?;
     // The project facts behind the idle scenario are scanned before the first
     // frame renders.
     app.project_status = probe_status(&project_dir).await;
@@ -143,8 +143,12 @@ pub async fn run(
 
 /// Attaches and builds the shell state from the engine's first (info) message. Shared
 /// with the headless driver, so both attach through the identical snapshot decode.
+/// `main_stream` (T29.1) selects how slotted multi-agent output reaches the main
+/// stream: the interactive shell filters member output onto its tabs, headless
+/// keeps the labelled stream.
 pub(crate) async fn attach(
     client: &mut EngineClient<Channel>,
+    main_stream: crate::app::MainStream,
 ) -> anyhow::Result<(App, Streaming<patok_proto::EngineUpdate>)> {
     let mut updates = client
         .attach(AttachRequest {
@@ -166,7 +170,7 @@ pub(crate) async fn attach(
     let snapshot =
         Snapshot::from_state(&info.snapshot.context("attach carried no snapshot")?.state)
             .context("unreadable engine snapshot")?;
-    let mut app = App::new(snapshot, info.engine_version);
+    let mut app = App::with_main_stream(snapshot, info.engine_version, main_stream);
     app.check_version(env!("CARGO_PKG_VERSION"));
     Ok((app, updates))
 }
@@ -320,7 +324,7 @@ where
     app.status = Some("Starting a fresh engine...".into());
     terminal.draw(|frame| ui::render(frame, app))?;
     *client = spawn().await.context("could not start a fresh engine")?;
-    let (mut fresh, fresh_updates) = attach(client).await?;
+    let (mut fresh, fresh_updates) = attach(client, crate::app::MainStream::Shell).await?;
     fresh.run.completed = app.run.completed;
     fresh.status = Some("Engine restarted.".into());
     // A restart is not a close path: the interactive session belongs to the

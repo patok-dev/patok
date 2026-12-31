@@ -357,6 +357,37 @@ pub struct EventLines {
     pub slot: Option<AgentSlot>,
 }
 
+impl EventLines {
+    /// The output this event adds to an interactive shell's main stream
+    /// (T29.1): always `slot: None`, so nothing is labelled or buffered per
+    /// slot. A member agent's own output -- prompt, text, tool lines, streamed
+    /// deltas -- stays off the main stream and lives only on its tab; of a
+    /// member-slot event only the orchestrator-origin lines (the started and
+    /// finished status lines) remain. The orchestrator's own slotted output
+    /// and every slot-less event pass through unchanged, so the orchestrator
+    /// behaves exactly like a single agent and its output carries no
+    /// `[orchestrator]` prefix. `open` is the main pane's current open flag,
+    /// which an event filtered down to nothing leaves untouched.
+    pub fn for_main_stream(self, open: bool) -> Self {
+        match self.slot {
+            Some(AgentSlot::Agent(_)) => {
+                let lines: Vec<OutLine> = self
+                    .lines
+                    .into_iter()
+                    .filter(|line| line.origin == LineOrigin::Orchestrator)
+                    .collect();
+                EventLines {
+                    open: if lines.is_empty() { open } else { false },
+                    lines,
+                    append: None,
+                    slot: None,
+                }
+            }
+            _ => EventLines { slot: None, ..self },
+        }
+    }
+}
+
 /// What one engine event adds to the output pane: the completed lines to
 /// push, the streamed chunk to append and the pane's open flag once the
 /// output is applied. Pure: the pane's contents are not needed, only its
@@ -473,7 +504,8 @@ pub fn event_lines(event: &EngineEvent, open: bool) -> EventLines {
         | EngineEvent::PipelineChanged { .. }
         | EngineEvent::ModelCatalogChanged { .. }
         | EngineEvent::OverridesChanged { .. }
-        | EngineEvent::ProfilesChanged { .. } => no_lines(open),
+        | EngineEvent::ProfilesChanged { .. }
+        | EngineEvent::MemberFinished { .. } => no_lines(open),
     }
 }
 
@@ -1132,6 +1164,150 @@ mod tests {
         let out = event_lines(&event, false);
         assert_eq!(out.lines.len(), 1);
         assert_eq!(out.lines[0].kind, LineKind::Status);
+    }
+
+    /// T29.1: the main-stream filter keeps a member's started and finished
+    /// status lines but drops its prompt, text and tool output, and always
+    /// clears the slot so nothing is labelled.
+    #[test]
+    fn for_main_stream_keeps_only_the_orchestrator_origin_lines_of_a_member() {
+        // A member's start: the status line stays, the prompt lines go.
+        let started = EngineEvent::AgentStarted {
+            agent: "research".into(),
+            provider: "mock".into(),
+            model: None,
+            prompt: "alpha\nbeta".into(),
+            slot: Some(AgentSlot::Agent(2)),
+        };
+        let out = event_lines(&started, false).for_main_stream(false);
+        assert_eq!(out.slot, None);
+        assert_eq!(out.append, None);
+        assert!(!out.open);
+        assert_eq!(
+            out.lines,
+            vec![OutLine {
+                kind: LineKind::Status,
+                origin: LineOrigin::Orchestrator,
+                text: "Research 2 started (mock)".into(),
+            }]
+        );
+
+        // A member's finish: the status line stays.
+        let finished = EngineEvent::AgentFinished {
+            agent: "research".into(),
+            outcome: SessionOutcome::Finished,
+            duration_ms: 5_000,
+            slot: Some(AgentSlot::Agent(2)),
+        };
+        let out = event_lines(&finished, false).for_main_stream(false);
+        assert_eq!(out.slot, None);
+        assert_eq!(out.lines.len(), 1);
+        assert_eq!(out.lines[0].text, "Research 2 finished in 5 sec");
+
+        // A member's own output: text, tool lines and deltas all drop out,
+        // and the pane's open flag passes through untouched.
+        for event in [
+            EngineEvent::Agent {
+                event: AgentEvent::Text { text: "hi".into() },
+                slot: Some(AgentSlot::Agent(2)),
+            },
+            EngineEvent::Agent {
+                event: AgentEvent::ToolUse {
+                    name: "Bash".into(),
+                    input: "ls".into(),
+                },
+                slot: Some(AgentSlot::Agent(2)),
+            },
+            EngineEvent::Agent {
+                event: AgentEvent::TextDelta {
+                    text: "chunk".into(),
+                },
+                slot: Some(AgentSlot::Agent(2)),
+            },
+        ] {
+            let out = event_lines(&event, true).for_main_stream(true);
+            assert_eq!(out.slot, None, "{event:?}");
+            assert!(out.lines.is_empty(), "{event:?}");
+            assert_eq!(out.append, None, "{event:?}");
+            assert!(out.open, "{event:?}");
+            let out = event_lines(&event, false).for_main_stream(false);
+            assert!(!out.open, "{event:?}");
+        }
+    }
+
+    /// T29.1: the orchestrator's own slotted output and slot-less events pass
+    /// through the main-stream filter unchanged but for the slot, so the
+    /// orchestrator behaves exactly like a single agent, unlabelled.
+    #[test]
+    fn for_main_stream_passes_the_orchestrator_and_slot_less_events_through() {
+        // An orchestrator delta keeps its append and its open flag.
+        let delta = EngineEvent::Agent {
+            event: AgentEvent::TextDelta { text: "abc".into() },
+            slot: Some(AgentSlot::Orchestrator),
+        };
+        let out = event_lines(&delta, false).for_main_stream(false);
+        assert_eq!(out.slot, None);
+        assert_eq!(out.append.as_deref(), Some("abc"));
+        assert!(out.open);
+
+        // An orchestrator text line keeps its line, unlabelled.
+        let text = EngineEvent::Agent {
+            event: AgentEvent::Text { text: "hi".into() },
+            slot: Some(AgentSlot::Orchestrator),
+        };
+        let out = event_lines(&text, false).for_main_stream(false);
+        assert_eq!(out.slot, None);
+        assert_eq!(
+            out.lines,
+            vec![OutLine {
+                kind: LineKind::Text,
+                origin: LineOrigin::Agent,
+                text: "hi".into(),
+            }]
+        );
+
+        // A slot-less event is untouched.
+        let notice = EngineEvent::Notice {
+            level: NoticeLevel::Info,
+            text: "hello".into(),
+        };
+        assert_eq!(
+            event_lines(&notice, true).for_main_stream(true),
+            event_lines(&notice, true)
+        );
+
+        // Applying the filtered output to a pane leaves no label behind.
+        let mut pane = Pane::default();
+        let started = EngineEvent::AgentStarted {
+            agent: "research".into(),
+            provider: "mock".into(),
+            model: None,
+            prompt: String::new(),
+            slot: Some(AgentSlot::Orchestrator),
+        };
+        let open = pane.is_open();
+        pane.apply(event_lines(&started, open).for_main_stream(open));
+        let delta = EngineEvent::Agent {
+            event: AgentEvent::TextDelta {
+                text: "working".into(),
+            },
+            slot: Some(AgentSlot::Orchestrator),
+        };
+        let open = pane.is_open();
+        pane.apply(event_lines(&delta, open).for_main_stream(open));
+        let texts: Vec<&str> = pane.lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts, ["Research orchestrator started (mock)", "working"]);
+    }
+
+    /// T29.1: `MemberFinished` adds no lines anywhere.
+    #[test]
+    fn member_finished_adds_no_lines() {
+        let event = EngineEvent::MemberFinished {
+            member: 1,
+            outcome: SessionOutcome::Failed,
+        };
+        assert_eq!(event_lines(&event, true), no_lines(true));
+        assert_eq!(event_lines(&event, false), no_lines(false));
     }
 
     /// T12.1: a Pane fed two slotted AgentStarted events keeps each prompt

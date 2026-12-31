@@ -61,7 +61,8 @@ pub async fn run_until<W: Write>(
     // The same attach path the shell takes, so the snapshot decode and the recent-event
     // replay are identical: a headless run attaching mid-build shows the prior output
     // first, like the frame does.
-    let (mut app, mut updates) = crate::run::attach(&mut client).await?;
+    let (mut app, mut updates) =
+        crate::run::attach(&mut client, crate::app::MainStream::Labelled).await?;
     let mut printer = Printer {
         theme: color.then(|| app.theme()),
         ..Printer::default()
@@ -487,7 +488,9 @@ mod tests {
     use patok_core::task::Task;
 
     fn app_with_one_task() -> App {
-        App::new(
+        // Headless keeps the labelled stream (T29.1), so the helper builds
+        // the app in `Labelled` mode: `[2] tail` still holds.
+        App::with_main_stream(
             Snapshot {
                 project_dir: String::new(),
                 phase: Phase::Startup,
@@ -514,6 +517,7 @@ mod tests {
                 recent: vec![],
             },
             "test".into(),
+            crate::app::MainStream::Labelled,
         )
     }
 

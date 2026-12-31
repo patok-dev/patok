@@ -8340,8 +8340,19 @@ fn delta(text: &str, slot: AgentSlot) -> EngineEvent {
     }
 }
 
-/// Two agents streaming at once get a tab each plus the orchestrator's; keys and
-/// clicks switch, and the view follows the orchestrator only until a pick.
+/// An app in the `Labelled` main-stream mode, the way headless attaches
+/// (T29.1): slotted output keeps its `[n]` labels on the main stream.
+fn labelled_app() -> App {
+    App::with_main_stream(
+        snapshot(TASKS).build(),
+        "0.1.0".into(),
+        patok_tui::MainStream::Labelled,
+    )
+}
+
+/// Two agents streaming at once get a tab each plus the orchestrator's, which
+/// comes first and is selected by default; keys and clicks switch, and the
+/// view never moves by itself (T29.1).
 #[test]
 fn agent_tabs_switch_by_key_click_and_orchestrator_start() {
     let one = AgentSlot::Agent(1);
@@ -8354,31 +8365,48 @@ fn agent_tabs_switch_by_key_click_and_orchestrator_start() {
     app.apply(delta("beta", two));
     app.apply(delta("gamma", one));
 
+    // The orchestrator tab comes first and is selected by default, so the
+    // frame shows the main stream: the started lines stay, the members'
+    // own output does not.
     let screen = draw(&app, 80, 14);
     assert!(
-        screen.contains(" 1 claude-sonnet  2 vibe  orchestrator "),
+        screen.contains(" orchestrator  claude-sonnet  vibe "),
         "{screen}"
     );
+    assert!(screen.contains("Discovery 1 started"), "{screen}");
+    assert!(!screen.contains("alpha"), "{screen}");
+    assert_eq!(
+        app.run.tabs.as_ref().unwrap().selected,
+        AgentSlot::Orchestrator
+    );
+
+    // Right reaches agent 1, whose tab holds its own output.
+    press(&mut app, KeyCode::Right);
+    assert_eq!(app.run.tabs.as_ref().unwrap().selected, one);
+    let screen = draw(&app, 80, 14);
     assert!(screen.contains("alpha gamma"), "{screen}");
     assert!(!screen.contains("beta"), "{screen}");
 
-    press(&mut app, KeyCode::Right);
-    let screen = draw(&app, 80, 14);
-    assert!(screen.contains("beta"), "{screen}");
-    assert!(!screen.contains("alpha"), "{screen}");
-
-    // The user picked a tab, so the orchestrator's start leaves the view.
+    // The orchestrator's start does not move a picked view.
     app.apply(started("claude", None, AgentSlot::Orchestrator));
-    assert_eq!(app.run.tabs.as_ref().unwrap().selected, two);
+    assert_eq!(app.run.tabs.as_ref().unwrap().selected, one);
 
+    // A click switches tabs too.
     draw(&app, 80, 14);
-    let area = app.layout.tab_areas.borrow()[0].1;
+    let area = app
+        .layout
+        .tab_areas
+        .borrow()
+        .iter()
+        .find(|(slot, _)| *slot == two)
+        .map(|(_, area)| *area)
+        .expect("agent 2's tab is drawn");
     app.on_mouse(mouse(
         MouseEventKind::Down(MouseButton::Left),
         area.x,
         area.y,
     ));
-    assert_eq!(app.run.tabs.as_ref().unwrap().selected, one);
+    assert_eq!(app.run.tabs.as_ref().unwrap().selected, two);
 
     // A single-agent run has no tabs.
     app.apply(EngineEvent::AgentStarted {
@@ -8393,28 +8421,54 @@ fn agent_tabs_switch_by_key_click_and_orchestrator_start() {
     assert!(app.layout.tab_areas.borrow().is_empty());
 }
 
+/// T29.1: the view never moves by itself, and every fan-out opens fresh tabs
+/// -- also after a fan-out in which all members failed, with the same role
+/// and the same providers.
 #[test]
-fn the_view_moves_to_the_orchestrator_and_a_new_run_opens_new_tabs() {
+fn the_view_never_moves_by_itself_and_a_new_fan_out_opens_fresh_tabs() {
     let mut app = app();
     app.apply(started("claude", None, AgentSlot::Agent(1)));
     app.apply(started("vibe", None, AgentSlot::Agent(2)));
+    // The members' starts leave the view on the orchestrator tab.
+    assert_eq!(
+        app.run.tabs.as_ref().unwrap().selected,
+        AgentSlot::Orchestrator
+    );
     app.apply(started("claude", None, AgentSlot::Orchestrator));
     assert_eq!(
         app.run.tabs.as_ref().unwrap().selected,
         AgentSlot::Orchestrator
     );
+
+    // Every member reports Failed: the group closes.
+    for member in [1u32, 2] {
+        app.apply(EngineEvent::MemberFinished {
+            member,
+            outcome: SessionOutcome::Failed,
+        });
+    }
     app.apply(EngineEvent::DiscoveryChanged { discovering: false });
-    app.apply(started("vibe", None, AgentSlot::Agent(1)));
+    let old_id = app.run.tabs.as_ref().unwrap().id;
+
+    // The next fan-out -- the same role with the same providers -- opens a
+    // fresh group with fresh tabs, the orchestrator selected.
+    app.apply(started("claude", None, AgentSlot::Agent(1)));
     let tabs = app.run.tabs.as_ref().unwrap();
+    assert_ne!(tabs.id, old_id, "a new fan-out opens a fresh group");
     assert_eq!(tabs.tabs.len(), 2);
-    assert_eq!(tabs.selected, AgentSlot::Agent(1));
+    assert_eq!(tabs.selected, AgentSlot::Orchestrator);
+    assert!(
+        tabs.tabs.iter().all(|tab| tab.outcome.is_none()),
+        "the fresh tabs carry no outcome"
+    );
 }
 
 /// The shared pane, which headless prints, keeps each agent's lines whole and
-/// labelled however their deltas interleave.
+/// labelled however their deltas interleave; headless attaches in the
+/// `Labelled` main-stream mode (T29.1).
 #[test]
 fn interleaved_agents_make_whole_labelled_lines() {
-    let mut app = app();
+    let mut app = labelled_app();
     app.apply(delta("one ", AgentSlot::Agent(1)));
     app.apply(delta("two\n", AgentSlot::Agent(2)));
     app.apply(delta("done\nrest", AgentSlot::Agent(1)));
@@ -8427,6 +8481,366 @@ fn interleaved_agents_make_whole_labelled_lines() {
         .map(|l| l.text.as_str())
         .collect();
     assert_eq!(lines, ["[2] two", "[1] one done", "[1] rest"]);
+}
+
+/// T29.1: the orchestrator tab is the main stream itself: the earlier history
+/// continues there and the orchestrator's own output carries no prefix.
+#[test]
+fn the_orchestrator_tab_is_the_main_stream_with_unprefixed_output() {
+    let mut app = app();
+    // Earlier history, before any fan-out.
+    app.apply(EngineEvent::TaskStarted {
+        id: "T1.1".into(),
+        description: "add the parser".into(),
+    });
+    app.apply(EngineEvent::Agent {
+        event: AgentEvent::Text {
+            text: "earlier history".into(),
+        },
+        slot: None,
+    });
+    // A fan-out starts; the orchestrator tab is selected by default.
+    app.apply(started("claude", None, AgentSlot::Agent(1)));
+    app.apply(started("claude", None, AgentSlot::Orchestrator));
+    // The orchestrator's own output reaches the main stream unprefixed.
+    app.apply(EngineEvent::Agent {
+        event: AgentEvent::TextDelta {
+            text: "orchestrator text".into(),
+        },
+        slot: Some(AgentSlot::Orchestrator),
+    });
+    app.apply(EngineEvent::Agent {
+        event: AgentEvent::TextDelta {
+            text: " continues".into(),
+        },
+        slot: Some(AgentSlot::Orchestrator),
+    });
+
+    let tabs = app.run.tabs.as_ref().unwrap();
+    assert_eq!(tabs.selected, AgentSlot::Orchestrator);
+    // The orchestrator tab's own pane is never fed: it is the main stream.
+    let orchestrator = tabs
+        .tabs
+        .iter()
+        .find(|t| t.slot == AgentSlot::Orchestrator)
+        .unwrap();
+    assert!(orchestrator.pane.is_empty());
+
+    // The main stream holds the earlier history and the orchestrator's
+    // unprefixed text.
+    let texts: Vec<&str> = app
+        .run
+        .output
+        .lines
+        .iter()
+        .map(|l| l.text.as_str())
+        .collect();
+    assert!(texts.contains(&"── T1.1: add the parser"), "{texts:?}");
+    assert!(texts.contains(&"earlier history"), "{texts:?}");
+    assert!(texts.contains(&"orchestrator text continues"), "{texts:?}");
+    assert!(
+        !texts.iter().any(|t| t.starts_with("[orchestrator]")),
+        "{texts:?}"
+    );
+
+    // The frame shows the main stream while the orchestrator tab is selected.
+    app.focus = FrameFocus::Output;
+    let screen = draw(&app, 80, 14);
+    assert!(screen.contains("earlier history"), "{screen}");
+    assert!(screen.contains("orchestrator text continues"), "{screen}");
+}
+
+/// T29.1: a member's prompt, text and tool lines stay off the main stream and
+/// live only on its tab; the started and finished lines remain in the main
+/// stream.
+#[test]
+fn member_output_stays_on_its_tab_and_out_of_the_main_stream() {
+    let one = AgentSlot::Agent(1);
+    let two = AgentSlot::Agent(2);
+    let mut app = app();
+    app.apply(EngineEvent::AgentStarted {
+        agent: "discovery".into(),
+        provider: "claude".into(),
+        model: None,
+        prompt: "member one prompt".into(),
+        slot: Some(one),
+    });
+    app.apply(EngineEvent::AgentStarted {
+        agent: "discovery".into(),
+        provider: "vibe".into(),
+        model: None,
+        prompt: "member two prompt".into(),
+        slot: Some(two),
+    });
+    app.apply(EngineEvent::Agent {
+        event: AgentEvent::Text {
+            text: "member one text".into(),
+        },
+        slot: Some(one),
+    });
+    app.apply(EngineEvent::Agent {
+        event: AgentEvent::ToolUse {
+            name: "Bash".into(),
+            input: "ls".into(),
+        },
+        slot: Some(two),
+    });
+    app.apply(EngineEvent::AgentFinished {
+        agent: "discovery".into(),
+        outcome: SessionOutcome::Finished,
+        duration_ms: 1000,
+        slot: Some(one),
+    });
+
+    // The main stream: the started and finished lines, none of the members'
+    // own output.
+    let texts: Vec<&str> = app
+        .run
+        .output
+        .lines
+        .iter()
+        .map(|l| l.text.as_str())
+        .collect();
+    assert!(texts.contains(&"Discovery 1 started (claude)"), "{texts:?}");
+    assert!(texts.contains(&"Discovery 2 started (vibe)"), "{texts:?}");
+    assert!(
+        texts.contains(&"Discovery 1 finished in 1 sec"),
+        "{texts:?}"
+    );
+    for absent in [
+        "member one prompt",
+        "member two prompt",
+        "member one text",
+        "▸ Bash ls",
+    ] {
+        assert!(
+            !texts.contains(&absent),
+            "the main stream holds {absent:?}: {texts:?}"
+        );
+    }
+
+    // Each member tab holds its own prompt, text and tool lines.
+    let tabs = app.run.tabs.as_ref().unwrap();
+    let tab1 = tabs.tabs.iter().find(|t| t.slot == one).unwrap();
+    let tab2 = tabs.tabs.iter().find(|t| t.slot == two).unwrap();
+    let texts1: Vec<&str> = tab1.pane.lines.iter().map(|l| l.text.as_str()).collect();
+    let texts2: Vec<&str> = tab2.pane.lines.iter().map(|l| l.text.as_str()).collect();
+    assert!(texts1.contains(&"member one prompt"), "{texts1:?}");
+    assert!(texts1.contains(&"member one text"), "{texts1:?}");
+    assert!(!texts1.contains(&"member two prompt"), "{texts1:?}");
+    assert!(texts2.contains(&"member two prompt"), "{texts2:?}");
+    assert!(texts2.contains(&"▸ Bash ls"), "{texts2:?}");
+    assert!(!texts2.contains(&"member one text"), "{texts2:?}");
+}
+
+/// T29.1: a multipass reviewer starts once per pass on the same slot; the
+/// passes share one tab and no new group opens between them.
+#[test]
+fn multipass_passes_share_one_tab() {
+    let one = AgentSlot::Agent(1);
+    let mut app = app();
+    app.apply(started("claude", None, one));
+    app.apply(started("vibe", None, AgentSlot::Agent(2)));
+    let id = app.run.tabs.as_ref().unwrap().id;
+    // Pass one ends; pass two starts on the same slot.
+    app.apply(EngineEvent::AgentFinished {
+        agent: "discovery".into(),
+        outcome: SessionOutcome::Finished,
+        duration_ms: 1000,
+        slot: Some(one),
+    });
+    app.apply(started("claude", None, one));
+    app.apply(delta("pass two text", one));
+
+    let tabs = app.run.tabs.as_ref().unwrap();
+    assert_eq!(tabs.id, id, "no new group between passes");
+    assert_eq!(tabs.tabs.len(), 3, "the orchestrator plus two members");
+    // The tab kept its output across the passes and shows both starts.
+    let tab1 = tabs.tabs.iter().find(|t| t.slot == one).unwrap();
+    let texts: Vec<&str> = tab1.pane.lines.iter().map(|l| l.text.as_str()).collect();
+    assert!(texts.contains(&"pass two text"), "{texts:?}");
+    assert_eq!(
+        texts.iter().filter(|t| t.contains("started")).count(),
+        2,
+        "{texts:?}"
+    );
+}
+
+/// T29.1: tabs appearing or going while the main stream is shown never move
+/// the view; a scroll resets only when the shown member pane changes.
+#[test]
+fn the_scroll_is_kept_when_tabs_appear() {
+    let mut app = app();
+    app.focus = FrameFocus::Output;
+    for i in 0..30 {
+        app.apply(EngineEvent::Agent {
+            event: AgentEvent::Text {
+                text: format!("line {i}"),
+            },
+            slot: None,
+        });
+    }
+    app.scroll = 5;
+    // A fan-out starts: the tabs appear, the orchestrator tab stays selected.
+    app.apply(started("claude", None, AgentSlot::Agent(1)));
+    app.apply(started("vibe", None, AgentSlot::Agent(2)));
+    assert_eq!(app.scroll, 5, "the main stream's scroll is kept");
+    assert_eq!(
+        app.run.tabs.as_ref().unwrap().selected,
+        AgentSlot::Orchestrator
+    );
+    // The tabs go away again: still no move.
+    app.apply(EngineEvent::AgentStarted {
+        agent: "builder".into(),
+        provider: "claude".into(),
+        model: None,
+        prompt: String::new(),
+        slot: None,
+    });
+    assert_eq!(app.scroll, 5, "the scroll survives the tabs going");
+
+    // A scroll made in a member pane resets when that pane is replaced.
+    app.apply(started("claude", None, AgentSlot::Agent(1)));
+    press(&mut app, KeyCode::Right);
+    assert_eq!(app.run.tabs.as_ref().unwrap().selected, AgentSlot::Agent(1));
+    app.scroll = 3;
+    app.apply(EngineEvent::MemberFinished {
+        member: 1,
+        outcome: SessionOutcome::Failed,
+    });
+    assert_eq!(app.scroll, 3, "the member's own events keep its scroll");
+    app.apply(started("claude", None, AgentSlot::Agent(1)));
+    assert_eq!(app.scroll, 0, "a replaced member pane resets the scroll");
+}
+
+/// T29.1: a reattach replays the recent events into the tabs -- the
+/// orchestrator first, then the members in order, the orchestrator selected --
+/// with the main stream filtered and the outcomes restored.
+#[test]
+fn a_reattach_replays_the_tabs_through_the_recent_events() {
+    let one = AgentSlot::Agent(1);
+    let two = AgentSlot::Agent(2);
+    let recent = vec![
+        EngineEvent::TaskStarted {
+            id: "T1.1".into(),
+            description: "add the parser".into(),
+        },
+        started("claude", Some("claude-sonnet-5-5"), one),
+        started("vibe", None, two),
+        delta("member one text", one),
+        delta("member two text", two),
+        EngineEvent::Agent {
+            event: AgentEvent::TextDelta {
+                text: "orchestrator text".into(),
+            },
+            slot: Some(AgentSlot::Orchestrator),
+        },
+        EngineEvent::MemberFinished {
+            member: 1,
+            outcome: SessionOutcome::Finished,
+        },
+        EngineEvent::MemberFinished {
+            member: 2,
+            outcome: SessionOutcome::Failed,
+        },
+    ];
+    let app = App::with_main_stream(
+        snapshot(TASKS).recent(recent).build(),
+        "0.1.0".into(),
+        patok_tui::MainStream::Shell,
+    );
+
+    let tabs = app.run.tabs.as_ref().expect("the replay rebuilds the tabs");
+    let slots: Vec<AgentSlot> = tabs.tabs.iter().map(|t| t.slot).collect();
+    assert_eq!(slots, [AgentSlot::Orchestrator, one, two]);
+    assert_eq!(tabs.selected, AgentSlot::Orchestrator);
+    // The outcomes survived the replay.
+    let tab1 = tabs.tabs.iter().find(|t| t.slot == one).unwrap();
+    let tab2 = tabs.tabs.iter().find(|t| t.slot == two).unwrap();
+    assert_eq!(tab1.outcome, Some(SessionOutcome::Finished));
+    assert_eq!(tab2.outcome, Some(SessionOutcome::Failed));
+    // The main stream holds the history and the orchestrator's unprefixed
+    // text, but not the members' output.
+    let texts: Vec<&str> = app
+        .run
+        .output
+        .lines
+        .iter()
+        .map(|l| l.text.as_str())
+        .collect();
+    assert!(texts.contains(&"── T1.1: add the parser"), "{texts:?}");
+    assert!(texts.contains(&"orchestrator text"), "{texts:?}");
+    assert!(!texts.contains(&"member one text"), "{texts:?}");
+    assert!(!texts.contains(&"member two text"), "{texts:?}");
+    // The member tabs hold their own output.
+    let texts1: Vec<&str> = tab1.pane.lines.iter().map(|l| l.text.as_str()).collect();
+    let texts2: Vec<&str> = tab2.pane.lines.iter().map(|l| l.text.as_str()).collect();
+    assert!(texts1.contains(&"member one text"), "{texts1:?}");
+    assert!(texts2.contains(&"member two text"), "{texts2:?}");
+}
+
+/// T29.1: the recent-event ring may have dropped a member's AgentStarted; a
+/// member-slot event recreates the missing tab (and a missing group with an
+/// empty role), and the next AgentStarted fills the role and provider in
+/// instead of replacing the group.
+#[test]
+fn a_reattach_recreates_a_tab_whose_start_was_evicted() {
+    let one = AgentSlot::Agent(1);
+    let two = AgentSlot::Agent(2);
+    // Member 1's AgentStarted fell out of the ring; member 2's start and both
+    // members' output survived.
+    let recent = vec![
+        started("vibe", None, two),
+        delta("member one text", one),
+        delta("member two text", two),
+    ];
+    let mut app = App::with_main_stream(
+        snapshot(TASKS).recent(recent).build(),
+        "0.1.0".into(),
+        patok_tui::MainStream::Shell,
+    );
+    {
+        let tabs = app
+            .run
+            .tabs
+            .as_ref()
+            .expect("the replay rebuilds the group");
+        let slots: Vec<AgentSlot> = tabs.tabs.iter().map(|t| t.slot).collect();
+        assert_eq!(slots, [AgentSlot::Orchestrator, one, two]);
+        // The recreated tab holds the output that survived, with no provider
+        // yet: the label falls back to "agent".
+        let tab1 = tabs.tabs.iter().find(|t| t.slot == one).unwrap();
+        let texts: Vec<&str> = tab1.pane.lines.iter().map(|l| l.text.as_str()).collect();
+        assert!(texts.contains(&"member one text"), "{texts:?}");
+        assert_eq!(tab1.label(), "agent");
+    }
+    // The next AgentStarted joins the recreated group and fills the tab in.
+    let id = app.run.tabs.as_ref().unwrap().id;
+    app.apply(started("claude", Some("claude-sonnet-5-5"), one));
+    let tabs = app.run.tabs.as_ref().unwrap();
+    assert_eq!(tabs.id, id, "the start joins the recreated group");
+    let tab1 = tabs.tabs.iter().find(|t| t.slot == one).unwrap();
+    assert_eq!(tab1.label(), "claude-sonnet");
+    let texts: Vec<&str> = tab1.pane.lines.iter().map(|l| l.text.as_str()).collect();
+    assert!(
+        texts.contains(&"member one text"),
+        "the tab kept its output: {texts:?}"
+    );
+
+    // With no AgentStarted in the ring at all, the first member-slot event
+    // recreates the group with an empty role, which the next start fills in.
+    let recent = vec![delta("member one text", one)];
+    let mut app = App::with_main_stream(
+        snapshot(TASKS).recent(recent).build(),
+        "0.1.0".into(),
+        patok_tui::MainStream::Shell,
+    );
+    let id = app.run.tabs.as_ref().unwrap().id;
+    app.apply(started("claude", None, one));
+    let tabs = app.run.tabs.as_ref().unwrap();
+    assert_eq!(tabs.id, id, "the start fills the empty role in");
+    let tab1 = tabs.tabs.iter().find(|t| t.slot == one).unwrap();
+    assert_eq!(tab1.label(), "claude");
 }
 
 /// T12.1: in a two-agent run each tab shows its own prompt after its started

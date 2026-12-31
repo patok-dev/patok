@@ -7,10 +7,10 @@
 //! reducer each read as one thing. Pure: no I/O, so it is tested without a
 //! terminal.
 
-use patok_core::event::{AgentEvent, EngineEvent, Phase, TaskOutcome};
+use patok_core::event::{AgentEvent, AgentSlot, EngineEvent, Phase, TaskOutcome};
 use patok_core::output::{LineKind, LineOrigin, OutLine, event_lines};
 
-use crate::app::App;
+use crate::app::{App, MainStream};
 use crate::modal::Modal;
 use crate::reader::follow_task;
 use crate::view::FrameFocus;
@@ -27,13 +27,26 @@ impl App {
     fn dispatch_event(&mut self, event: EngineEvent) {
         // The shared mapping owns the pane's lines; it reads only the pane's
         // open flag, captured here before the state match runs.
-        let out = event_lines(&event, self.run.output.is_open());
+        let open = self.run.output.is_open();
+        let out = event_lines(&event, open);
+        // T29.1: the interactive shell's main stream keeps a member's own
+        // output on its tab; headless keeps the labelled stream unchanged.
+        let out = match self.main_stream {
+            MainStream::Shell => out.for_main_stream(open),
+            MainStream::Labelled => out,
+        };
 
-        // Update tabs before the existing match consumes the event
-        let selected = self.run.tabs.as_ref().map(|t| t.selected);
+        // Update tabs before the existing match consumes the event. A scroll
+        // position belongs to the pane it was made in (T29.1): it resets only
+        // when the shown member pane changes, so tabs appearing or going
+        // while the main stream is shown never move the view.
+        fn shown_member(tabs: &Option<crate::tabs::AgentTabs>) -> Option<(u64, AgentSlot)> {
+            tabs.as_ref()
+                .and_then(|group| group.member_tab().map(|tab| (group.id, tab.slot)))
+        }
+        let before = shown_member(&self.run.tabs);
         crate::tabs::update_tabs(&mut self.run.tabs, &event);
-        // A scroll position belongs to the pane it was made in.
-        if self.run.tabs.as_ref().map(|t| t.selected) != selected {
+        if shown_member(&self.run.tabs) != before {
             self.scroll = 0;
         }
 
@@ -186,6 +199,9 @@ impl App {
                 self.profile = active;
             }
             EngineEvent::Notice { .. } => {}
+            // A member's outcome feeds the tab state (update_tabs), not the
+            // run state or the pane (T29.1).
+            EngineEvent::MemberFinished { .. } => {}
         }
         // Use Pane::apply which handles per-slot buffering and labelling
         self.run.output.apply(out);
@@ -193,9 +209,12 @@ impl App {
 
     pub(crate) fn push(&mut self, origin: LineOrigin, kind: LineKind, text: String) {
         let line = OutLine { kind, origin, text };
-        // The shell's own lines show on whichever tab is in view.
+        // The shell's own lines show on the member tabs; the orchestrator tab
+        // is the main stream itself, which takes the line below (T29.1).
         for tab in self.run.tabs.iter_mut().flat_map(|group| &mut group.tabs) {
-            tab.pane.push(line.clone());
+            if tab.slot != AgentSlot::Orchestrator {
+                tab.pane.push(line.clone());
+            }
         }
         self.run.output.push(line);
     }

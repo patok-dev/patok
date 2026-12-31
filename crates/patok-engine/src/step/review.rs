@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use futures::future::join_all;
 use patok_core::complexity::{self, Complexity};
-use patok_core::event::{AgentRole, AgentSlot, NoticeLevel};
+use patok_core::event::{AgentRole, AgentSlot, NoticeLevel, SessionOutcome};
 use patok_core::task::Task;
 use patok_providers::Provider;
 
@@ -388,7 +388,7 @@ impl<'a> ReviewStep<'a> {
                     });
 
                     let future = async move {
-                        review_member(
+                        let result = review_member(
                             ctx,
                             &task,
                             member,
@@ -399,7 +399,19 @@ impl<'a> ReviewStep<'a> {
                             announced,
                             sequence,
                         )
-                        .await
+                        .await;
+                        // T29.1: report the member's outcome after its last
+                        // pass, so the shell can tell this fan-out's end from
+                        // a multipass reviewer's next pass. A missing report
+                        // counts as failed; a cancel between passes as
+                        // cancelled.
+                        let outcome = match &result {
+                            MemberResult::Proposal(_) => SessionOutcome::Finished,
+                            MemberResult::Failed => SessionOutcome::Failed,
+                            MemberResult::Cancelled => SessionOutcome::Cancelled,
+                        };
+                        ctx.member_finished(member.index, outcome);
+                        result
                     };
                     futures.push(future);
                 }

@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
 use futures::future::join_all;
-use patok_core::event::{AgentRole, AgentSlot, NoticeLevel};
+use patok_core::event::{AgentRole, AgentSlot, NoticeLevel, SessionOutcome};
 
 use crate::context::{Member, SessionContext};
 use crate::step::agent_run::{AgentPrompt, StageExit, StageStart, StageWords, run_stage_inner};
@@ -252,6 +252,22 @@ pub(crate) async fn run_proposals(
             )
             .await;
 
+            // T29.1: report the member's outcome as soon as it ends, so the
+            // shell can close the tab group once every member has reported. A
+            // completed session with blank captured text counts as failed.
+            let outcome = match &exit {
+                StageExit::Completed(events) => {
+                    if crate::agents::captured_text(events).trim().is_empty() {
+                        SessionOutcome::Failed
+                    } else {
+                        SessionOutcome::Finished
+                    }
+                }
+                StageExit::Cancelled => SessionOutcome::Cancelled,
+                StageExit::Failed => SessionOutcome::Failed,
+            };
+            ctx.member_finished(member.index, outcome);
+
             (member.index, exit, record)
         };
 
@@ -367,6 +383,11 @@ pub(crate) async fn propose(
                 NoticeLevel::Error,
                 format!("could not read task file for {} fanout", config.word),
             );
+            // The members were announced but never run; report each as
+            // failed so the shell closes the tab group (T29.1).
+            for member in members {
+                ctx.member_finished(member.index, SessionOutcome::Failed);
+            }
             return Proposals::AllFailed;
         }
     };

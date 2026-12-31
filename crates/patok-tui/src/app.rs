@@ -687,6 +687,19 @@ pub struct DialogState {
     pub agent_toggle: Cell<Rect>,
 }
 
+/// How a shell treats slotted multi-agent output on its main stream (T29.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MainStream {
+    /// The interactive shell: a member agent's own output stays on its tab;
+    /// the main stream keeps the orchestrator's output (unlabelled) and the
+    /// started/finished status lines.
+    Shell,
+    /// Headless output and the history writer: the labelled stream, `[n]`
+    /// prefixes and all, exactly as [`patok_core::output::Pane::apply`]
+    /// produces it.
+    Labelled,
+}
+
 pub struct App {
     pub(crate) project: String,
     /// The open modals, one stack (finding 20, the rest): the bottom modal
@@ -730,6 +743,9 @@ pub struct App {
     /// The engine-reduced run state: the phase, the run flags, the active
     /// agent, provider and model, the task list and the output pane.
     pub run: RunState,
+    /// How slotted multi-agent output reaches the main stream (T29.1); set at
+    /// construction, before the recent-event replay.
+    pub main_stream: MainStream,
     /// The session timer's clock.
     pub clock: SessionClock,
     /// The render-side layout caches the ui module writes.
@@ -787,7 +803,22 @@ pub struct App {
 }
 
 impl App {
+    /// Builds the shell state in the `Shell` main-stream mode. Production
+    /// attaches through [`App::with_main_stream`] with an explicit mode; this
+    /// delegate stays on the test surface.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new(snapshot: Snapshot, engine_version: String) -> Self {
+        Self::with_main_stream(snapshot, engine_version, MainStream::Shell)
+    }
+
+    /// Builds the shell state from the attach snapshot in the given main-stream
+    /// mode (T29.1). The mode is set before the recent-event replay, so the
+    /// replayed output lands on the stream the mode implies.
+    pub fn with_main_stream(
+        snapshot: Snapshot,
+        engine_version: String,
+        main_stream: MainStream,
+    ) -> Self {
         let mut app = Self {
             project: snapshot.project_dir,
             modals: ModalStack::new(),
@@ -822,6 +853,7 @@ impl App {
                 output: Pane::default(),
                 tabs: None,
             },
+            main_stream,
             clock: SessionClock::new(),
             layout: LayoutCache::default(),
             stop: StopState::default(),

@@ -5304,6 +5304,45 @@ async fn multi_agent_review_members_get_the_plan_when_claims_are_missing() {
     );
 }
 
+/// T29.1: every fan-out member reports exactly one MemberFinished after its
+/// last session -- Finished for a proposal, Failed for a blank result -- and
+/// the orchestrator never reports one.
+#[tokio::test]
+async fn multi_agent_review_reports_one_member_finished_per_member() {
+    let fixture = Fixture::new("- [ ] T1.1: add the greeting file\n");
+    let claude = MockProvider::per_session(vec![
+        builder_with_claims("greeting.txt", "hello\n", "none"),
+        // Member 1 returns a blank result: a missing report counts as failed.
+        vec![Step::Event(AgentEvent::Result {
+            text: "  \n".into(),
+        })],
+        // The orchestrator review.
+        review_pass(),
+    ]);
+    let codex = MockProvider::per_session(vec![review_pass()]);
+    let engine = fixture.engine_multi_agent_review(claude.clone(), codex.clone(), false);
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    let events = collect_until(&mut attachment.events, is_phase_startup).await;
+
+    let mut finished: Vec<(u32, SessionOutcome)> = events
+        .iter()
+        .filter_map(|event| match event {
+            EngineEvent::MemberFinished { member, outcome } => Some((*member, *outcome)),
+            _ => None,
+        })
+        .collect();
+    // The members run in parallel, so their reports may arrive in either
+    // order; each member reports exactly once.
+    finished.sort_by_key(|(member, _)| *member);
+    assert_eq!(
+        finished,
+        [(1, SessionOutcome::Failed), (2, SessionOutcome::Finished)],
+        "{events:#?}"
+    );
+}
+
 // ============================================================================
 // Group review scope: every covered task, its claims and every plan (T11.3)
 // ============================================================================

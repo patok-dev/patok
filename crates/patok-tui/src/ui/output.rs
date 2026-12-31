@@ -3,6 +3,7 @@
 //! and human-duration formatters) live in the shared output module
 //! ([`patok_core::output`]); the frame keeps the timer's `mm:ss` formatting.
 
+use patok_core::event::AgentSlot;
 use patok_core::output::{LineKind, OutLine, Pane, agent_display};
 use patok_providers::ProviderKind;
 use ratatui::Frame;
@@ -203,20 +204,34 @@ pub(super) fn render_output(frame: &mut Frame, app: &App, area: Rect, collapsed:
     app.layout.tab_areas.borrow_mut().clear();
     let tabs = app.run.tabs.as_ref();
     let tab = tabs.and_then(|group| group.selected_tab());
-    // T23.1: which pane the frame shows, for the mouse selection -- the
-    // run's own output, or the selected tab of the group (a replaced group
-    // restarts line numbers, so the group's unique id is part of the key).
-    let pane_key: PaneKey = match (tabs, tab) {
+    // T29.1: the pane and its key come from the selected member tab. The
+    // orchestrator tab is the main stream itself, so it gives `None` and the
+    // run's own output -- a mouse selection on the main stream survives tabs
+    // appearing. T23.1: a replaced group restarts line numbers, so the
+    // group's unique id is part of a member key.
+    let member = tabs.and_then(|group| group.member_tab());
+    let pane_key: PaneKey = match (tabs, member) {
         (Some(group), Some(tab)) => Some((group.id, tab.slot)),
         _ => None,
     };
     // The title names the selected tab's agent; an orchestrator that has not
-    // started yet has none, so the run's readout stands in.
+    // started yet has none, so agent 1's tab stands in (the orchestrator runs
+    // as agent 1), which keeps the title from flickering with member events;
+    // failing that, the run's readout stands in.
     let (provider, model) = match tab {
         Some(tab) if !tab.provider.is_empty() => (
             tab.provider.as_str(),
             tab.model.as_deref().unwrap_or_default(),
         ),
+        Some(tab) if tab.slot == AgentSlot::Orchestrator => {
+            match tabs.and_then(|group| group.tabs.iter().find(|t| t.slot == AgentSlot::Agent(1))) {
+                Some(first) if !first.provider.is_empty() => (
+                    first.provider.as_str(),
+                    first.model.as_deref().unwrap_or_default(),
+                ),
+                _ => (app.run.provider.as_str(), app.run.model.as_str()),
+            }
+        }
         _ => (app.run.provider.as_str(), app.run.model.as_str()),
     };
     let timer = app.session_elapsed().map(format_elapsed);
@@ -280,7 +295,7 @@ pub(super) fn render_output(frame: &mut Frame, app: &App, area: Rect, collapsed:
     let (max_scroll, rows) = render_pane(
         frame,
         theme,
-        tab.map_or(&app.run.output, |tab| &tab.pane),
+        member.map_or(&app.run.output, |tab| &tab.pane),
         app.scroll,
         "no output yet",
         content,
