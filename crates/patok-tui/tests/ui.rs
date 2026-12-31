@@ -6472,6 +6472,25 @@ mod stop_dialog {
     }
 
     #[test]
+    fn j_k_move_the_selection() {
+        let mut app = open();
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.stop.selected, 1);
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.stop.selected, 2);
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.stop.selected, 2, "clamped at the last row");
+        press(&mut app, KeyCode::Char('k'));
+        assert_eq!(app.stop.selected, 1);
+        press(&mut app, KeyCode::Char('k'));
+        assert_eq!(app.stop.selected, 0);
+        press(&mut app, KeyCode::Char('k'));
+        assert_eq!(app.stop.selected, 0, "clamped at the first row");
+        assert!(app.stop_open());
+        assert!(!app.run.stopping);
+    }
+
+    #[test]
     fn enter_on_soft_stop_soft_stops() {
         let mut app = open();
         assert_eq!(press(&mut app, KeyCode::Enter), Action::Quit);
@@ -6558,7 +6577,6 @@ mod stop_dialog {
             KeyCode::Char('d'),
             KeyCode::Char('q'),
             KeyCode::Tab,
-            KeyCode::Char('j'),
             KeyCode::PageUp,
         ] {
             assert_eq!(press(&mut app, code), Action::None);

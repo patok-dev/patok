@@ -65,8 +65,9 @@ pub(crate) struct ChoiceRects {
 /// -- moves it down (both clamped into the `len` rows, the selection never
 /// leaving the list), Enter asks the owner to confirm the choice at the
 /// (clamped) selection, Esc asks it to close with no effect, and everything
-/// else is swallowed. The stop dialog passes no `jk` aliases; the
-/// unsaved-changes dialog passes them (the theme picker's convention).
+/// else is swallowed. The stop and unsaved-changes dialogs pass the `jk`
+/// aliases (the theme picker's convention); the delete and profile-delete
+/// dialogs pass none.
 /// Matches the raw `KeyCode` with no modifier checks, so Ctrl+J keeps
 /// moving the selection exactly as it does today.
 pub(crate) enum ChoiceKey {
