@@ -288,7 +288,10 @@ impl Engine {
         let mut guard = self.inner.history_receiver.lock().unwrap();
         if let Some(receiver) = guard.take() {
             drop(guard); // Release the lock before spawning
-            let writer = crate::history::HistoryWriter::new(receiver);
+            // T31.1: the writer's panes keep the configured output line limit.
+            let line_limit =
+                usize::try_from(self.settings().output_line_limit).unwrap_or(usize::MAX);
+            let writer = crate::history::HistoryWriter::new(receiver).with_line_limit(line_limit);
             tokio::spawn(writer.run());
         }
     }

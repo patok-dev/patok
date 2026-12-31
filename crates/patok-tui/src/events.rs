@@ -7,10 +7,11 @@
 //! reducer each read as one thing. Pure: no I/O, so it is tested without a
 //! terminal.
 
-use patok_core::event::{AgentEvent, EngineEvent, Phase, TaskOutcome};
+use patok_core::event::{AgentEvent, AgentSlot, EngineEvent, Phase, TaskOutcome};
 use patok_core::output::{LineKind, LineOrigin, OutLine, event_lines};
+use patok_core::settings::SettingValue;
 
-use crate::app::App;
+use crate::app::{App, MainStream};
 use crate::modal::Modal;
 use crate::reader::follow_task;
 use crate::view::FrameFocus;
@@ -27,13 +28,45 @@ impl App {
     fn dispatch_event(&mut self, event: EngineEvent) {
         // The shared mapping owns the pane's lines; it reads only the pane's
         // open flag, captured here before the state match runs.
-        let out = event_lines(&event, self.run.output.is_open());
+        let open = self.run.output.is_open();
+        let out = event_lines(&event, open);
+        // T29.1: the interactive shell's main stream keeps a member's own
+        // output on its tab; headless keeps the labelled stream unchanged.
+        let out = match self.main_stream {
+            MainStream::Shell => out.for_main_stream(open),
+            MainStream::Labelled => out,
+        };
 
-        // Update tabs before the existing match consumes the event
-        let selected = self.run.tabs.as_ref().map(|t| t.selected);
-        crate::tabs::update_tabs(&mut self.run.tabs, &event);
-        // A scroll position belongs to the pane it was made in.
-        if self.run.tabs.as_ref().map(|t| t.selected) != selected {
+        // T31.1: the output line limit applies live to the main pane and every
+        // tab pane, before this event's lines are folded in, so the change's
+        // own notice lands under the new limit. The labelled stream keeps its
+        // default scratch buffer.
+        if let EngineEvent::ConfigChanged {
+            field,
+            value: SettingValue::Uint(limit),
+            ..
+        } = &event
+            && field == "output_line_limit"
+            && self.main_stream == MainStream::Shell
+        {
+            let limit = usize::try_from(*limit).unwrap_or(usize::MAX);
+            self.run.output.set_limit(limit);
+            if let Some(tabs) = self.run.tabs.as_mut() {
+                tabs.set_line_limit(limit);
+            }
+        }
+
+        // Update tabs before the existing match consumes the event. A scroll
+        // position belongs to the pane it was made in (T29.1): it resets only
+        // when the shown member pane changes, so tabs appearing or going
+        // while the main stream is shown never move the view.
+        fn shown_member(tabs: &Option<crate::tabs::AgentTabs>) -> Option<(u64, AgentSlot)> {
+            tabs.as_ref()
+                .and_then(|group| group.member_tab().map(|tab| (group.id, tab.slot)))
+        }
+        let before = shown_member(&self.run.tabs);
+        crate::tabs::update_tabs(&mut self.run.tabs, &event, self.run.output.limit());
+        if shown_member(&self.run.tabs) != before {
             self.scroll = 0;
         }
 
@@ -186,6 +219,13 @@ impl App {
                 self.profile = active;
             }
             EngineEvent::Notice { .. } => {}
+            // A member's outcome feeds the tab state (update_tabs), not the
+            // run state or the pane (T29.1).
+            EngineEvent::MemberFinished { .. } => {}
+            // The waiting line is a main-stream status line the shared
+            // mapping produces; it feeds no run state and no member tab
+            // (T29.3).
+            EngineEvent::AwaitingMembers { .. } => {}
         }
         // Use Pane::apply which handles per-slot buffering and labelling
         self.run.output.apply(out);
@@ -193,9 +233,12 @@ impl App {
 
     pub(crate) fn push(&mut self, origin: LineOrigin, kind: LineKind, text: String) {
         let line = OutLine { kind, origin, text };
-        // The shell's own lines show on whichever tab is in view.
+        // The shell's own lines show on the member tabs; the orchestrator tab
+        // is the main stream itself, which takes the line below (T29.1).
         for tab in self.run.tabs.iter_mut().flat_map(|group| &mut group.tabs) {
-            tab.pane.push(line.clone());
+            if tab.slot != AgentSlot::Orchestrator {
+                tab.pane.push(line.clone());
+            }
         }
         self.run.output.push(line);
     }
@@ -500,5 +543,243 @@ mod tests {
         assert_eq!(app.model_catalog.len(), 2);
         assert_eq!(app.model_catalog.get("codex"), Some(&failed));
         assert_eq!(app.model_catalog.get("claude"), Some(&ready));
+    }
+
+    /// A snapshot with the given settings readout and recent events.
+    fn snapshot_with(
+        settings: BTreeMap<String, SettingValue>,
+        recent: Vec<EngineEvent>,
+    ) -> Snapshot {
+        Snapshot {
+            project_dir: "/home/user/demo".into(),
+            phase: Phase::Startup,
+            tasks: vec![],
+            current_task: None,
+            planning: false,
+            discovering: false,
+            provider: "claude".into(),
+            model: String::new(),
+            settings,
+            overrides: Default::default(),
+            profiles: vec![],
+            profile: None,
+            pipeline: PipelineState::today(),
+            model_catalog: Vec::new(),
+            soft_stop_pending: false,
+            recent,
+        }
+    }
+
+    fn notice(text: &str) -> EngineEvent {
+        EngineEvent::Notice {
+            level: patok_core::event::NoticeLevel::Info,
+            text: text.into(),
+        }
+    }
+
+    fn member_started(member: u32) -> EngineEvent {
+        EngineEvent::AgentStarted {
+            agent: "research".into(),
+            provider: "mock".into(),
+            model: None,
+            prompt: String::new(),
+            slot: Some(AgentSlot::Agent(member)),
+        }
+    }
+
+    fn member_text(member: u32, text: &str) -> EngineEvent {
+        EngineEvent::Agent {
+            event: AgentEvent::Text { text: text.into() },
+            slot: Some(AgentSlot::Agent(member)),
+        }
+    }
+
+    fn limit_changed(limit: u64) -> EngineEvent {
+        EngineEvent::ConfigChanged {
+            field: "output_line_limit".into(),
+            value: SettingValue::Uint(limit),
+            timing: patok_core::settings::ApplyTiming::Immediate,
+        }
+    }
+
+    /// The texts of the main pane's lines.
+    fn main_texts(app: &App) -> Vec<&str> {
+        app.run
+            .output
+            .lines
+            .iter()
+            .map(|line| line.text.as_str())
+            .collect()
+    }
+
+    /// The texts of one member tab's pane lines.
+    fn tab_texts(app: &App, member: u32) -> Vec<&str> {
+        app.run
+            .tabs
+            .as_ref()
+            .and_then(|group| {
+                group
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.slot == AgentSlot::Agent(member))
+            })
+            .map(|tab| {
+                tab.pane
+                    .lines
+                    .iter()
+                    .map(|line| line.text.as_str())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// T31.1: a snapshot whose settings name `output_line_limit` bounds the
+    /// replayed main stream and the member tabs the replay rebuilds.
+    #[test]
+    fn a_snapshot_line_limit_bounds_the_replayed_main_stream_and_member_tabs() {
+        let app = App::new(
+            snapshot_with(
+                BTreeMap::from([("output_line_limit".to_string(), SettingValue::Uint(3))]),
+                vec![
+                    notice("line 1"),
+                    notice("line 2"),
+                    notice("line 3"),
+                    notice("line 4"),
+                    notice("line 5"),
+                    member_started(1),
+                    member_text(1, "m1"),
+                    member_text(1, "m2"),
+                    member_text(1, "m3"),
+                    member_text(1, "m4"),
+                    member_text(1, "m5"),
+                ],
+            ),
+            "0.1.0".into(),
+        );
+        // The main stream keeps the newest three lines: the five notices
+        // capped, then the member's started status line evicting the oldest.
+        assert_eq!(app.run.output.limit(), 3);
+        assert_eq!(
+            main_texts(&app),
+            ["line 4", "line 5", "Research 1 started (mock)"]
+        );
+        // The member tab keeps its own newest three lines.
+        assert_eq!(tab_texts(&app, 1), ["m3", "m4", "m5"]);
+    }
+
+    /// T31.1: a live `ConfigChanged` for `output_line_limit` trims the main
+    /// stream and every existing tab at once, and a tab created afterwards
+    /// takes the new limit.
+    #[test]
+    fn a_live_line_limit_change_trims_the_main_stream_and_tabs() {
+        let mut app = app();
+        for i in 1..=5 {
+            app.apply(notice(&format!("line {i}")));
+        }
+        app.apply(member_started(1));
+        for text in ["m1", "m2", "m3", "m4", "m5"] {
+            app.apply(member_text(1, text));
+        }
+        assert_eq!(app.run.output.lines.len(), 6);
+        assert_eq!(tab_texts(&app, 1).len(), 6);
+
+        app.apply(limit_changed(2));
+        // Both panes trimmed at once; the change's own notice line lands
+        // under the new limit.
+        assert_eq!(app.run.output.limit(), 2);
+        assert_eq!(
+            main_texts(&app),
+            [
+                "Research 1 started (mock)",
+                "Setting `output_line_limit` changed to `2`"
+            ]
+        );
+        assert_eq!(
+            tab_texts(&app, 1),
+            ["m5", "Setting `output_line_limit` changed to `2`"]
+        );
+
+        // A tab created after the change takes the new limit.
+        app.apply(member_started(2));
+        for text in ["n1", "n2", "n3"] {
+            app.apply(member_text(2, text));
+        }
+        assert_eq!(tab_texts(&app, 2), ["n2", "n3"]);
+        // The first tab is untouched by the second member's events.
+        assert_eq!(
+            tab_texts(&app, 1),
+            ["m5", "Setting `output_line_limit` changed to `2`"]
+        );
+    }
+
+    /// R31.2: raising `output_line_limit` live takes effect before the
+    /// change's own notice line lands, so full panes lose no line.
+    #[test]
+    fn a_live_line_limit_raise_keeps_every_line_of_full_panes() {
+        let mut app = App::new(
+            snapshot_with(
+                BTreeMap::from([("output_line_limit".to_string(), SettingValue::Uint(3))]),
+                vec![],
+            ),
+            "0.1.0".into(),
+        );
+        for i in 1..=3 {
+            app.apply(notice(&format!("line {i}")));
+        }
+        app.apply(member_started(1));
+        for text in ["m1", "m2", "m3"] {
+            app.apply(member_text(1, text));
+        }
+        assert_eq!(tab_texts(&app, 1), ["m1", "m2", "m3"]);
+
+        app.apply(limit_changed(5));
+        assert_eq!(app.run.output.limit(), 5);
+        assert_eq!(
+            main_texts(&app),
+            [
+                "line 2",
+                "line 3",
+                "Research 1 started (mock)",
+                "Setting `output_line_limit` changed to `5`"
+            ]
+        );
+        assert_eq!(
+            tab_texts(&app, 1),
+            [
+                "m1",
+                "m2",
+                "m3",
+                "Setting `output_line_limit` changed to `5`"
+            ]
+        );
+    }
+
+    /// T31.1: the labelled stream (headless output, the history writer's
+    /// shape) keeps the default limit and ignores the setting, live changes
+    /// included.
+    #[test]
+    fn a_labelled_app_ignores_the_line_limit_setting() {
+        use patok_core::output::DEFAULT_OUTPUT_LIMIT;
+
+        let mut app = App::with_main_stream(
+            snapshot_with(
+                BTreeMap::from([("output_line_limit".to_string(), SettingValue::Uint(2))]),
+                vec![
+                    notice("line 1"),
+                    notice("line 2"),
+                    notice("line 3"),
+                    notice("line 4"),
+                    notice("line 5"),
+                ],
+            ),
+            "0.1.0".into(),
+            MainStream::Labelled,
+        );
+        assert_eq!(app.run.output.limit(), DEFAULT_OUTPUT_LIMIT);
+        assert_eq!(app.run.output.lines.len(), 5);
+
+        app.apply(limit_changed(2));
+        assert_eq!(app.run.output.limit(), DEFAULT_OUTPUT_LIMIT);
+        assert_eq!(app.run.output.lines.len(), 6);
     }
 }

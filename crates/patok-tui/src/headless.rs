@@ -61,7 +61,8 @@ pub async fn run_until<W: Write>(
     // The same attach path the shell takes, so the snapshot decode and the recent-event
     // replay are identical: a headless run attaching mid-build shows the prior output
     // first, like the frame does.
-    let (mut app, mut updates) = crate::run::attach(&mut client).await?;
+    let (mut app, mut updates) =
+        crate::run::attach(&mut client, crate::app::MainStream::Labelled).await?;
     let mut printer = Printer {
         theme: color.then(|| app.theme()),
         ..Printer::default()
@@ -327,7 +328,7 @@ struct Printer {
     /// The theme whose colours wrap the output, or `None` for plain output.
     theme: Option<Theme>,
     /// Lines already written whole, with their newline. This is an absolute index
-    /// (evicted + position) to handle the OUTPUT_LIMIT eviction correctly.
+    /// (evicted + position) to handle the pane's line-limit eviction correctly.
     printed: usize,
     /// What has already been written of the current (last) line, without a newline.
     /// Always the plain text: the colour escapes reach the writer but never this
@@ -487,7 +488,9 @@ mod tests {
     use patok_core::task::Task;
 
     fn app_with_one_task() -> App {
-        App::new(
+        // Headless keeps the labelled stream (T29.1), so the helper builds
+        // the app in `Labelled` mode: `[2] tail` still holds.
+        App::with_main_stream(
             Snapshot {
                 project_dir: String::new(),
                 phase: Phase::Startup,
@@ -514,6 +517,7 @@ mod tests {
                 recent: vec![],
             },
             "test".into(),
+            crate::app::MainStream::Labelled,
         )
     }
 
@@ -671,5 +675,21 @@ mod tests {
         });
         exit(&mut out, &mut app, &mut printer, HeadlessOutcome::Completed);
         assert_eq!(String::from_utf8_lossy(&out), "done\nstopping\n[2] tail\n");
+    }
+
+    /// T29.3: the engine's waiting line is printed by headless output
+    /// (SPEC section 7), unlabelled like every orchestrator-origin line.
+    #[test]
+    fn the_waiting_line_is_printed() {
+        let mut app = app_with_one_task();
+        let mut out = Vec::new();
+        let mut printer = Printer::default();
+        app.apply(EngineEvent::AwaitingMembers { count: 2 });
+        printer.drain(&mut out, &app).unwrap();
+        printer.finish(&mut out).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "Waiting for 2 sub-agents to finish…\n"
+        );
     }
 }

@@ -259,6 +259,24 @@ impl SessionContext {
         self.engine().finish_session(role, start, outcome, slot);
     }
 
+    /// Reports one fan-out member's outcome after all its sessions (T29.1):
+    /// emitted once per member, so a shell can tell a new fan-out from a
+    /// multipass reviewer's next pass. Never called for the orchestrator or
+    /// a single agent.
+    pub(crate) fn member_finished(&self, member: u32, outcome: SessionOutcome) {
+        self.engine()
+            .emit(EngineEvent::MemberFinished { member, outcome });
+    }
+
+    /// Emits the waiting line once a multi-agent step's members are
+    /// announced (T29.3, SPEC section 7): one status line in the main
+    /// output stream, headless output and `orchestrator.log`, never on the
+    /// agent member tabs. `count` is the fan-out's member count. Never
+    /// called for a single-agent step.
+    pub(crate) fn awaiting_members(&self, count: u32) {
+        self.engine().emit(EngineEvent::AwaitingMembers { count });
+    }
+
     /// One stage-tile update followed by the rail refresh -- the single
     /// update path every tile change goes through.
     pub(crate) fn update_tiles(&self, update: impl FnOnce(&mut Tiles)) {

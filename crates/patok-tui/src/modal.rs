@@ -917,13 +917,13 @@ fn confirm_mouse(app: &mut App, mouse: MouseEvent) -> Action {
     }
 }
 
-/// The stop dialog's keys: Up/Down move the selection, Enter confirms it,
-/// Esc closes with no effect, and everything else is swallowed. Ctrl+C is
-/// handled before this runs (it detaches from anywhere). The shared
+/// The stop dialog's keys: Up/Down and `k`/`j` move the selection, Enter
+/// confirms it, Esc closes with no effect, and everything else is swallowed.
+/// Ctrl+C is handled before this runs (it detaches from anywhere). The shared
 /// choice-dialog key handling moves the selection (finding 6); this owns
 /// only the Enter dispatch.
 fn stop_key(app: &mut App, key: KeyEvent) -> Action {
-    match choice_key(key.code, false, STOP_CHOICES.len(), &mut app.stop.selected) {
+    match choice_key(key.code, true, STOP_CHOICES.len(), &mut app.stop.selected) {
         ChoiceKey::Close => app.modals.pop(Modal::Stop),
         ChoiceKey::Enter(index) => {
             app.modals.pop(Modal::Stop);

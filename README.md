@@ -110,7 +110,10 @@ trimmed, with empty/absent meaning the provider default.
 Note: Review, discovery and queue-creation extra agents run today (through `discovery_extra_agents` and `research_extra_agents`). With 2+ agents configured for the research (per-task, groupwise and queue creation), plan or discovery steps, all run in parallel as read-only proposers returning proposals as their final message, then agent 1 runs again as orchestrator with every proposal and is the only one that appends. For discovery and queue creation, it alone appends. Failed agents are skipped. If all fail or the orchestrator fails, research continues without a report and planning fails the task. Research and plan member files get `-N`, and only unsuffixed reports are reused. The add-tasks planner still runs a single agent.
 The settings overlay's sections are, in order: **General** (run mode and the Profile
 row), **Research**, **Planner**, **Builder**, **Reviewer**, **Discovery**, **Timeouts and
-pauses**, **Git**, **History** and **Display and theme**. Each role section starts with an
+pauses**, **Git**, **History** and **Display and theme**. The **History** section's output
+line limit row (`output_line_limit`, default 10000) caps the lines every output pane
+keeps -- the main stream, the agent tabs and the history's `output.log` and
+`orchestrator.log`; older lines are dropped. Each role section starts with an
 `agents` row -- one summary row per role (`provider/model` for each agent, joined with
 ` · `); the section header and the dialog's title carry the role's name. Enter, Space or a
 click on the `agents` row opens the role's dialog, which lists
@@ -287,7 +290,7 @@ patok tasks outdent T3.1
 patok tasks list
 ```
 
-`add` appends a task at the end with a generated id (`T<N>.1`) and prints it.
+`add` appends a task at the end with a generated id (`T<N>.1`, where `<N>` is one past the highest group number among `T`, `R` and `D` tasks) and prints it.
 `list` prints every task, id first.
 
 IDs may carry an `R` prefix, used for tasks that fix review findings. Every command accepts such an ID, and renumbering keeps the prefix. `add` keeps a `T` or `R` ID that already starts the text, and otherwise generates `T<N>.1`.
@@ -452,9 +455,26 @@ overlay's Research and Planner sections.
 ## Agent tabs
 
 When a role runs two or more agents, the output frame shows one tab per agent
-(`1 claude-sonnet`, `2 vibe`, ...) plus `orchestrator`. With the frame focused,
-Left and Right switch tabs; clicking a tab does too. The view moves to the
-orchestrator tab when it starts, unless you picked a tab. One agent means no tabs.
+plus `orchestrator`, which comes first and is selected by default. A tab's
+title is the agent's name without a number (`claude-sonnet`, `vibe`) plus a
+static status symbol: `●` while the agent runs, `✓` once it is done, `✘` when
+it failed, was cancelled or returned a blank result; `orchestrator` carries no
+symbol. Identical agents keep identical names. With multipass review an agent
+shows `✓` only after its last pass -- the symbol never flips between passes.
+With the frame focused, Left and Right switch tabs; clicking a tab does too.
+The view never moves by itself: a tab you picked stays picked. One agent means
+no tabs.
+
+The `orchestrator` tab is the main output stream itself: the earlier history
+continues there, followed by the orchestrator's output without an
+`[orchestrator]` prefix. An agent's own output -- prompt, text, tool lines --
+shows only on that agent's tab, not as `[n]` lines in the main stream; the
+agent started and finished lines stay in the main stream. Once the members
+are announced, the engine emits one status line to the main stream,
+`Waiting for N sub-agents to finish…`; it is not repeated on the agent tabs,
+and headless output and `orchestrator.log` show it too. Every fan-out gets
+fresh tabs, also for the same role with the same providers and also after a
+fan-out in which all agents failed.
 
 In headless mode, each agent output line of such a run starts with `[1]`, `[2]`
 or `[orchestrator]`, and is printed once the line is complete.
@@ -486,13 +506,15 @@ route is available.
 
 Each agent's started line (`Builder started (mock)`, ...) is followed by the
 full prompt the session was sent, printed in the theme's notice colour (yellow
-by default), one output line per prompt line with blank lines kept. It appears
-in the output pane, the per-agent tabs, `patok headless`, replayed events on
-reattach, and the history `output.log` and `events.jsonl`, but not
-`orchestrator.log`. In a multi-agent run each prompt line carries the `[n]`
-prefix of its own agent. The system prompt is not shown; Codex and Vibe prepend
-it inside the provider. The 5000-line output limit still applies, so a long
-prompt pushes older lines out sooner; `events.jsonl` keeps everything.
+by default), one output line per prompt line with blank lines kept. In a
+multi-agent run the prompt shows on the agent's own tab (the orchestrator's on
+the main stream); it also appears in `patok headless`, in replayed events on
+reattach, and in the history `output.log` and `events.jsonl`, but not
+`orchestrator.log`. The TUI shows no prefix; headless output and `output.log`
+keep the `[n]` prefix of the owning agent. The system prompt is not shown;
+Codex and Vibe prepend it inside the provider. The output line limit
+(`output_line_limit`, default 10000) still applies, so a long prompt pushes
+older lines out sooner; `events.jsonl` keeps everything.
 
 ## Messages
 

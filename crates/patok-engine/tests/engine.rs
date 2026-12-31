@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use std::sync::Arc;
 
-use patok_core::event::{AgentEvent, EngineEvent, NoticeLevel, Phase, SessionOutcome, TaskOutcome};
+use patok_core::event::{
+    AgentEvent, AgentSlot, EngineEvent, NoticeLevel, Phase, SessionOutcome, TaskOutcome,
+};
 use patok_core::pipeline::{PipelineState, Stage, Tile, TileStatus};
 use patok_engine::{Engine, QueueCreation, TASK_FILE};
 use patok_providers::ExitKind;
@@ -3150,7 +3152,7 @@ async fn a_discovery_round_appends_valid_d_tasks_and_the_queue_reconciles() {
     let sessions = provider.sessions();
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].label, "discovery");
-    assert!(sessions[0].prompt.contains("highest D number"));
+    assert!(sessions[0].prompt.contains("- [ ] D2.1:"));
     assert!(
         sessions[0]
             .system_prompt
@@ -5304,6 +5306,382 @@ async fn multi_agent_review_members_get_the_plan_when_claims_are_missing() {
     );
 }
 
+/// T29.1: every fan-out member reports exactly one MemberFinished after its
+/// last session -- Finished for a proposal, Failed for a blank result -- and
+/// the orchestrator never reports one.
+#[tokio::test]
+async fn multi_agent_review_reports_one_member_finished_per_member() {
+    let fixture = Fixture::new("- [ ] T1.1: add the greeting file\n");
+    let claude = MockProvider::per_session(vec![
+        builder_with_claims("greeting.txt", "hello\n", "none"),
+        // Member 1 returns a blank result: a missing report counts as failed.
+        vec![Step::Event(AgentEvent::Result {
+            text: "  \n".into(),
+        })],
+        // The orchestrator review.
+        review_pass(),
+    ]);
+    let codex = MockProvider::per_session(vec![review_pass()]);
+    let engine = fixture.engine_multi_agent_review(claude.clone(), codex.clone(), false);
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    let events = collect_until(&mut attachment.events, is_phase_startup).await;
+
+    let mut finished: Vec<(u32, SessionOutcome)> = events
+        .iter()
+        .filter_map(|event| match event {
+            EngineEvent::MemberFinished { member, outcome } => Some((*member, *outcome)),
+            _ => None,
+        })
+        .collect();
+    // The members run in parallel, so their reports may arrive in either
+    // order; each member reports exactly once.
+    finished.sort_by_key(|(member, _)| *member);
+    assert_eq!(
+        finished,
+        [(1, SessionOutcome::Failed), (2, SessionOutcome::Finished)],
+        "{events:#?}"
+    );
+}
+
+/// T29.2: in a fan-out multipass review each member runs several passes on
+/// its own slot, and its single MemberFinished comes only after that
+/// member's last AgentFinished -- the signal a shell needs to show the done
+/// symbol only after the last pass, never between passes.
+#[tokio::test]
+async fn multipass_review_reports_member_finished_only_after_the_last_pass() {
+    let fixture = Fixture::new("- [ ] T1.1: add the greeting file\n");
+    // A per-file pass with no findings.
+    let file_pass = || {
+        vec![Step::Event(AgentEvent::Result {
+            text: "Verdict: PASS\n\n{\"high\": [], \"medium\": [], \"low\": []}\n".into(),
+        })]
+    };
+    // Two changed files with a threshold of one: each member runs one pass
+    // per file plus its integration pass, then the orchestrator reviews.
+    let claude = MockProvider::per_session(vec![
+        builder_with_claims("a.txt", "a\n", "none"),
+        file_pass(),
+        file_pass(),
+        review_pass(),
+        // The orchestrator review.
+        review_pass(),
+    ]);
+    let codex = MockProvider::per_session(vec![file_pass(), file_pass(), review_pass()]);
+    std::fs::create_dir_all(fixture.user_config().parent().unwrap()).unwrap();
+    std::fs::write(
+        fixture.user_config(),
+        "[daemon]\nplan_enabled = false\nrun_mode = \"sprint\"\nreview_in_loop = true\nskip_review_for_simple = false\nbuilder_provider = \"claude\"\nreviewer_provider = \"claude\"\nreviewer_extra_agents = [{ provider = \"codex\" }]\nreview_multipass_threshold = 1\npause_between_tasks_secs = 0\npause_between_agents_secs = 0\npause_between_cycles_secs = 0\n",
+    )
+    .unwrap();
+    let config = fixture.config_review();
+    let claude_provider = Arc::new(claude.with_slug("claude"));
+    let codex_provider = Arc::new(codex.with_slug("codex"));
+    let engine =
+        Engine::configured_with_env(config, &patok_config::DaemonEnv::default(), move |kind| {
+            use patok_providers::ProviderKind;
+            match kind {
+                ProviderKind::Claude => Ok(claude_provider.clone()),
+                ProviderKind::Codex => Ok(codex_provider.clone()),
+                ProviderKind::Vibe => Ok(claude_provider.clone()),
+            }
+        });
+    // The second changed file lands as an untracked file the way scaffolding
+    // tools leave it.
+    std::fs::write(fixture.path().join("b.txt"), "b\n").unwrap();
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    let events = collect_until(&mut attachment.events, is_phase_startup).await;
+
+    for member in [1u32, 2] {
+        let slot = Some(AgentSlot::Agent(member));
+        // Each member ran three passes on its own slot.
+        let passes = events
+            .iter()
+            .filter(|e| matches!(e, EngineEvent::AgentFinished { slot: s, .. } if *s == slot))
+            .count();
+        assert_eq!(passes, 3, "member {member} ran three passes: {events:#?}");
+        // ... and reports exactly one MemberFinished, positioned after its
+        // own last pass.
+        let reports: Vec<usize> = events
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| match e {
+                EngineEvent::MemberFinished { member: m, .. } if *m == member => Some(i),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            reports.len(),
+            1,
+            "member {member} reports once: {events:#?}"
+        );
+        let last_pass = events
+            .iter()
+            .rposition(|e| matches!(e, EngineEvent::AgentFinished { slot: s, .. } if *s == slot))
+            .expect("the member ran passes");
+        assert!(
+            reports[0] > last_pass,
+            "member {member}'s MemberFinished comes after its last pass: {events:#?}"
+        );
+    }
+    // Both members' integration passes produced reports: both finished.
+    let mut finished: Vec<(u32, SessionOutcome)> = events
+        .iter()
+        .filter_map(|event| match event {
+            EngineEvent::MemberFinished { member, outcome } => Some((*member, *outcome)),
+            _ => None,
+        })
+        .collect();
+    finished.sort_by_key(|(member, _)| *member);
+    assert_eq!(
+        finished,
+        [(1, SessionOutcome::Finished), (2, SessionOutcome::Finished)],
+        "{events:#?}"
+    );
+}
+
+/// T29.2: a member whose review session completes without a report (no
+/// findings block in its final message) reports Failed, while a member with
+/// a real report reports Finished.
+#[tokio::test]
+async fn a_missing_review_report_reports_the_member_failed() {
+    let fixture = Fixture::new("- [ ] T1.1: add the greeting file\n");
+    let claude = MockProvider::per_session(vec![
+        builder_with_claims("greeting.txt", "hello\n", "none"),
+        // Member 1's final message carries no findings block: the report is
+        // missing, which counts as failed.
+        vec![Step::Event(AgentEvent::Result {
+            text: "I could not finish the review in time.".into(),
+        })],
+        // The orchestrator review.
+        review_pass(),
+    ]);
+    let codex = MockProvider::per_session(vec![review_pass()]);
+    let engine = fixture.engine_multi_agent_review(claude.clone(), codex.clone(), false);
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    let events = collect_until(&mut attachment.events, is_phase_startup).await;
+
+    let mut finished: Vec<(u32, SessionOutcome)> = events
+        .iter()
+        .filter_map(|event| match event {
+            EngineEvent::MemberFinished { member, outcome } => Some((*member, *outcome)),
+            _ => None,
+        })
+        .collect();
+    finished.sort_by_key(|(member, _)| *member);
+    assert_eq!(
+        finished,
+        [(1, SessionOutcome::Failed), (2, SessionOutcome::Finished)],
+        "{events:#?}"
+    );
+}
+
+/// T29.2: a stop-now that cancels the members' running review sessions
+/// reports each of them Cancelled.
+#[tokio::test]
+async fn a_cancelled_review_reports_the_member_cancelled() {
+    let fixture = Fixture::new("- [ ] T1.1: add the greeting file\n");
+    let sleep = || vec![Step::Sleep(Duration::from_secs(60))];
+    let claude = MockProvider::per_session(vec![
+        builder_with_claims("greeting.txt", "hello\n", "none"),
+        // Member 1's review session runs until cancelled.
+        sleep(),
+    ]);
+    let codex = MockProvider::per_session(vec![sleep()]);
+    let engine = fixture.engine_multi_agent_review(claude.clone(), codex.clone(), false);
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    // Wait until both members' review sessions are actually running (the
+    // builder has finished and each member's session is recorded), then stop
+    // now, which cancels the in-flight sessions.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if claude.sessions().len() >= 2 && !codex.sessions().is_empty() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the members' review sessions never started"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    engine.request_stop(true);
+    let events = collect_until(&mut attachment.events, is_phase_startup).await;
+
+    let mut finished: Vec<(u32, SessionOutcome)> = events
+        .iter()
+        .filter_map(|event| match event {
+            EngineEvent::MemberFinished { member, outcome } => Some((*member, *outcome)),
+            _ => None,
+        })
+        .collect();
+    finished.sort_by_key(|(member, _)| *member);
+    assert_eq!(
+        finished,
+        [
+            (1, SessionOutcome::Cancelled),
+            (2, SessionOutcome::Cancelled)
+        ],
+        "{events:#?}"
+    );
+}
+
+/// The AwaitingMembers events of a run, as (position, count) pairs.
+fn waiting_lines(events: &[EngineEvent]) -> Vec<(usize, u32)> {
+    events
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| match e {
+            EngineEvent::AwaitingMembers { count } => Some((i, *count)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The position of the last member-slot AgentStarted, if any.
+fn last_member_start(events: &[EngineEvent]) -> Option<usize> {
+    events.iter().rposition(|e| {
+        matches!(
+            e,
+            EngineEvent::AgentStarted {
+                slot: Some(AgentSlot::Agent(_)),
+                ..
+            }
+        )
+    })
+}
+
+/// T29.3: a multi-agent review emits exactly one waiting line, after the
+/// members' started lines, with the member count (SPEC section 7).
+#[tokio::test]
+async fn multi_agent_review_emits_one_waiting_line_after_the_member_starts() {
+    let fixture = Fixture::new("- [ ] T1.1: add the greeting file\n");
+    let claude = MockProvider::per_session(vec![
+        builder_with_claims("greeting.txt", "hello\n", "none"),
+        review_pass(),
+        // The orchestrator review.
+        review_pass(),
+    ]);
+    let codex = MockProvider::per_session(vec![review_pass()]);
+    let engine = fixture.engine_multi_agent_review(claude.clone(), codex.clone(), false);
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    let events = collect_until(&mut attachment.events, is_phase_startup).await;
+
+    let waiting = waiting_lines(&events);
+    assert_eq!(
+        waiting.len(),
+        1,
+        "exactly one waiting line per fan-out: {events:#?}"
+    );
+    assert_eq!(waiting[0].1, 2, "the member count: {events:#?}");
+    let last_start = last_member_start(&events).expect("the members were announced");
+    assert!(
+        waiting[0].0 > last_start,
+        "the waiting line comes after the member starts: {events:#?}"
+    );
+}
+
+/// T29.3: a multi-agent discovery round emits exactly one waiting line with
+/// the member count, after the members' started lines.
+#[tokio::test]
+async fn multi_agent_discovery_emits_one_waiting_line_with_the_member_count() {
+    let fixture = Fixture::new(TASKS);
+    // Every session replays this one script: the proposers return non-blank
+    // text so the orchestrator runs, and the orchestrator appends nothing.
+    let provider = MockProvider::new(vec![Step::Event(AgentEvent::Result {
+        text: "- [ ] D2.1: x".into(),
+    })]);
+    let engine = fixture.engine_configured(
+        provider.clone(),
+        "discovery_extra_agents = [{ provider = \"codex\" }]\n",
+    );
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_discovery().unwrap();
+    let events = collect_until(&mut attachment.events, |e| {
+        matches!(e, EngineEvent::DiscoveryChanged { discovering: false })
+    })
+    .await;
+
+    let waiting = waiting_lines(&events);
+    assert_eq!(
+        waiting.len(),
+        1,
+        "exactly one waiting line per fan-out: {events:#?}"
+    );
+    assert_eq!(waiting[0].1, 2, "the member count: {events:#?}");
+    let last_start = last_member_start(&events).expect("the members were announced");
+    assert!(
+        waiting[0].0 > last_start,
+        "the waiting line comes after the member starts: {events:#?}"
+    );
+}
+
+/// T29.3: a multi-agent queue-creation run counts every member, including
+/// member 1, which the command announced before the fan-out.
+#[tokio::test]
+async fn multi_agent_queue_creation_counts_the_command_announced_member() {
+    let fixture = Fixture::new(TASKS);
+    // Every session replays this one script: the proposers return non-blank
+    // text so the orchestrator runs.
+    let provider = MockProvider::new(vec![Step::Event(AgentEvent::Result {
+        text: "1. What does the project build?\nIt builds the greeting file.".into(),
+    })]);
+    let engine = fixture.engine_configured(
+        provider.clone(),
+        "research_extra_agents = [{ provider = \"codex\" }]\n",
+    );
+    let mut attachment = engine.attach().unwrap();
+
+    engine
+        .start_queue_creation(QueueCreation::Bootstrap)
+        .unwrap();
+    let events = collect_until(&mut attachment.events, planning_finished).await;
+
+    let waiting = waiting_lines(&events);
+    assert_eq!(
+        waiting.len(),
+        1,
+        "exactly one waiting line per fan-out: {events:#?}"
+    );
+    // Member 1 was announced by the command, announce_members saw only
+    // members[1..], and the count still covers both.
+    assert_eq!(waiting[0].1, 2, "the count includes member 1: {events:#?}");
+    let last_start = last_member_start(&events).expect("the members were announced");
+    assert!(
+        waiting[0].0 > last_start,
+        "the waiting line comes after the member starts: {events:#?}"
+    );
+}
+
+/// T29.3: a single-agent step emits no waiting line at all.
+#[tokio::test]
+async fn a_single_agent_step_emits_no_waiting_line() {
+    let fixture = Fixture::new("- [ ] T1.1: add the greeting file\n");
+    let provider = MockProvider::per_session(vec![
+        builder_with_claims("greeting.txt", "hello\n", "none"),
+        review_pass(),
+    ]);
+    let engine = fixture.engine_configured(provider.clone(), "skip_review_for_simple = false\n");
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    let events = collect_until(&mut attachment.events, is_phase_startup).await;
+
+    assert!(
+        waiting_lines(&events).is_empty(),
+        "a single-agent step emits no waiting line: {events:#?}"
+    );
+}
+
 // ============================================================================
 // Group review scope: every covered task, its claims and every plan (T11.3)
 // ============================================================================
@@ -7030,6 +7408,58 @@ async fn an_inject_during_a_planner_session_counts_only_the_planners_tasks() {
     );
 }
 
+/// R28.2: a task injected during a discovery session takes the group number
+/// the session's prompt already wrote, so the discovered task colliding
+/// with it is renumbered after the round -- kept, not discarded -- and the
+/// queue reconciles to the renumbered id.
+#[tokio::test]
+async fn an_inject_during_a_discovery_session_renumbers_the_colliding_discovered_task() {
+    let fixture = Fixture::new(TASKS);
+    // The mock overwrites the whole file, so its contents carry the
+    // injected line plus the discovered one, which took the same group
+    // number (2) the inject landed on.
+    let after = format!("{TASKS}- [ ] T2.1: late idea\n- [ ] D2.1: follow-up\n");
+    let provider = MockProvider::new(vec![
+        Step::Sleep(Duration::from_millis(300)),
+        Step::WriteFile {
+            path: PathBuf::from("TASKS.md"),
+            contents: after.clone(),
+        },
+    ]);
+    let engine = fixture.engine(provider.clone());
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_discovery().unwrap();
+    wait_for_sessions(&provider, 1).await;
+    engine.inject_task("late idea").await.unwrap();
+    // The inject itself emits an earlier TasksChanged; wait for the one
+    // carrying the renumbered discovered task.
+    let events = collect_until(&mut attachment.events, |e| {
+        matches!(e, EngineEvent::TasksChanged { tasks } if tasks.iter().any(|t| t.id == "D3.1"))
+    })
+    .await;
+
+    assert!(
+        notices(&events)
+            .iter()
+            .any(|(level, text)| *level == NoticeLevel::Info && text == "1 task added."),
+        "{events:#?}"
+    );
+    let file = fixture.tasks_file();
+    assert!(file.contains("- [ ] T2.1: late idea\n"), "{file}");
+    assert!(file.contains("- [ ] D3.1: follow-up\n"), "{file}");
+    assert!(!file.contains("D2.1"), "{file}");
+    let Some(EngineEvent::TasksChanged { tasks }) = events
+        .iter()
+        .rev()
+        .find(|e| matches!(e, EngineEvent::TasksChanged { .. }))
+    else {
+        panic!("no TasksChanged in {events:#?}");
+    };
+    assert!(tasks.iter().any(|t| t.id == "D3.1"));
+    assert!(!tasks.iter().any(|t| t.id == "D2.1"));
+}
+
 /// T77.1: the confirmed inject text is normalized into a well-formed
 /// unchecked task line -- plain text gains the checkbox and the next
 /// unused `T` id, an already formatted line lands unchanged -- with the
@@ -7145,12 +7575,14 @@ async fn history_lifecycle_markers_create_session_and_task_dirs() {
         assert!(name.split_once('-').unwrap().0.parse::<u64>().is_ok());
     }
     // The writer is asynchronous: wait for each task's log to carry its events.
+    // D32.1: the log write can trail events.jsonl by up to the flush
+    // interval, so wait for output.log as well.
     for (_, path) in &task_dirs {
         let events = path.join("events.jsonl");
         let mut content = String::new();
         for _ in 0..100 {
             content = std::fs::read_to_string(&events).unwrap_or_default();
-            if content.contains("agent_started") {
+            if content.contains("agent_started") && path.join("output.log").exists() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;

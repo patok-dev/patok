@@ -48,7 +48,7 @@ pub(crate) struct Span {
 
 /// One grapheme cluster of a visible row (T23.3): how many chars of the part
 /// it covers and the display columns ratatui draws it at.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Glyph {
     /// The chars of the part this cluster covers.
     pub chars: usize,
@@ -58,7 +58,7 @@ pub(crate) struct Glyph {
 
 /// One visible row of the output text at the last render: where its content
 /// lives and the grapheme clusters actually on screen (T23.3).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RowRef {
     /// The absolute line number.
     pub line: usize,

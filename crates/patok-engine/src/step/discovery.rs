@@ -6,6 +6,7 @@ use crate::agents::{Agent, DiscoveryAgent};
 use crate::context::SessionContext;
 use crate::step::agent_run::{AgentPrompt, StageExit, StageStart, StageWords, run_stage};
 use crate::step::fanout::{ProposalConfig, Proposals, announce_members, run_proposals};
+use crate::task_list::file::next_task_number;
 
 /// The discovery step (T180.4, section 9 of docs/private/engine-restructure.md):
 /// one discovery session that appends follow-up tasks. The shell is told the
@@ -35,16 +36,16 @@ impl<'a> DiscoveryStep<'a> {
                 self.run_multi_agent(before, members).await
             } else {
                 // Only one member, run as single agent (original path)
-                self.run_single_agent().await
+                self.run_single_agent(before).await
             }
         } else {
             // No extra agents configured, run as single agent (original path)
-            self.run_single_agent().await
+            self.run_single_agent(before).await
         }
     }
 
-    async fn run_single_agent(&self) -> StageExit {
-        let agent = DiscoveryAgent::new();
+    async fn run_single_agent(&self, before: &str) -> StageExit {
+        let agent = DiscoveryAgent::new(next_task_number(before));
         let (provider, model) = self.ctx.for_role(agent.role());
         let (exit, record) = run_stage(
             self.ctx,
@@ -70,7 +71,7 @@ impl<'a> DiscoveryStep<'a> {
 
     async fn run_multi_agent(&self, before: &str, members: &[crate::context::Member]) -> StageExit {
         // Build the proposer agent first so its prompt can be announced (T12.1).
-        let base_agent = DiscoveryAgent::proposing();
+        let base_agent = DiscoveryAgent::proposing(next_task_number(before));
 
         // Announce all members with the prompt they will each be sent.
         let start_instants = announce_members(
@@ -99,9 +100,19 @@ impl<'a> DiscoveryStep<'a> {
             Proposals::Cancelled => StageExit::Cancelled,
             Proposals::AllFailed => StageExit::Failed,
             Proposals::Ready(proposals_list) => {
-                // Run the orchestrator with member 1 (index 0)
+                // Run the orchestrator with member 1 (index 0). The file is
+                // re-read because a task injected while the proposers run
+                // would otherwise take the same number the prompt writes;
+                // the re-read only narrows that window -- an inject that
+                // still lands during the session collides with the prompt's
+                // number and is renumbered after the round in
+                // `check_appended` (R28.2). ctx.read_before() is not used
+                // here because it resets the append baseline.
                 let orch_member = &members[0];
-                let orch_agent = DiscoveryAgent::orchestrating(&proposals_list);
+                let current = std::fs::read_to_string(self.ctx.task_file())
+                    .unwrap_or_else(|_| before.to_string());
+                let orch_agent =
+                    DiscoveryAgent::orchestrating(&proposals_list, next_task_number(&current));
 
                 let mut prompt = AgentPrompt::of(&orch_agent);
                 prompt.slot = Some(AgentSlot::Orchestrator);

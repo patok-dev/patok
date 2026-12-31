@@ -1277,6 +1277,8 @@ daemon_table! {
         [opt_str history_dir "history_dir" label "history dir" help "Root directory of the session history (per-session and per-task logs); empty uses history/ in the project data directory."],
         [uint history_retention_tasks "history_retention_tasks" label "history retention tasks" help "How many tasks the history keeps. Default 1000." expect "a whole number" default 1000],
         [uint history_retention_days "history_retention_days" label "history retention days" help "How many days the history keeps its task records. Default 30." expect "a whole number" default 30],
+        [/// Output lines kept in each output pane and in the history's output.log and orchestrator.log (T31.1).
+         positive_uint output_line_limit "output_line_limit" label "output line limit" help "Output lines kept in each output pane and in the history's output.log and orchestrator.log; older lines are dropped. Default 10000." immediate expect "a whole number of lines greater than zero" default patok_core::output::DEFAULT_OUTPUT_LIMIT as u64],
     }
     normalize settings {
     }

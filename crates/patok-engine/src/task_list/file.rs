@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io;
+use std::ops::Range;
 use std::path::Path;
 
 use patok_core::task::{self, Task};
@@ -220,15 +221,18 @@ pub fn append_line(path: &Path, line: &str) -> io::Result<String> {
     Ok(chunk)
 }
 
-/// `R` tasks (review findings) share their group's numbering with `T` tasks.
+/// `R` (review findings) and `D` (discovery) tasks share their group's
+/// numbering with `T` tasks; only `H` lines, bare numbers and malformed
+/// lines don't count.
 fn is_numbered_origin(origin: Option<char>) -> bool {
-    matches!(origin, Some('T' | 'R'))
+    matches!(origin, Some('T' | 'R' | 'D'))
 }
 
-/// The next unused `T` or `R` number for an injected line (T77.1): one past the
-/// highest major number of a well-formed `T`- or `R`-prefixed task line in `file`,
-/// or 1 when the file has none. Completed and pending lines count alike;
-/// `H`-, `D`- and bare-numbered and malformed lines are ignored.
+/// The next unused group number for an injected or discovered line (T77.1):
+/// one past the highest major number of a well-formed `T`-, `R`- or
+/// `D`-prefixed task line in `file`, or 1 when the file has none. Completed
+/// and pending lines count alike; `H`- and bare-numbered and malformed lines
+/// are ignored.
 pub fn next_task_number(file: &str) -> usize {
     task::parse(file)
         .iter()
@@ -242,8 +246,8 @@ pub fn next_task_number(file: &str) -> usize {
         .map_or(1, |highest| highest + 1)
 }
 
-/// The last task group of a task file (T1.1): the well-formed `T` and `R` tasks
-/// sharing the highest major number, in file order.
+/// The last task group of a task file (T1.1): the well-formed `T`, `R` and
+/// `D` tasks sharing the highest major number, in file order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LastGroup {
     /// The group's leading number `N`.
@@ -257,10 +261,10 @@ pub struct LastGroup {
 }
 
 /// Summarizes the last group of `file` (T1.1): the group with the highest
-/// major number of a well-formed `T`- or `R`-prefixed task line, the same number
-/// [`next_task_number`] counts past. `None` when `file` has no well-formed
-/// `T` or `R` task. `H`-, `D`- and bare-numbered and malformed lines are ignored, as
-/// in [`next_task_number`].
+/// major number of a well-formed `T`-, `R`- or `D`-prefixed task line, the
+/// same number [`next_task_number`] counts past. `None` when `file` has no
+/// well-formed `T`, `R` or `D` task. `H`- and bare-numbered and malformed
+/// lines are ignored, as in [`next_task_number`].
 pub fn last_group(file: &str) -> Option<LastGroup> {
     let numbered: Vec<(usize, usize, Task)> = task::parse(file)
         .into_iter()
@@ -291,9 +295,11 @@ fn t_id_numbers(id: &str) -> Option<(usize, usize)> {
 /// Normalizes the add dialog's confirmed plain-add input (T77.1) into a
 /// well-formed unchecked task line: the trimmed text gains the
 /// `- [ ] ` checkbox when it does not already start with it, and a fresh
-/// `T<N>.1: ` or `R<N>.1: ` id -- with `N` from [`next_task_number`] over `file` -- when
+/// `T<N>.1: ` or `R<N>.1: ` id -- with `N` from [`next_task_number`] over
+/// `file`, which counts `T`, `R` and `D` groups alike -- when
 /// the checkbox-stripped remainder does not already start with a
-/// well-formed `T`- or `R`-prefixed id. A text that already carries both is
+/// well-formed `T`- or `R`-prefixed id (a `D`-prefixed one is treated as
+/// description text and wrapped in a fresh `T` id). A text that already carries both is
 /// returned with only the whitespace trimming, and a text with other text
 /// before them is treated as a plain description and gains a fresh id.
 /// Never reads or writes the file; the caller reads it under the
@@ -304,7 +310,9 @@ pub fn normalize_injected(text: &str, file: &str) -> String {
         Some((_, rest)) => rest,
         None => trimmed,
     };
-    let has_id = split_id(rest).is_some_and(|(_, origin, _)| is_numbered_origin(origin));
+    // Only a `T` or `R` id already starting the text is kept; a `D` id is
+    // description text and gains a fresh `T` id (T28.1).
+    let has_id = split_id(rest).is_some_and(|(_, origin, _)| matches!(origin, Some('T' | 'R')));
     if has_id {
         return format!("{UNCHECKED}{rest}");
     }
@@ -391,6 +399,147 @@ pub fn validate_discovery_append_ignoring(
     injected: &[String],
 ) -> Result<Vec<String>, String> {
     validate_appended_ignoring(before, after, injected, 'D', "discovery")
+}
+
+/// Renumbers the discovered tasks of an accepted discovery round whose group
+/// number collides with a line injected during the session (R28.2). The
+/// session's prompt wrote its numbering before the inject landed, so a
+/// discovered `D` task can share its group number with the injected line and
+/// pass validation; the colliding discovered groups -- and every discovered
+/// group after them, to keep the groups ascending -- are moved past
+/// everything in the file. The tasks are kept, not discarded.
+///
+/// `before` is the round's baseline, `after` the validated file text and
+/// `injected` the chunks the engine appended through `inject_task` since the
+/// run started. The function is only called on text that already passed
+/// [`validate_discovery_append_ignoring`]. It returns the new file text and
+/// all discovered ids in file order, or `None` when no group number
+/// collides.
+///
+/// Rules:
+/// - The appended part is `after` without the `before` prefix. Each injected
+///   chunk is located in it once per ledger entry, skipping ranges already
+///   claimed; unmatched chunks (for example ones injected before the round,
+///   already part of `before`) are ignored. Everything outside the claimed
+///   ranges is discovered text.
+/// - The injected majors are the group numbers of the well-formed `T`, `R`
+///   and `D` tasks in the injected slices, the discovered majors those in
+///   the remaining slices. The smallest major present in both sets is the
+///   collision; without one, `None` is returned.
+/// - Every discovered major from the collision up is mapped, in ascending
+///   order, to [`next_task_number`] of `after`, +1, and so on -- a number
+///   past everything in `before`, the injected lines and the discovered
+///   lines. Groups below the collision keep their number.
+/// - The text is rebuilt as `before` plus the appended part in its original
+///   order: injected ranges are copied byte for byte, and in discovered
+///   slices only the `major.minor` digits of a mapped line are rewritten
+///   (its minor kept), so line endings, an unterminated last line, progress
+///   tokens and descriptions survive unchanged. No line of `before` is ever
+///   touched.
+pub(crate) fn renumber_colliding_discovered(
+    before: &str,
+    after: &str,
+    injected: &[String],
+) -> Option<(String, Vec<String>)> {
+    let appended = after.strip_prefix(before)?;
+    // Locate each injected chunk in the appended part: one occurrence per
+    // ledger entry, skipping ranges already claimed.
+    let mut claimed: Vec<Range<usize>> = Vec::new();
+    for chunk in injected {
+        if chunk.is_empty() {
+            continue;
+        }
+        let found = appended
+            .match_indices(chunk.as_str())
+            .map(|(at, _)| at..at + chunk.len())
+            .find(|range| {
+                !claimed
+                    .iter()
+                    .any(|c| c.start < range.end && range.start < c.end)
+            });
+        if let Some(range) = found {
+            claimed.push(range);
+        }
+    }
+    claimed.sort_by_key(|range| range.start);
+    // The appended part as alternating discovered/injected slices.
+    let mut slices: Vec<(bool, Range<usize>)> = Vec::new();
+    let mut pos = 0;
+    for range in &claimed {
+        if pos < range.start {
+            slices.push((false, pos..range.start));
+        }
+        slices.push((true, range.clone()));
+        pos = range.end;
+    }
+    if pos < appended.len() {
+        slices.push((false, pos..appended.len()));
+    }
+    let majors = |text: &str| {
+        task::parse(text)
+            .iter()
+            .filter(|t| !t.is_malformed() && is_numbered_origin(t.origin))
+            .filter_map(|t| t_id_numbers(&t.id).map(|(major, _)| major as u64))
+            .collect::<HashSet<u64>>()
+    };
+    let mut injected_majors = HashSet::new();
+    let mut discovered_majors = HashSet::new();
+    for (is_injected, range) in &slices {
+        let slice = &appended[range.clone()];
+        if *is_injected {
+            injected_majors.extend(majors(slice));
+        } else {
+            discovered_majors.extend(majors(slice));
+        }
+    }
+    let lowest = *discovered_majors.intersection(&injected_majors).min()?;
+    // Map every discovered major from the collision up, ascending, to a
+    // number past everything in the file.
+    let mut mapping: HashMap<u64, u64> = HashMap::new();
+    let mut next = next_task_number(after) as u64;
+    let mut colliding: Vec<u64> = discovered_majors
+        .iter()
+        .filter(|major| **major >= lowest)
+        .copied()
+        .collect();
+    colliding.sort_unstable();
+    for major in colliding {
+        mapping.insert(major, next);
+        next = next.saturating_add(1);
+    }
+    // Rebuild: `before`, then the appended part in its original order.
+    let mut text = String::with_capacity(after.len() + 8);
+    text.push_str(before);
+    let mut ids = Vec::new();
+    for (is_injected, range) in &slices {
+        let slice = &appended[range.clone()];
+        if *is_injected {
+            text.push_str(slice);
+            continue;
+        }
+        for line in slice.split_inclusive('\n') {
+            let rewritten = match parse_numbered(line, None) {
+                Some(numbered) => match mapping.get(&numbered.major) {
+                    Some(major) => format!(
+                        "{}{}.{}{}",
+                        &line[..numbered.start],
+                        major,
+                        numbered.minor,
+                        &line[numbered.end..]
+                    ),
+                    None => line.to_string(),
+                },
+                None => line.to_string(),
+            };
+            if let Some((id, _, _)) =
+                task::split_checkbox(&rewritten).and_then(|(_, rest)| split_id(rest))
+            {
+                ids.push(id.to_string());
+            }
+            text.push_str(&rewritten);
+        }
+    }
+    Some((text, ids))
 }
 
 /// The shared append check: `after` must be `before` plus appended content, and every task
@@ -1694,13 +1843,17 @@ mod tests {
             validate_append_ids("", "- [ ] T1.1: a\n- [ ] T2.1: b\n"),
             Ok(vec!["T1.1".to_string(), "T2.1".to_string()])
         );
-        // H and D lines do not count as groups.
+        // Only `H` lines do not count as groups: with `D5.1` in the file the
+        // next group is 6, and reusing an older number is rejected.
         let other = "# T\n- [x] H1.1: a\n- [ ] D5.1: b\n";
-        let after = format!("{other}- [ ] T1.1: c\n");
+        let after = format!("{other}- [ ] T6.1: c\n");
         assert_eq!(
             validate_append_ids(other, &after),
-            Ok(vec!["T1.1".to_string()])
+            Ok(vec!["T6.1".to_string()])
         );
+        let after = format!("{other}- [ ] T1.1: c\n");
+        let err = validate_append_ids(other, &after).unwrap_err();
+        assert!(err.contains("reused"), "{err}");
     }
 
     /// T2.1: an appended task reusing an older group number rejects the run.
@@ -2136,8 +2289,8 @@ mod tests {
     }
 
     /// T77.1: plain text gains the checkbox and a fresh id, one past the
-    /// highest `T` number in the file; an empty or prose-only file starts
-    /// at 1.
+    /// highest group number in the file (`T`, `R` and `D` count); an empty
+    /// or prose-only file starts at 1.
     #[test]
     fn normalize_injected_adds_checkbox_and_fresh_id_to_plain_text() {
         assert_eq!(
@@ -2221,10 +2374,15 @@ mod tests {
             normalize_injected("- [ ] D2.1: x", "# T\n- [x] T1.1: a\n"),
             "- [ ] T2.1: D2.1: x"
         );
+        // Plain text numbers past a `D` group too (T28.1).
+        assert_eq!(
+            normalize_injected("new text", "- [ ] D4.1: a\n"),
+            "- [ ] T5.1: new text"
+        );
     }
 
-    /// T77.1: the scan counts the major numbers of well-formed `T` lines
-    /// only -- completed and pending alike -- ignoring prose, `H`, `D`,
+    /// T77.1: the scan counts the major numbers of well-formed `T`, `R` and
+    /// `D` lines -- completed and pending alike -- ignoring prose, `H`,
     /// bare-numbered and malformed lines.
     #[test]
     fn next_task_number_scans_the_highest_t_line_completed_or_pending() {
@@ -2238,14 +2396,15 @@ mod tests {
                      - [ ] D7.1: f\n\
                      - [ ] 9.1: g\n\
                      - [ ] no id\n";
-        assert_eq!(next_task_number(mixed), 5);
+        assert_eq!(next_task_number(mixed), 8);
         assert_eq!(next_task_number(""), 1);
         assert_eq!(next_task_number("# Tasks\n\nSome prose.\n"), 1);
-        assert_eq!(next_task_number("- [ ] D9.1: only discovery\n"), 1);
+        assert_eq!(next_task_number("- [ ] D9.1: only discovery\n"), 10);
     }
 
     /// T1.1: a partly done last group is summarized with its tasks in file
-    /// order; `H`, `D`, bare-numbered and malformed lines are ignored.
+    /// order; `H`, bare-numbered and malformed lines are ignored, `D` tasks
+    /// count.
     #[test]
     fn last_group_of_a_partly_done_group() {
         let file = "# Tasks\n\
@@ -2254,17 +2413,17 @@ mod tests {
                     - [x] T2.1: b\n\
                     - [ ] T2.2: c\n\
                     - [x] H9.1: d\n\
-                    - [ ] D7.1: e\n\
+                    - [ ] D2.3: e\n\
                     - [ ] 9.1: f\n\
                     - [ ] no id\n";
         let group = last_group(file).unwrap();
         assert_eq!(group.number, 2);
         let ids: Vec<&str> = group.tasks.iter().map(|t| t.id.as_str()).collect();
-        assert_eq!(ids, ["T2.1", "T2.2"]);
+        assert_eq!(ids, ["T2.1", "T2.2", "D2.3"]);
         let done: Vec<bool> = group.tasks.iter().map(|t| t.done).collect();
-        assert_eq!(done, [true, false]);
-        assert_eq!(group.highest_minor, 2);
-        assert_eq!(group.pending, 1);
+        assert_eq!(done, [true, false, false]);
+        assert_eq!(group.highest_minor, 3);
+        assert_eq!(group.pending, 2);
     }
 
     /// T1.1: a fully done last group has no pending tasks.
@@ -2293,12 +2452,14 @@ mod tests {
         assert_eq!(group.pending, 1);
     }
 
-    /// T1.1: a file without well-formed `T` tasks has no last group.
+    /// T1.1: a file without well-formed numbered tasks has no last group;
+    /// a lone `D` task does count (T28.1).
     #[test]
     fn last_group_is_none_without_t_tasks() {
         assert_eq!(last_group(""), None);
         assert_eq!(last_group("# Tasks\n\nSome prose.\n"), None);
-        assert_eq!(last_group("- [ ] D9.1: x\n- [x] H2.1: y\n"), None);
+        assert_eq!(last_group("- [x] H2.1: y\n"), None);
+        assert_eq!(last_group("- [ ] D9.1: x\n").unwrap().number, 9);
     }
 
     #[test]
@@ -2391,6 +2552,97 @@ mod tests {
         assert_eq!(
             validate_append_ignoring(before, &after, &[chunk.into()]),
             Ok(vec!["T2.1".to_string()])
+        );
+    }
+
+    /// R28.2: a discovered group colliding with an injected line is
+    /// renumbered past everything in the file, the later discovered groups
+    /// shift with it to stay ascending, and `before` and the injected lines
+    /// -- sitting both before and after the discovered lines -- stay
+    /// byte-identical.
+    #[test]
+    fn renumber_colliding_discovered_moves_the_colliding_groups_past_the_file() {
+        let before = "# T\n- [ ] T1.1: a\n";
+        let early = "- [ ] T2.1: injected early\n";
+        let late = "- [ ] T4.1: injected late\n";
+        let after = format!(
+            "{before}{early}- [ ] D2.1: d one\n- [ ] D2.2: d two\n{late}- [ ] D3.1: d three\n"
+        );
+        let (text, ids) =
+            renumber_colliding_discovered(before, &after, &[early.into(), late.into()]).unwrap();
+        // Highest major in the file is 4, so the mapping starts at 5:
+        // group 2 collides with the injected T2.1, group 3 shifts along.
+        assert_eq!(ids, ["D5.1", "D5.2", "D6.1"]);
+        assert_eq!(
+            text,
+            format!(
+                "{before}{early}- [ ] D5.1: d one\n- [ ] D5.2: d two\n{late}- [ ] D6.1: d three\n"
+            )
+        );
+        assert!(text.starts_with(before));
+        assert!(text.contains(early));
+        assert!(text.contains(late));
+    }
+
+    /// R28.2: a discovered group below the collision keeps its number; only
+    /// the colliding group and the ones after it move.
+    #[test]
+    fn renumber_colliding_discovered_keeps_groups_below_the_collision() {
+        let before = "# T\n- [ ] T1.1: a\n";
+        let injected = "- [ ] T3.1: injected\n";
+        let after = format!("{before}- [ ] D2.1: d two\n{injected}- [ ] D3.1: d three\n");
+        let (text, ids) =
+            renumber_colliding_discovered(before, &after, &[injected.into()]).unwrap();
+        assert_eq!(ids, ["D2.1", "D4.1"]);
+        assert_eq!(
+            text,
+            format!("{before}- [ ] D2.1: d two\n{injected}- [ ] D4.1: d three\n")
+        );
+    }
+
+    /// R28.2: without a shared major nothing is renumbered -- an inject
+    /// numbered past the discovered groups, an unmatched chunk (injected
+    /// before the round, already part of `before`) and no discovered tasks
+    /// at all all return `None`.
+    #[test]
+    fn renumber_colliding_discovered_returns_none_without_a_collision() {
+        let before = "# T\n- [ ] T1.1: a\n";
+        let injected = "- [ ] T9.1: injected\n";
+        let after = format!("{before}- [ ] D2.1: d two\n{injected}");
+        assert_eq!(
+            renumber_colliding_discovered(before, &after, &[injected.into()]),
+            None
+        );
+        // The chunk is part of `before`, so it is not in the appended part
+        // and creates no collision there.
+        let early = "- [ ] T2.1: early\n";
+        let before = format!("{before}{early}");
+        let after = format!("{before}- [ ] D2.1: d two\n");
+        assert_eq!(
+            renumber_colliding_discovered(&before, &after, &[early.into()]),
+            None
+        );
+        // No discovered tasks at all.
+        let after = format!("{before}{injected}");
+        assert_eq!(
+            renumber_colliding_discovered(&before, &after, &[injected.into()]),
+            None
+        );
+    }
+
+    /// R28.2: a renumbered discovered line keeps its own line ending --
+    /// CRLF, or none on an unterminated last line.
+    #[test]
+    fn renumber_colliding_discovered_keeps_line_endings() {
+        let before = "# T\r\n- [ ] T1.1: a\r\n";
+        let injected = "- [ ] T2.1: injected\r\n";
+        let after = format!("{before}{injected}- [ ] D2.1: d one\r\n- [ ] D2.2: d two");
+        let (text, ids) =
+            renumber_colliding_discovered(before, &after, &[injected.into()]).unwrap();
+        assert_eq!(ids, ["D3.1", "D3.2"]);
+        assert_eq!(
+            text,
+            format!("{before}{injected}- [ ] D3.1: d one\r\n- [ ] D3.2: d two")
         );
     }
 

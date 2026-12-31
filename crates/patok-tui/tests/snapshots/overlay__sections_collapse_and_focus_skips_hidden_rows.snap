@@ -12,7 +12,7 @@ expression: screen
 └────│      agents  claude/sonnet                                                            ││────┘
 ┌ Tas│      [ ] enabled                                                                      ││────┐
 │○ T1│      [ ] skip for simple tasks                                                        ││    │
-│    │      skip after N passes  5                                                           ││    │
+│    │      skip after N passes  5                                                           ┃│    │
 │    │      [ ] groupwise                                                                    ┃│    │
 │    │      multipass threshold  8                                                           ┃│    │
 │    │      finding confidence  0.5                                                          ┃│    │
@@ -21,8 +21,8 @@ expression: screen
 │    │  ▾ Discovery                                                                          ┃│    │
 │    │      agents  claude/opus                                                              ┃│    │
 │    │      cooldown  300                                                                    ┃│    │
-│    │      cooldown cap  1800                                                               ┃│    │
-│    │▶ ▸ Timeouts and pauses                                                                ┃│    │
+│    │      cooldown cap  1800                                                               ││    │
+│    │▶ ▸ Timeouts and pauses                                                                ││    │
 │    │  ▾ Git                                                                                ││    │
 │    │      [ ] auto-push enabled                                                            ││    │
 │    │      auto-push remote  (not set)                                                      ││    │

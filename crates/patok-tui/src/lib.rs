@@ -21,6 +21,7 @@ mod mouse;
 mod overlay;
 mod pipeline;
 mod reader;
+mod row_cache;
 mod run;
 mod selection;
 mod settings;
@@ -46,8 +47,8 @@ pub use status::{DaemonStatus, RunState, StatusStream, StatusUpdate, TaskProgres
 // self dev-dependency in Cargo.toml.
 #[cfg(any(test, feature = "test-support"))]
 pub use app::{
-    Action, App, DialogKind, MenuChoice, QueueRun, RESTART_PENDING, SOFT_STOP_PENDING, StopButtons,
-    TaskChange, menu_entries,
+    Action, App, DialogKind, MainStream, MenuChoice, QueueRun, RESTART_PENDING, SOFT_STOP_PENDING,
+    StopButtons, TaskChange, menu_entries,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use hit::{

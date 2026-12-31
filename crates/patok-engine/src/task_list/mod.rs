@@ -198,8 +198,11 @@ impl TaskList {
     /// previous file, keeping the injected lines and omitting tasks removed
     /// through [`TaskList::remove`] during the run. The baseline the check
     /// compares against is the run's recorded one, rebased by any such
-    /// removals. Returns the appended IDs; recording them as UI-added is the
-    /// caller's decision.
+    /// removals. In discovery mode an accepted round whose discovered tasks
+    /// share a group number with a line injected during the session (R28.2)
+    /// is renumbered past everything in the file, still under this lock, and
+    /// the renumbered IDs are returned. Returns the appended IDs; recording
+    /// them as UI-added is the caller's decision.
     pub(crate) async fn check_appended(
         &self,
         before: &str,
@@ -215,11 +218,12 @@ impl TaskList {
             (injected, effective)
         };
         let before = before.as_str();
-        let verdict = match std::fs::read_to_string(&self.path) {
+        let read = std::fs::read_to_string(&self.path);
+        let verdict = match &read {
             Ok(after) => match mode {
-                AppendMode::Tasks => file::validate_append_ignoring(before, &after, &injected),
+                AppendMode::Tasks => file::validate_append_ignoring(before, after, &injected),
                 AppendMode::Discovery => {
-                    file::validate_discovery_append_ignoring(before, &after, &injected)
+                    file::validate_discovery_append_ignoring(before, after, &injected)
                 }
             },
             Err(e) => Err(format!(
@@ -228,7 +232,38 @@ impl TaskList {
             )),
         };
         match verdict {
-            Ok(ids) => Ok(ids),
+            Ok(ids) => {
+                // R28.2: a task injected during a discovery session can take
+                // the group number the session's prompt already wrote, so an
+                // accepted discovered task may share its group; renumber the
+                // colliding discovered tasks past everything in the file
+                // rather than discarding them.
+                if matches!(mode, AppendMode::Discovery)
+                    && let Ok(after) = &read
+                    && let Some((text, renumbered)) =
+                        file::renumber_colliding_discovered(before, after, &injected)
+                {
+                    match atomic_write::write_atomic(&self.path, &text) {
+                        Ok(()) => {
+                            tracing::info!(
+                                "renumbered the discovered tasks of {} past a group number \
+                                 colliding with an injected line: {ids:?} -> {renumbered:?}",
+                                self.path.display()
+                            );
+                            return Ok(renumbered);
+                        }
+                        Err(e) => {
+                            // The agent's valid tasks must not be rejected or
+                            // restored away: keep the original ids.
+                            tracing::error!(
+                                "cannot write the renumbered task file {}: {e}",
+                                self.path.display()
+                            );
+                        }
+                    }
+                }
+                Ok(ids)
+            }
             Err(reason) => {
                 let restored = match file::restore_keeping(&self.path, before, &injected) {
                     Ok(()) => true,
@@ -558,6 +593,40 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("- [ ] T2.1: do a thing"));
         assert!(text.contains("- [ ] T3.1: b"));
+    }
+
+    /// R28.2: a task injected during a discovery session takes the group
+    /// number the session's prompt already wrote, so the discovered task
+    /// colliding with it is renumbered past everything in the file instead
+    /// of sharing the group; the returned id is the renumbered one.
+    #[tokio::test]
+    async fn check_appended_renumbers_a_discovered_task_colliding_with_an_inject() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("TASKS.md");
+        std::fs::write(&path, "# Tasks\n- [ ] T1.1: a\n").unwrap();
+        let list = TaskList::new(path.clone());
+        let before = list.snapshot_before().unwrap();
+        // The inject lands a T2.1 line and records its chunk.
+        list.inject("late idea").await.unwrap();
+        // The session appends a D2.1 line -- the same group number the
+        // inject took -- after the injected line.
+        std::fs::write(
+            &path,
+            format!(
+                "{}- [ ] D2.1: follow-up\n",
+                std::fs::read_to_string(&path).unwrap()
+            ),
+        )
+        .unwrap();
+        let ids = list
+            .check_appended(&before, AppendMode::Discovery, AgentRole::Discovery)
+            .await
+            .unwrap();
+        assert_eq!(ids, vec!["D3.1".to_string()]);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "# Tasks\n- [ ] T1.1: a\n- [ ] T2.1: late idea\n- [ ] D3.1: follow-up\n"
+        );
     }
 
     #[tokio::test]

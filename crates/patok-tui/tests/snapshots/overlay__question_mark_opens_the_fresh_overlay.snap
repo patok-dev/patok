@@ -54,12 +54,12 @@ expression: screen
 │    │      history dir  (not set)                                                            │    │
 │    │      history retention tasks  (not set)                                                │    │
 │    │      history retention days  (not set)                                                 │    │
+│    │      output line limit  (not set)                                                      │    │
 │    │  ▾ Display and theme                                                                   │    │
 │    │      theme  ‹ dark ›                                                                   │    │
 │    │      truecolor  ‹ auto ›                                                               │    │
 │    │      [x] preview wrap                                                                  │    │
 │    │      update channel  ‹ stable ›                                                        │    │
-│    │                                                                                        │    │
 │    │                                                                                        │    │
 │    │                                                                                        │    │
 │    │                                                                                        │    │

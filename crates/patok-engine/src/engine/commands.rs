@@ -474,7 +474,8 @@ impl Engine {
     /// Injects `text` as the next task line of the task file (T77.1): the
     /// confirmed text is normalized into a well-formed unchecked task line
     /// -- the `- [ ] ` checkbox and a fresh `T<N>.1:` id added when missing,
-    /// `N` one past the file's highest `T` number, an already well-formed
+    /// `N` one past the file's highest group number (`T`, `R` and `D` tasks
+    /// count alike), an already well-formed
     /// line kept as it is -- then written as one atomic append under the
     /// task-file lock, the same lock the engine's own rewrites take, and
     /// free for the whole duration of every agent session, followed by an

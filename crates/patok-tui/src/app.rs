@@ -9,7 +9,7 @@ use patok_config::{EnumSpelling, SettingValue, Theme as ThemeKey, TuiSettings};
 use patok_core::event::{
     AgentRole, AgentSlot, ModelCatalogStatus, Phase, ProviderCatalog, Snapshot, Usage,
 };
-use patok_core::output::{LineKind, LineOrigin, Pane};
+use patok_core::output::{DEFAULT_OUTPUT_LIMIT, LineKind, LineOrigin, Pane};
 use patok_core::pipeline::PipelineState;
 use patok_core::scenario::{ProjectScan, Scenario};
 use patok_core::task::Task;
@@ -563,6 +563,12 @@ pub struct LayoutCache {
     /// The agent tabs' rects at the last render, for mouse hit-testing;
     /// cleared on every output render so no stale rect survives.
     pub tab_areas: std::cell::RefCell<Vec<(AgentSlot, Rect)>>,
+    /// The per-pane wrapped-row cache (D33.1): each pane's lines keep their
+    /// cumulative wrapped row counts, so a frame builds styled rows only for
+    /// the visible range. The `RefCell` is needed because `render` takes
+    /// `&App`, like the `Cell` fields above. An engine restart replaces the
+    /// `App`, which discards the cache.
+    pub(crate) rows: std::cell::RefCell<crate::row_cache::RowCache>,
 }
 
 /// The stop dialog's state (Esc pressed while a build runs, T46.1): its
@@ -687,6 +693,37 @@ pub struct DialogState {
     pub agent_toggle: Cell<Rect>,
 }
 
+/// How a shell treats slotted multi-agent output on its main stream (T29.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MainStream {
+    /// The interactive shell: a member agent's own output stays on its tab;
+    /// the main stream keeps the orchestrator's output (unlabelled) and the
+    /// started/finished status lines.
+    Shell,
+    /// Headless output and the history writer: the labelled stream, `[n]`
+    /// prefixes and all, exactly as [`patok_core::output::Pane::apply`]
+    /// produces it.
+    Labelled,
+}
+
+/// The main output pane's line limit from the attach snapshot's settings
+/// readout (T31.1): the `output_line_limit` daemon key in `Shell` mode, and
+/// the default in `Labelled` mode -- that pane is only a streaming scratch
+/// buffer, and a very small limit would evict lines before the printer
+/// drains them, losing or gluing together stdout lines. A missing key, a
+/// zero or a non-whole-number value also falls back to the default.
+fn output_line_limit(settings: &BTreeMap<String, SettingValue>, mode: MainStream) -> usize {
+    if mode == MainStream::Labelled {
+        return DEFAULT_OUTPUT_LIMIT;
+    }
+    match settings.get("output_line_limit") {
+        Some(SettingValue::Uint(value)) if *value > 0 => {
+            usize::try_from(*value).unwrap_or(usize::MAX)
+        }
+        _ => DEFAULT_OUTPUT_LIMIT,
+    }
+}
+
 pub struct App {
     pub(crate) project: String,
     /// The open modals, one stack (finding 20, the rest): the bottom modal
@@ -730,6 +767,9 @@ pub struct App {
     /// The engine-reduced run state: the phase, the run flags, the active
     /// agent, provider and model, the task list and the output pane.
     pub run: RunState,
+    /// How slotted multi-agent output reaches the main stream (T29.1); set at
+    /// construction, before the recent-event replay.
+    pub main_stream: MainStream,
     /// The session timer's clock.
     pub clock: SessionClock,
     /// The render-side layout caches the ui module writes.
@@ -787,7 +827,26 @@ pub struct App {
 }
 
 impl App {
+    /// Builds the shell state in the `Shell` main-stream mode. Production
+    /// attaches through [`App::with_main_stream`] with an explicit mode; this
+    /// delegate stays on the test surface.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new(snapshot: Snapshot, engine_version: String) -> Self {
+        Self::with_main_stream(snapshot, engine_version, MainStream::Shell)
+    }
+
+    /// Builds the shell state from the attach snapshot in the given main-stream
+    /// mode (T29.1). The mode is set before the recent-event replay, so the
+    /// replayed output lands on the stream the mode implies.
+    pub fn with_main_stream(
+        snapshot: Snapshot,
+        engine_version: String,
+        main_stream: MainStream,
+    ) -> Self {
+        // The pane's limit comes from the snapshot's settings readout, read
+        // before `snapshot.settings` moves into the app and before the
+        // recent-event replay (T31.1).
+        let line_limit = output_line_limit(&snapshot.settings, main_stream);
         let mut app = Self {
             project: snapshot.project_dir,
             modals: ModalStack::new(),
@@ -819,9 +878,10 @@ impl App {
                 usage: None,
                 tasks: snapshot.tasks,
                 new_tasks: Vec::new(),
-                output: Pane::default(),
+                output: Pane::with_limit(line_limit),
                 tabs: None,
             },
+            main_stream,
             clock: SessionClock::new(),
             layout: LayoutCache::default(),
             stop: StopState::default(),

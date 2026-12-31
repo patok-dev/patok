@@ -7,21 +7,21 @@ expression: screen
 │no output yet                                                                                     │
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
-│    │      cooldown cap  1800                                                               ││    │
 │    │  ▾ Timeouts and pauses                                                                ││    │
-└────│      agent timeout  600                                                               ││────┘
-┌ Tas│      pause between tasks  10                                                          ││────┐
-│○ T1│      pause between agents  3                                                          ││    │
-│    │      pause between cycles  30                                                         ││    │
+│    │      agent timeout  600                                                               ││    │
+└────│      pause between tasks  10                                                          ││────┘
+┌ Tas│      pause between agents  3                                                          ││────┐
+│○ T1│      pause between cycles  30                                                         ││    │
 │    │      engine idle timeout  1800                                                        ││    │
 │    │      [x] adaptive pauses                                                              ││    │
 │    │  ▾ Git                                                                                ││    │
 │    │      [ ] auto-push enabled                                                            ││    │
 │    │      auto-push remote  (not set)                                                      ││    │
 │    │  ▾ History                                                                            ││    │
-│    │      history dir  (not set)                                                           ┃│    │
+│    │      history dir  (not set)                                                           ││    │
 │    │      history retention tasks  (not set)                                               ┃│    │
 │    │      history retention days  (not set)                                                ┃│    │
+│    │      output line limit  (not set)                                                     ┃│    │
 │    │  ▾ Display and theme                                                                  ┃│    │
 │    │      theme  ‹ dark ›                                                                  ┃│    │
 │    │      truecolor  ‹ auto ›                                                              ┃│    │

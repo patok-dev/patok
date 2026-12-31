@@ -123,7 +123,16 @@ fn validate(
                 PersistError::new(format!("{schema}.{name} must be a whole number, got {u}"))
             })
         }
-        (FieldKind::PositiveUint, _) => reject("a whole number of seconds greater than zero"),
+        // The unit noun follows the key: the `_secs` fields count seconds,
+        // every other positive whole number (the output line limit, T31.1)
+        // is unit-neutral.
+        (FieldKind::PositiveUint, _) => {
+            if name.ends_with("_secs") {
+                reject("a whole number of seconds greater than zero")
+            } else {
+                reject("a whole number greater than zero")
+            }
+        }
         (FieldKind::FloatRange(min, max), SettingValue::Float(f)) if (*min..=*max).contains(&f) => {
             Ok(Some(f.into()))
         }
@@ -1159,6 +1168,10 @@ mod tests {
             daemon_apply_timing("auto_push_enabled"),
             Some(ApplyTiming::Immediate)
         );
+        assert_eq!(
+            daemon_apply_timing("output_line_limit"),
+            Some(ApplyTiming::Immediate)
+        );
         // Unit-of-work fields wait for the next start.
         for field in [
             "builder_provider",
@@ -1292,6 +1305,7 @@ mod tests {
             "agent_timeout_secs",
             "discovery_cooldown_secs",
             "discovery_cooldown_cap_secs",
+            "output_line_limit",
         ] {
             let error =
                 set_daemon_field(&files_in(dir.path()), field, SettingValue::Uint(0)).unwrap_err();

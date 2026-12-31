@@ -3,6 +3,7 @@
 //! and human-duration formatters) live in the shared output module
 //! ([`patok_core::output`]); the frame keeps the timer's `mm:ss` formatting.
 
+use patok_core::event::AgentSlot;
 use patok_core::output::{LineKind, OutLine, Pane, agent_display};
 use patok_providers::ProviderKind;
 use ratatui::Frame;
@@ -19,6 +20,7 @@ use super::common::{
 use crate::app::App;
 use crate::geom::{clusters, wrap_widths};
 use crate::markdown::markdown_lines;
+use crate::row_cache::RowCache;
 use crate::selection::{Glyph, PaneKey, RowRef, View, merge_runs, part_runs};
 use crate::tabs::AgentTabs;
 use crate::theme::Theme;
@@ -203,20 +205,40 @@ pub(super) fn render_output(frame: &mut Frame, app: &App, area: Rect, collapsed:
     app.layout.tab_areas.borrow_mut().clear();
     let tabs = app.run.tabs.as_ref();
     let tab = tabs.and_then(|group| group.selected_tab());
-    // T23.1: which pane the frame shows, for the mouse selection -- the
-    // run's own output, or the selected tab of the group (a replaced group
-    // restarts line numbers, so the group's unique id is part of the key).
-    let pane_key: PaneKey = match (tabs, tab) {
+    // T29.1: the pane and its key come from the selected member tab. The
+    // orchestrator tab is the main stream itself, so it gives `None` and the
+    // run's own output -- a mouse selection on the main stream survives tabs
+    // appearing. T23.1: a replaced group restarts line numbers, so the
+    // group's unique id is part of a member key.
+    let member = tabs.and_then(|group| group.member_tab());
+    let pane_key: PaneKey = match (tabs, member) {
         (Some(group), Some(tab)) => Some((group.id, tab.slot)),
         _ => None,
     };
+    // D33.1: a replaced tab group restarts line numbers, so its cached row
+    // counts are dropped; the main stream's key (`None`) always stays.
+    app.layout
+        .rows
+        .borrow_mut()
+        .retain_group(tabs.map(|group| group.id));
     // The title names the selected tab's agent; an orchestrator that has not
-    // started yet has none, so the run's readout stands in.
+    // started yet has none, so agent 1's tab stands in (the orchestrator runs
+    // as agent 1), which keeps the title from flickering with member events;
+    // failing that, the run's readout stands in.
     let (provider, model) = match tab {
         Some(tab) if !tab.provider.is_empty() => (
             tab.provider.as_str(),
             tab.model.as_deref().unwrap_or_default(),
         ),
+        Some(tab) if tab.slot == AgentSlot::Orchestrator => {
+            match tabs.and_then(|group| group.tabs.iter().find(|t| t.slot == AgentSlot::Agent(1))) {
+                Some(first) if !first.provider.is_empty() => (
+                    first.provider.as_str(),
+                    first.model.as_deref().unwrap_or_default(),
+                ),
+                _ => (app.run.provider.as_str(), app.run.model.as_str()),
+            }
+        }
         _ => (app.run.provider.as_str(), app.run.model.as_str()),
     };
     let timer = app.session_elapsed().map(format_elapsed);
@@ -280,10 +302,12 @@ pub(super) fn render_output(frame: &mut Frame, app: &App, area: Rect, collapsed:
     let (max_scroll, rows) = render_pane(
         frame,
         theme,
-        tab.map_or(&app.run.output, |tab| &tab.pane),
+        member.map_or(&app.run.output, |tab| &tab.pane),
         app.scroll,
         "no output yet",
         content,
+        &mut app.layout.rows.borrow_mut(),
+        pane_key,
     );
     app.layout.max_scroll.set(max_scroll);
     // T23.1: record the view the render drew, drop a stale selection and
@@ -348,7 +372,7 @@ fn render_tabs(frame: &mut Frame, app: &App, group: &AgentTabs, row: Rect) {
     let labels: Vec<String> = group
         .tabs
         .iter()
-        .map(|tab| format!(" {} ", tab.label()))
+        .map(|tab| format!(" {} ", tab.title()))
         .collect();
     let widths: Vec<usize> = labels.iter().map(|l| l.chars().count()).collect();
     let selected = group
@@ -384,6 +408,10 @@ fn render_tabs(frame: &mut Frame, app: &App, group: &AgentTabs, row: Rect) {
 /// Draws agent output scrolled up `scroll` visual lines from the bottom;
 /// returns the largest useful scroll and the visible rows' content refs
 /// (T23.1), which the mouse selection hit-tests and highlights against.
+/// D33.1: the wrapped row counts come from `cache`, so only the visible
+/// range's lines are wrapped and styled -- a frame costs proportional to
+/// the visible rows, not the whole pane.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_pane(
     frame: &mut Frame,
     theme: Theme,
@@ -391,6 +419,8 @@ pub(super) fn render_pane(
     scroll: usize,
     empty: &str,
     inner: Rect,
+    cache: &mut RowCache,
+    key: PaneKey,
 ) -> (usize, Vec<RowRef>) {
     if pane.is_empty() {
         frame.render_widget(
@@ -405,17 +435,21 @@ pub(super) fn render_pane(
 
     let width = usize::from(inner.width.max(1));
     let height = usize::from(inner.height);
+    let cached = cache.sync(key, pane, width, theme);
+    let total = cached.total();
+    let max_scroll = total.saturating_sub(height);
+    let end = total - scroll.min(max_scroll);
+    let start = end.saturating_sub(height);
+    let (first, skip) = cached.line_at(start);
     let visual: Vec<Line> = pane
         .lines
-        .iter()
+        .range(first..)
         .flat_map(|line| visual_lines(theme, line, width))
+        .skip(skip)
+        .take(end - start)
         .collect();
-    let max_scroll = visual.len().saturating_sub(height);
-    let scroll = scroll.min(max_scroll);
-    let end = visual.len() - scroll;
-    let start = end.saturating_sub(height);
-    frame.render_widget(Paragraph::new(visual[start..end].to_vec()), inner);
-    let rows = row_refs(pane, width, start..end);
+    frame.render_widget(Paragraph::new(visual), inner);
+    let rows = row_refs(pane, width, first, skip, end - start);
     debug_assert_eq!(
         rows.len(),
         end - start,
@@ -424,18 +458,19 @@ pub(super) fn render_pane(
     (max_scroll, rows)
 }
 
-/// The [`RowRef`]s of the visual rows in `range`, in render order (T23.1,
-/// T23.3): one pass over the pane's lines, the parts computed once per line.
-/// Each part's runs segment into grapheme clusters and wrap by display
-/// columns exactly like [`wrap`] and [`wrap_line`], so a row's `start` is the
-/// summed char count of the clusters before it and its `glyphs` the row's own
-/// clusters; an empty part is one empty row, matching them.
-fn row_refs(pane: &Pane, width: usize, range: std::ops::Range<usize>) -> Vec<RowRef> {
+/// The [`RowRef`]s of `count` visual rows starting `skip` rows into line
+/// `first`, in render order (T23.1, T23.3): one pass over the pane's lines
+/// from `first` on, the parts computed once per line. Each part's runs
+/// segment into grapheme clusters and wrap by display columns exactly like
+/// [`wrap`] and [`wrap_line`], so a row's `start` is the summed char count of
+/// the clusters before it and its `glyphs` the row's own clusters; an empty
+/// part is one empty row, matching them.
+fn row_refs(pane: &Pane, width: usize, first: usize, skip: usize, count: usize) -> Vec<RowRef> {
     let mut rows = Vec::new();
     let mut index = 0usize;
     let width = u16::try_from(width).unwrap_or(u16::MAX);
-    'lines: for (line_index, line) in pane.lines.iter().enumerate() {
-        let abs = pane.evicted() + line_index;
+    'lines: for (offset, line) in pane.lines.range(first..).enumerate() {
+        let abs = pane.evicted() + first + offset;
         for (part, runs) in part_runs(line).iter().enumerate() {
             let mut glyphs: Vec<Glyph> = Vec::new();
             for run in runs {
@@ -446,10 +481,10 @@ fn row_refs(pane: &Pane, width: usize, range: std::ops::Range<usize>) -> Vec<Row
             }
             let widths: Vec<u16> = glyphs.iter().map(|glyph| glyph.width).collect();
             for chunk in wrap_widths(&widths, width) {
-                if index >= range.end {
+                if index >= skip + count {
                     break 'lines;
                 }
-                if index >= range.start {
+                if index >= skip {
                     let start: usize = glyphs[..chunk.start].iter().map(|g| g.chars).sum();
                     rows.push(RowRef {
                         line: abs,
@@ -539,4 +574,313 @@ pub(super) fn wrap(text: &str, width: usize) -> Vec<String> {
         .into_iter()
         .map(|range| glyphs[range].iter().map(|(cluster, _)| *cluster).collect())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::row_cache::RowCache;
+    use patok_core::output::{LineOrigin, OutLine};
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::buffer::Buffer;
+
+    const WIDTH: u16 = 20;
+    const HEIGHT: u16 = 6;
+
+    fn text(line: &str) -> OutLine {
+        OutLine {
+            kind: LineKind::Text,
+            origin: LineOrigin::Agent,
+            text: line.into(),
+        }
+    }
+
+    fn thinking(line: &str) -> OutLine {
+        OutLine {
+            kind: LineKind::Thinking,
+            origin: LineOrigin::Agent,
+            text: line.into(),
+        }
+    }
+
+    /// The fixture pane (D33.1): an empty line, a long wrapping line, wide
+    /// characters and emoji, and a multi-part Thinking line with a heading,
+    /// a list and a fenced block, so scroll positions start partway through
+    /// a line.
+    fn fixture() -> Pane {
+        let mut pane = Pane::with_limit(64);
+        pane.push(text(""));
+        pane.push(text("short"));
+        pane.push(text(
+            "the quick brown fox jumps over the lazy dog again and again",
+        ));
+        pane.push(text("wide 界 characters and emoji 🎉🎊 mixed in"));
+        pane.push(thinking(
+            "# Heading\n- a list item long enough to wrap around\n- second\n```\nlet x = 1;\n```",
+        ));
+        pane.push(text("tail"));
+        pane
+    }
+
+    fn other_theme() -> Theme {
+        Theme {
+            muted_text: Color::Red,
+            ..Theme::DARK
+        }
+    }
+
+    /// Draws one frame through `render_pane` on a fresh backend with the
+    /// persistent `cache` (D33.1).
+    fn draw_pane(
+        cache: &mut RowCache,
+        key: PaneKey,
+        pane: &Pane,
+        theme: Theme,
+        scroll: usize,
+        inner: Rect,
+    ) -> (Buffer, usize, Vec<RowRef>) {
+        let mut terminal =
+            Terminal::new(TestBackend::new(inner.width, inner.height.max(1))).unwrap();
+        let mut drawn = None;
+        terminal
+            .draw(|frame| {
+                drawn = Some(render_pane(
+                    frame, theme, pane, scroll, "empty", inner, cache, key,
+                ));
+            })
+            .unwrap();
+        let (max_scroll, rows) = drawn.unwrap();
+        (terminal.backend().buffer().clone(), max_scroll, rows)
+    }
+
+    /// The reference (D33.1): a full rebuild that ignores the cache -- every
+    /// line wrapped and styled, the visible slice drawn, and the row refs
+    /// walked over the whole pane with the pre-D33.1 range logic.
+    fn draw_reference(
+        pane: &Pane,
+        theme: Theme,
+        scroll: usize,
+        inner: Rect,
+    ) -> (Buffer, usize, Vec<RowRef>) {
+        let width = usize::from(inner.width.max(1));
+        let height = usize::from(inner.height);
+        let mut terminal =
+            Terminal::new(TestBackend::new(inner.width, inner.height.max(1))).unwrap();
+        if pane.is_empty() {
+            terminal
+                .draw(|frame| {
+                    frame.render_widget(
+                        Paragraph::new(Line::styled(
+                            "empty".to_string(),
+                            Style::new().fg(theme.muted_text),
+                        )),
+                        inner,
+                    );
+                })
+                .unwrap();
+            return (terminal.backend().buffer().clone(), 0, Vec::new());
+        }
+        let visual: Vec<Line> = pane
+            .lines
+            .iter()
+            .flat_map(|line| visual_lines(theme, line, width))
+            .collect();
+        let max_scroll = visual.len().saturating_sub(height);
+        let end = visual.len() - scroll.min(max_scroll);
+        let start = end.saturating_sub(height);
+        terminal
+            .draw(|frame| {
+                frame.render_widget(Paragraph::new(visual[start..end].to_vec()), inner);
+            })
+            .unwrap();
+        let rows = row_refs_range(pane, width, start..end);
+        (terminal.backend().buffer().clone(), max_scroll, rows)
+    }
+
+    /// The pre-D33.1 `row_refs`: the refs of the visual rows in `range`,
+    /// walked over the whole pane. The reference the cached walk is compared
+    /// against.
+    fn row_refs_range(pane: &Pane, width: usize, range: std::ops::Range<usize>) -> Vec<RowRef> {
+        let mut rows = Vec::new();
+        let mut index = 0usize;
+        let width = u16::try_from(width).unwrap_or(u16::MAX);
+        'lines: for (line_index, line) in pane.lines.iter().enumerate() {
+            let abs = pane.evicted() + line_index;
+            for (part, runs) in part_runs(line).iter().enumerate() {
+                let mut glyphs: Vec<Glyph> = Vec::new();
+                for run in runs {
+                    glyphs.extend(clusters(run).map(|(cluster, w)| Glyph {
+                        chars: cluster.chars().count(),
+                        width: w,
+                    }));
+                }
+                let widths: Vec<u16> = glyphs.iter().map(|glyph| glyph.width).collect();
+                for chunk in wrap_widths(&widths, width) {
+                    if index >= range.end {
+                        break 'lines;
+                    }
+                    if index >= range.start {
+                        let start: usize = glyphs[..chunk.start].iter().map(|g| g.chars).sum();
+                        rows.push(RowRef {
+                            line: abs,
+                            part,
+                            start,
+                            glyphs: glyphs[chunk].to_vec(),
+                        });
+                    }
+                    index += 1;
+                }
+            }
+        }
+        rows
+    }
+
+    /// Compares the cached draw against the full rebuild at scroll 0, a
+    /// middle value, `max_scroll` and past it (D33.1).
+    fn check(cache: &mut RowCache, key: PaneKey, pane: &Pane, theme: Theme, inner: Rect) {
+        let width = usize::from(inner.width.max(1));
+        let total: usize = pane
+            .lines
+            .iter()
+            .map(|line| visual_lines(theme, line, width).len())
+            .sum();
+        let max_scroll = total.saturating_sub(usize::from(inner.height));
+        for scroll in [0, max_scroll / 2, max_scroll, max_scroll + 5] {
+            let (buffer, max_scroll, rows) = draw_pane(cache, key, pane, theme, scroll, inner);
+            let (want_buffer, want_max_scroll, want_rows) =
+                draw_reference(pane, theme, scroll, inner);
+            assert_eq!(max_scroll, want_max_scroll, "max_scroll at scroll {scroll}");
+            assert_eq!(buffer, want_buffer, "buffer at scroll {scroll}");
+            assert_eq!(rows, want_rows, "rows at scroll {scroll}");
+        }
+    }
+
+    /// D33.1: the cached frame matches a full rebuild after appends,
+    /// streaming growth, eviction, a resize and a theme change, all on the
+    /// same cache.
+    #[test]
+    fn cached_frames_match_a_full_rebuild() {
+        let mut cache = RowCache::default();
+        let key: PaneKey = None;
+        let theme = Theme::DARK;
+        let inner = Rect::new(0, 0, WIDTH, HEIGHT);
+
+        // An empty pane draws the placeholder, cached or not.
+        check(&mut cache, key, &Pane::default(), theme, inner);
+
+        let mut pane = fixture();
+        check(&mut cache, key, &pane, theme, inner);
+
+        // Appends of new lines.
+        pane.push(text("appended one"));
+        pane.push(text("appended two"));
+        check(&mut cache, key, &pane, theme, inner);
+
+        // Streaming growth of the open line.
+        pane.append(LineOrigin::Agent, "stream");
+        check(&mut cache, key, &pane, theme, inner);
+        pane.append(LineOrigin::Agent, "ing growth that wraps around the width");
+        check(&mut cache, key, &pane, theme, inner);
+
+        // Growth of the last line followed by new lines before the next draw.
+        pane.append(LineOrigin::Agent, " and more");
+        pane.push(text("after the growth"));
+        pane.push(thinking("# Later\n- another thinking line"));
+        check(&mut cache, key, &pane, theme, inner);
+
+        // Eviction through the pane's limit, including more lines evicted
+        // than were cached.
+        pane.set_limit(3);
+        check(&mut cache, key, &pane, theme, inner);
+        for i in 0..10 {
+            pane.push(text(&format!("evicting line {i}")));
+        }
+        check(&mut cache, key, &pane, theme, inner);
+
+        // `set_limit` trimming again, then raising it.
+        pane.set_limit(2);
+        check(&mut cache, key, &pane, theme, inner);
+        pane.set_limit(10);
+        pane.push(text("back above the old limit"));
+        check(&mut cache, key, &pane, theme, inner);
+
+        // A width change and back.
+        check(&mut cache, key, &pane, theme, Rect::new(0, 0, 40, HEIGHT));
+        check(&mut cache, key, &pane, theme, inner);
+
+        // A height change, including height 0.
+        check(&mut cache, key, &pane, theme, Rect::new(0, 0, WIDTH, 12));
+        check(&mut cache, key, &pane, theme, Rect::new(0, 0, WIDTH, 0));
+        check(&mut cache, key, &pane, theme, inner);
+
+        // A theme change and back.
+        check(&mut cache, key, &pane, other_theme(), inner);
+        check(&mut cache, key, &pane, theme, inner);
+    }
+
+    /// D33.1: two panes alternate on one cache, one changed while it is not
+    /// drawn, and a replaced tab group drops its keys.
+    #[test]
+    fn two_panes_share_one_cache() {
+        let mut cache = RowCache::default();
+        let theme = Theme::DARK;
+        let inner = Rect::new(0, 0, WIDTH, HEIGHT);
+        let main: PaneKey = None;
+        let member: PaneKey = Some((7, AgentSlot::Agent(1)));
+        let main_pane = fixture();
+        let mut member_pane = Pane::with_limit(8);
+        member_pane.push(text("member one"));
+        member_pane.push(text("member two"));
+
+        check(&mut cache, main, &main_pane, theme, inner);
+        check(&mut cache, member, &member_pane, theme, inner);
+
+        // One pane changed while it is not drawn.
+        member_pane.append(LineOrigin::Agent, " streamed");
+        member_pane.push(text("member three"));
+        check(&mut cache, main, &main_pane, theme, inner);
+        check(&mut cache, member, &member_pane, theme, inner);
+
+        // A replaced group drops its keys; the redrawn pane still matches,
+        // and the main stream's entry survives.
+        cache.retain_group(Some(8));
+        check(&mut cache, member, &member_pane, theme, inner);
+        check(&mut cache, main, &main_pane, theme, inner);
+    }
+
+    /// D33.1 proof of reuse: a second draw of an unchanged pane counts no
+    /// line, and one pushed or grown line counts exactly that line.
+    #[test]
+    fn an_unchanged_pane_costs_no_row_counts() {
+        let mut cache = RowCache::default();
+        let key: PaneKey = None;
+        let theme = Theme::DARK;
+        let inner = Rect::new(0, 0, WIDTH, HEIGHT);
+        let mut pane = fixture();
+
+        draw_pane(&mut cache, key, &pane, theme, 0, inner);
+        assert!(cache.counted(key) > 0, "the first draw counts every line");
+        assert_eq!(cache.cached_len(key), pane.lines.len());
+
+        // A second draw of the unchanged pane counts no line.
+        draw_pane(&mut cache, key, &pane, theme, 0, inner);
+        assert_eq!(cache.counted(key), 0);
+
+        // One pushed line counts exactly that line; the earlier entries are
+        // unchanged and the cache grew by one.
+        let len = cache.cached_len(key);
+        pane.push(text("one more"));
+        draw_pane(&mut cache, key, &pane, theme, 0, inner);
+        assert_eq!(cache.counted(key), 1);
+        assert_eq!(cache.cached_len(key), len + 1);
+
+        // Streaming growth recounts only the open line.
+        pane.append(LineOrigin::Agent, "open");
+        draw_pane(&mut cache, key, &pane, theme, 0, inner);
+        assert_eq!(cache.counted(key), 1);
+        pane.append(LineOrigin::Agent, " line grows");
+        draw_pane(&mut cache, key, &pane, theme, 0, inner);
+        assert_eq!(cache.counted(key), 1);
+    }
 }

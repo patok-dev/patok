@@ -12,8 +12,9 @@ use std::time::Duration;
 use crate::event::{AgentEvent, AgentSlot, EngineEvent, NoticeLevel, SessionOutcome, TaskOutcome};
 use crate::settings::ApplyTiming;
 
-/// Output lines kept; older ones scroll off for good.
-pub const OUTPUT_LIMIT: usize = 5000;
+/// Output lines kept per pane by default; older ones scroll off for good.
+/// Every pane can carry its own limit through [`Pane::with_limit`] (T31.1).
+pub const DEFAULT_OUTPUT_LIMIT: usize = 10_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineKind {
@@ -54,7 +55,6 @@ pub struct OutLine {
 }
 
 /// Agent output lines, with the streaming-line state deltas append to.
-#[derive(Default)]
 pub struct Pane {
     pub lines: VecDeque<OutLine>,
     /// Whether the last line is a streaming line that deltas append to.
@@ -65,11 +65,45 @@ pub struct Pane {
     /// only the last line ever grows, so we buffer deltas per slot and
     /// flush when a complete line is available.
     partial: BTreeMap<AgentSlot, String>,
-    /// Number of lines evicted from the front due to OUTPUT_LIMIT.
+    /// Number of lines evicted from the front due to the pane's line limit.
     evicted: usize,
+    /// Output lines kept; older ones are evicted from the front (T31.1).
+    limit: usize,
+}
+
+impl Default for Pane {
+    fn default() -> Self {
+        Self::with_limit(DEFAULT_OUTPUT_LIMIT)
+    }
 }
 
 impl Pane {
+    /// A pane keeping at most `limit` lines, at least one.
+    pub fn with_limit(limit: usize) -> Self {
+        Self {
+            lines: VecDeque::new(),
+            open: false,
+            partial: BTreeMap::new(),
+            evicted: 0,
+            limit: limit.max(1),
+        }
+    }
+
+    /// The pane's line limit.
+    pub fn limit(&self) -> usize {
+        self.limit
+    }
+
+    /// Sets the pane's line limit, at least one, trimming the oldest lines
+    /// at once when the new limit is lower; each removed line counts as
+    /// evicted.
+    pub fn set_limit(&mut self, limit: usize) {
+        self.limit = limit.max(1);
+        while self.lines.len() > self.limit {
+            self.lines.pop_front();
+            self.evicted += 1;
+        }
+    }
     pub fn is_empty(&self) -> bool {
         self.lines.is_empty()
     }
@@ -92,7 +126,7 @@ impl Pane {
     }
 
     fn add(&mut self, line: OutLine) {
-        if self.lines.len() == OUTPUT_LIMIT {
+        while self.lines.len() >= self.limit {
             self.lines.pop_front();
             self.evicted += 1;
         }
@@ -357,6 +391,37 @@ pub struct EventLines {
     pub slot: Option<AgentSlot>,
 }
 
+impl EventLines {
+    /// The output this event adds to an interactive shell's main stream
+    /// (T29.1): always `slot: None`, so nothing is labelled or buffered per
+    /// slot. A member agent's own output -- prompt, text, tool lines, streamed
+    /// deltas -- stays off the main stream and lives only on its tab; of a
+    /// member-slot event only the orchestrator-origin lines (the started and
+    /// finished status lines) remain. The orchestrator's own slotted output
+    /// and every slot-less event pass through unchanged, so the orchestrator
+    /// behaves exactly like a single agent and its output carries no
+    /// `[orchestrator]` prefix. `open` is the main pane's current open flag,
+    /// which an event filtered down to nothing leaves untouched.
+    pub fn for_main_stream(self, open: bool) -> Self {
+        match self.slot {
+            Some(AgentSlot::Agent(_)) => {
+                let lines: Vec<OutLine> = self
+                    .lines
+                    .into_iter()
+                    .filter(|line| line.origin == LineOrigin::Orchestrator)
+                    .collect();
+                EventLines {
+                    open: if lines.is_empty() { open } else { false },
+                    lines,
+                    append: None,
+                    slot: None,
+                }
+            }
+            _ => EventLines { slot: None, ..self },
+        }
+    }
+}
+
 /// What one engine event adds to the output pane: the completed lines to
 /// push, the streamed chunk to append and the pane's open flag once the
 /// output is applied. Pure: the pane's contents are not needed, only its
@@ -462,6 +527,16 @@ pub fn event_lines(event: &EngineEvent, open: bool) -> EventLines {
             result.slot = *slot;
             result
         }
+        // T29.3 (SPEC section 7): once a multi-agent step's members are
+        // announced, one status line tells the main stream how many
+        // sub-agents the engine waits for. Orchestrator-origin and
+        // slot-less, so it reaches the main stream, headless output and
+        // `orchestrator.log`; the member tabs filter it out.
+        EngineEvent::AwaitingMembers { count } => line(
+            LineOrigin::Orchestrator,
+            LineKind::Status,
+            format!("Waiting for {count} sub-agents to finish…"),
+        ),
         // The run-state events add no lines: phase, flags, the active agent,
         // the task list and the pipeline rail live in the caller's state.
         EngineEvent::PhaseChanged { .. }
@@ -473,7 +548,8 @@ pub fn event_lines(event: &EngineEvent, open: bool) -> EventLines {
         | EngineEvent::PipelineChanged { .. }
         | EngineEvent::ModelCatalogChanged { .. }
         | EngineEvent::OverridesChanged { .. }
-        | EngineEvent::ProfilesChanged { .. } => no_lines(open),
+        | EngineEvent::ProfilesChanged { .. }
+        | EngineEvent::MemberFinished { .. } => no_lines(open),
     }
 }
 
@@ -698,19 +774,95 @@ mod tests {
     }
 
     #[test]
-    fn the_pane_keeps_at_most_output_limit_lines() {
+    fn the_pane_keeps_at_most_its_limit_lines() {
         let mut pane = Pane::default();
-        for i in 0..=OUTPUT_LIMIT {
+        for i in 0..=DEFAULT_OUTPUT_LIMIT {
             pane.push(OutLine {
                 kind: LineKind::Text,
                 origin: LineOrigin::Agent,
                 text: i.to_string(),
             });
         }
-        assert_eq!(pane.lines.len(), OUTPUT_LIMIT);
+        assert_eq!(pane.lines.len(), DEFAULT_OUTPUT_LIMIT);
         // The oldest line scrolled off for good.
         assert_eq!(pane.lines[0].text, "1");
-        assert_eq!(pane.lines[OUTPUT_LIMIT - 1].text, OUTPUT_LIMIT.to_string());
+        assert_eq!(
+            pane.lines[DEFAULT_OUTPUT_LIMIT - 1].text,
+            DEFAULT_OUTPUT_LIMIT.to_string()
+        );
+        assert_eq!(pane.evicted(), 1);
+    }
+
+    /// T31.1: a pane built with a small limit keeps the newest lines and
+    /// counts every line evicted from the front.
+    #[test]
+    fn with_limit_keeps_the_newest_lines_and_counts_the_evicted() {
+        let mut pane = Pane::with_limit(3);
+        assert_eq!(pane.limit(), 3);
+        for i in 0..6 {
+            pane.push(OutLine {
+                kind: LineKind::Text,
+                origin: LineOrigin::Agent,
+                text: i.to_string(),
+            });
+        }
+        let texts: Vec<&str> = pane.lines.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(texts, ["3", "4", "5"]);
+        assert_eq!(pane.evicted(), 3);
+        // The limit clamps to at least one line.
+        let mut pane = Pane::with_limit(0);
+        assert_eq!(pane.limit(), 1);
+        pane.push(OutLine {
+            kind: LineKind::Text,
+            origin: LineOrigin::Agent,
+            text: "only".into(),
+        });
+        pane.push(OutLine {
+            kind: LineKind::Text,
+            origin: LineOrigin::Agent,
+            text: "one".into(),
+        });
+        assert_eq!(pane.lines.len(), 1);
+        assert_eq!(pane.lines[0].text, "one");
+        assert_eq!(pane.evicted(), 1);
+    }
+
+    /// T31.1: lowering the limit trims the oldest lines at once and counts
+    /// them as evicted; raising it keeps every line the pane holds.
+    #[test]
+    fn set_limit_trims_at_once_when_lowering_and_keeps_lines_when_raising() {
+        let mut pane = Pane::with_limit(5);
+        for i in 0..5 {
+            pane.push(OutLine {
+                kind: LineKind::Text,
+                origin: LineOrigin::Agent,
+                text: i.to_string(),
+            });
+        }
+        pane.set_limit(2);
+        assert_eq!(pane.limit(), 2);
+        let texts: Vec<&str> = pane.lines.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(texts, ["3", "4"]);
+        assert_eq!(pane.evicted(), 3);
+        // Raising keeps the lines; the next pushes evict only past the new limit.
+        pane.set_limit(4);
+        assert_eq!(pane.lines.len(), 2);
+        assert_eq!(pane.evicted(), 3);
+        for i in 5..7 {
+            pane.push(OutLine {
+                kind: LineKind::Text,
+                origin: LineOrigin::Agent,
+                text: i.to_string(),
+            });
+        }
+        let texts: Vec<&str> = pane.lines.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(texts, ["3", "4", "5", "6"]);
+        assert_eq!(pane.evicted(), 3);
+        // The limit clamps to at least one line.
+        pane.set_limit(0);
+        assert_eq!(pane.limit(), 1);
+        assert_eq!(pane.lines.len(), 1);
+        assert_eq!(pane.lines[0].text, "6");
     }
 
     #[test]
@@ -1132,6 +1284,173 @@ mod tests {
         let out = event_lines(&event, false);
         assert_eq!(out.lines.len(), 1);
         assert_eq!(out.lines[0].kind, LineKind::Status);
+    }
+
+    /// T29.1: the main-stream filter keeps a member's started and finished
+    /// status lines but drops its prompt, text and tool output, and always
+    /// clears the slot so nothing is labelled.
+    #[test]
+    fn for_main_stream_keeps_only_the_orchestrator_origin_lines_of_a_member() {
+        // A member's start: the status line stays, the prompt lines go.
+        let started = EngineEvent::AgentStarted {
+            agent: "research".into(),
+            provider: "mock".into(),
+            model: None,
+            prompt: "alpha\nbeta".into(),
+            slot: Some(AgentSlot::Agent(2)),
+        };
+        let out = event_lines(&started, false).for_main_stream(false);
+        assert_eq!(out.slot, None);
+        assert_eq!(out.append, None);
+        assert!(!out.open);
+        assert_eq!(
+            out.lines,
+            vec![OutLine {
+                kind: LineKind::Status,
+                origin: LineOrigin::Orchestrator,
+                text: "Research 2 started (mock)".into(),
+            }]
+        );
+
+        // A member's finish: the status line stays.
+        let finished = EngineEvent::AgentFinished {
+            agent: "research".into(),
+            outcome: SessionOutcome::Finished,
+            duration_ms: 5_000,
+            slot: Some(AgentSlot::Agent(2)),
+        };
+        let out = event_lines(&finished, false).for_main_stream(false);
+        assert_eq!(out.slot, None);
+        assert_eq!(out.lines.len(), 1);
+        assert_eq!(out.lines[0].text, "Research 2 finished in 5 sec");
+
+        // A member's own output: text, tool lines and deltas all drop out,
+        // and the pane's open flag passes through untouched.
+        for event in [
+            EngineEvent::Agent {
+                event: AgentEvent::Text { text: "hi".into() },
+                slot: Some(AgentSlot::Agent(2)),
+            },
+            EngineEvent::Agent {
+                event: AgentEvent::ToolUse {
+                    name: "Bash".into(),
+                    input: "ls".into(),
+                },
+                slot: Some(AgentSlot::Agent(2)),
+            },
+            EngineEvent::Agent {
+                event: AgentEvent::TextDelta {
+                    text: "chunk".into(),
+                },
+                slot: Some(AgentSlot::Agent(2)),
+            },
+        ] {
+            let out = event_lines(&event, true).for_main_stream(true);
+            assert_eq!(out.slot, None, "{event:?}");
+            assert!(out.lines.is_empty(), "{event:?}");
+            assert_eq!(out.append, None, "{event:?}");
+            assert!(out.open, "{event:?}");
+            let out = event_lines(&event, false).for_main_stream(false);
+            assert!(!out.open, "{event:?}");
+        }
+    }
+
+    /// T29.1: the orchestrator's own slotted output and slot-less events pass
+    /// through the main-stream filter unchanged but for the slot, so the
+    /// orchestrator behaves exactly like a single agent, unlabelled.
+    #[test]
+    fn for_main_stream_passes_the_orchestrator_and_slot_less_events_through() {
+        // An orchestrator delta keeps its append and its open flag.
+        let delta = EngineEvent::Agent {
+            event: AgentEvent::TextDelta { text: "abc".into() },
+            slot: Some(AgentSlot::Orchestrator),
+        };
+        let out = event_lines(&delta, false).for_main_stream(false);
+        assert_eq!(out.slot, None);
+        assert_eq!(out.append.as_deref(), Some("abc"));
+        assert!(out.open);
+
+        // An orchestrator text line keeps its line, unlabelled.
+        let text = EngineEvent::Agent {
+            event: AgentEvent::Text { text: "hi".into() },
+            slot: Some(AgentSlot::Orchestrator),
+        };
+        let out = event_lines(&text, false).for_main_stream(false);
+        assert_eq!(out.slot, None);
+        assert_eq!(
+            out.lines,
+            vec![OutLine {
+                kind: LineKind::Text,
+                origin: LineOrigin::Agent,
+                text: "hi".into(),
+            }]
+        );
+
+        // A slot-less event is untouched.
+        let notice = EngineEvent::Notice {
+            level: NoticeLevel::Info,
+            text: "hello".into(),
+        };
+        assert_eq!(
+            event_lines(&notice, true).for_main_stream(true),
+            event_lines(&notice, true)
+        );
+
+        // Applying the filtered output to a pane leaves no label behind.
+        let mut pane = Pane::default();
+        let started = EngineEvent::AgentStarted {
+            agent: "research".into(),
+            provider: "mock".into(),
+            model: None,
+            prompt: String::new(),
+            slot: Some(AgentSlot::Orchestrator),
+        };
+        let open = pane.is_open();
+        pane.apply(event_lines(&started, open).for_main_stream(open));
+        let delta = EngineEvent::Agent {
+            event: AgentEvent::TextDelta {
+                text: "working".into(),
+            },
+            slot: Some(AgentSlot::Orchestrator),
+        };
+        let open = pane.is_open();
+        pane.apply(event_lines(&delta, open).for_main_stream(open));
+        let texts: Vec<&str> = pane.lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts, ["Research orchestrator started (mock)", "working"]);
+    }
+
+    /// T29.1: `MemberFinished` adds no lines anywhere.
+    #[test]
+    fn member_finished_adds_no_lines() {
+        let event = EngineEvent::MemberFinished {
+            member: 1,
+            outcome: SessionOutcome::Failed,
+        };
+        assert_eq!(event_lines(&event, true), no_lines(true));
+        assert_eq!(event_lines(&event, false), no_lines(false));
+    }
+
+    /// T29.3: `AwaitingMembers` maps to one Orchestrator-origin, slot-less
+    /// status line, so the main stream, headless output and
+    /// `orchestrator.log` show it and the member tabs can filter it out.
+    #[test]
+    fn awaiting_members_makes_one_orchestrator_status_line() {
+        let event = EngineEvent::AwaitingMembers { count: 3 };
+        let out = event_lines(&event, true);
+        assert_eq!(
+            out,
+            one(
+                LineKind::Status,
+                LineOrigin::Orchestrator,
+                "Waiting for 3 sub-agents to finish…"
+            )
+        );
+        assert_eq!(out.slot, None);
+        // The main-stream filter keeps the slot-less line unchanged.
+        assert_eq!(
+            event_lines(&event, false).for_main_stream(false),
+            event_lines(&event, false)
+        );
     }
 
     /// T12.1: a Pane fed two slotted AgentStarted events keeps each prompt
