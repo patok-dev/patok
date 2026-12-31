@@ -7,8 +7,9 @@
 //! names the minimize chord, and closing or dropping the app kills the child's whole
 //! process group. T13.1 adds the minimizable window: the title row's `[ ↓ ]`
 //! button hides it into a one-line `Interactive | <provider>` bar above the
-//! status bar without ending the session, the line's `[ ↑ ]` button (or `I`,
-//! or the menu entry) restores the same session, and while minimized every
+//! status bar without ending the session, a left click anywhere on the line
+//! (T26.2) -- the `[ ↑ ]` button included -- or `I` or the menu entry
+//! restores the same session, and while minimized every
 //! input goes to the main view. The children are `sh` stubs
 //! on a tempdir search path, so no result depends on the host.
 
@@ -632,13 +633,52 @@ async fn input_goes_to_the_main_view_while_minimized() {
     assert!(f.app.open_modals().is_empty());
     assert!(f.app.terminal_open());
 
-    // A click on the line away from the button changes nothing.
+    // Other mouse events on the line change nothing (T26.2): a right-button
+    // press and a wheel step leave the window minimized and the focus
+    // unchanged -- only a left press restores, as the next test shows.
     let focus = f.app.focus;
     f.app
-        .on_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 10, 28));
+        .on_mouse(mouse(MouseEventKind::Down(MouseButton::Right), 10, 28));
+    f.app.on_mouse(mouse(MouseEventKind::ScrollDown, 10, 28));
     assert_eq!(f.app.focus, focus);
     assert!(f.app.open_modals().is_empty());
     assert!(f.app.terminal_open());
+}
+
+/// T26.2: a left press anywhere on the minimized line restores the session,
+/// not only on its `[ ↑ ]` button -- while presses on the rows directly
+/// above and below the line do not.
+#[tokio::test]
+async fn a_click_anywhere_on_the_minimized_line_restores() {
+    let mut f = open("exec cat");
+    // Row 28 is the minimized line on a 100x30 screen; every column of it,
+    // the `[ ↑ ]` button's included, restores the same session.
+    for column in [0u16, 10, 50, 99] {
+        minimize(&mut f.app, 100, 30);
+        draw(&f.app, 100, 30);
+        f.app
+            .on_mouse(mouse(MouseEventKind::Down(MouseButton::Left), column, 28));
+        assert_eq!(
+            f.app.open_modals(),
+            vec![Modal::Terminal],
+            "a press at column {column} restores"
+        );
+    }
+
+    // The rows directly above and below the line do not restore it. Row 27
+    // is the Tasks frame's bottom border and row 29 the status bar, where
+    // column 10 sits left of every chip, so both presses hit nothing.
+    minimize(&mut f.app, 100, 30);
+    draw(&f.app, 100, 30);
+    for (column, row) in [(10u16, 27u16), (10, 29)] {
+        f.app
+            .on_mouse(mouse(MouseEventKind::Down(MouseButton::Left), column, row));
+        assert!(
+            !f.app.open_modals().contains(&Modal::Terminal),
+            "a press on row {row} does not restore"
+        );
+        assert!(f.app.terminal_open(), "the session survives row {row}");
+    }
 }
 
 #[tokio::test]

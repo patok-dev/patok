@@ -43,8 +43,10 @@ pub(crate) struct TerminalState {
     pub(crate) body: Cell<Rect>,
     /// The close button's rect at the last render.
     pub(crate) close: Cell<Rect>,
-    /// The minimized line's maximize button rect at the last render (T13.1).
-    pub(crate) maximize: Cell<Rect>,
+    /// The minimized line's rect at the last render (T26.2): a left press
+    /// anywhere on the line restores the session, the `[ ↑ ]` button
+    /// included.
+    pub(crate) line: Cell<Rect>,
     /// The footer's rect at the last render.
     pub(crate) footer: Cell<Rect>,
 }
@@ -115,7 +117,7 @@ impl App {
                         exit_code: None,
                         body: Cell::new(Rect::default()),
                         close: Cell::new(Rect::default()),
-                        maximize: Cell::new(Rect::default()),
+                        line: Cell::new(Rect::default()),
                         footer: Cell::new(Rect::default()),
                     });
                 }

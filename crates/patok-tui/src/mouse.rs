@@ -102,9 +102,9 @@ impl App {
     /// (T19.1) -- the bar on its right border column while the content
     /// overflows -- jumps the view proportionally to the clicked track row,
     /// again without moving the focus. A minimized interactive session (T13.1)
-    /// shows as one line above the status bar: only its maximize button
-    /// reacts, restoring the same session, and every other event on the line
-    /// changes nothing. Events outside both frames and open modals change
+    /// shows as one line above the status bar: a left press anywhere on the
+    /// line restores the same session (T26.2), and every other event on the
+    /// line changes nothing. Events outside both frames and open modals change
     /// nothing. Every open modal handles its own mouse events and
     /// swallows the rest, so nothing underneath reacts while it is open: the
     /// theme picker keeps its row hover and click behaviour (T43.1) and every
@@ -186,16 +186,17 @@ impl App {
         if let Some(modal) = self.modals.top() {
             return modal.on_mouse(self, mouse);
         }
-        // A minimized session's line (T13.1): only its maximize button
-        // reacts, restoring the same session; every other event on the line
-        // does nothing, since `frame_at` returns `None` there and the status
-        // bar's chips sit on the row below. The `terminal_minimized` guard
-        // keeps a stale rect from a previous render from matching.
+        // A minimized session's line (T13.1, T26.2): a left press anywhere on
+        // the line restores the same session, the `[ ↑ ]` button included;
+        // every other event on the line does nothing, since `frame_at`
+        // returns `None` there and the status bar's chips sit on the row
+        // below. The `terminal_minimized` guard keeps a stale rect from a
+        // previous render from matching.
         if self.terminal_minimized()
             && self
                 .terminal
                 .as_ref()
-                .is_some_and(|terminal| left_click_in(&mouse, terminal.maximize.get()))
+                .is_some_and(|terminal| left_click_in(&mouse, terminal.line.get()))
         {
             self.restore_terminal();
             return Action::None;

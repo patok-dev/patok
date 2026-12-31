@@ -35,11 +35,11 @@ The window's title row carries a `[ ↓ ]` minimize button beside the `[ x ]`
 close button; `Ctrl+\` does the same from the keyboard. Clicking it hides the window into a one-line
 `Interactive | <provider>` bar directly above the status bar — named with the
 provider's short name, so `Interactive | Claude`, not `Claude Code` — and the
-CLI keeps running: its output keeps being processed while minimized. The
-line's `[ ↑ ]` button brings the same session back with its screen contents,
-resized to the current terminal; pressing `I` or choosing the menu's
-Interactive entry while a session is minimized restores it too, instead of
-starting a second one. While minimized the window is not modal: keys, paste
+CLI keeps running: its output keeps being processed while minimized. A click
+anywhere on the line, the `[ ↑ ]` button included, brings the same session
+back with its screen contents, resized to the current terminal; pressing `I`
+or choosing the menu's Interactive entry while a session is minimized
+restores it too, instead of starting a second one. While minimized the window is not modal: keys, paste
 and mouse events go to patok's main view as if no interactive window were
 open, nothing is forwarded to the child, and Tab switches between the Tasks,
 agent output and -- while one shows -- Message frames. Neither `Ctrl+]` nor

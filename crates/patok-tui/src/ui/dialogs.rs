@@ -557,11 +557,12 @@ pub(crate) fn render_terminal(frame: &mut Frame, app: &App) {
 /// line titled ` Interactive | <short name> ` -- the provider's short name,
 /// so `Claude` and not `Claude Code` -- with the `[ ↑ ]` maximize button at
 /// its right end, sitting directly below the Tasks frame and above the status
-/// bar. Always exactly one row, at every terminal size. The button's rect is
-/// recorded for the app's mouse hit-testing; the title is truncated to the
-/// collapsed line's title width because the shared collapsed renderer does
-/// not truncate, and the button is repainted into its own rect so it
-/// survives lines too narrow for the shared renderer to reach it.
+/// bar. Always exactly one row, at every terminal size. The whole line's rect
+/// is recorded for the app's mouse hit-testing (T26.2): a left press anywhere
+/// on the line restores the session, the button included. The title is
+/// truncated to the collapsed line's title width because the shared collapsed
+/// renderer does not truncate, and the button is repainted into its own rect
+/// so it survives lines too narrow for the shared renderer to reach it.
 pub(crate) fn render_terminal_line(frame: &mut Frame, app: &App, area: Rect) {
     let Some(terminal) = app.terminal.as_ref() else {
         return;
@@ -580,8 +581,10 @@ pub(crate) fn render_terminal_line(frame: &mut Frame, app: &App, area: Rect) {
         "↑",
         theme,
     );
+    // T26.2: the whole line is the restore target; the button rect below is
+    // only for drawing the `[ ↑ ]` label.
+    terminal.line.set(area);
     let button = maximize_button_rect(area);
-    terminal.maximize.set(button);
     if button.width > 0 {
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
