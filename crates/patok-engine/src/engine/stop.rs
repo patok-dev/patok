@@ -20,10 +20,16 @@ pub(crate) enum Stop {
 }
 
 impl Stop {
-    /// The stop a request marks: a later request overwrites an earlier one,
-    /// so a soft request after a NOW stop makes the stop cancellable again.
-    fn requested(now: bool) -> Self {
-        if now { Self::Now } else { Self::Soft }
+    /// The stop a request marks given the current state: a NOW stop stays
+    /// NOW until [`Engine::end_stop`] releases it, so a soft request during
+    /// one changes nothing; a NOW request replaces a pending soft stop;
+    /// otherwise the request marks its own scope.
+    fn requested(self, now: bool) -> Self {
+        if now || self == Self::Now {
+            Self::Now
+        } else {
+            Self::Soft
+        }
     }
 
     /// Whether a stop is pending: no new unit of work starts.
@@ -61,11 +67,12 @@ impl Engine {
     pub fn request_stop(&self, now: bool) {
         let mut state = self.state();
         let was_soft = state.stop.is_soft();
-        state.stop = Stop::requested(now);
+        state.stop = state.stop.requested(now);
         let is_soft = state.stop.is_soft();
-        // A repeated soft request and a NOW stop with no soft stop pending
-        // change no soft state, so they emit nothing; a NOW request that
-        // replaces a pending soft stop ends it for every shell.
+        // A repeated soft request, a soft request during a NOW stop (which
+        // changes nothing and emits nothing) and a NOW stop with no soft
+        // stop pending change no soft state, so they emit nothing; a NOW
+        // request that replaces a pending soft stop ends it for every shell.
         if was_soft != is_soft {
             self.emit_soft_stop_changed_locked(&mut state, is_soft);
         }
@@ -132,20 +139,19 @@ mod tests {
     #[test]
     fn stops_distinguish_a_soft_stop_from_an_interrupt() {
         // A soft stop is pending and cancellable.
-        assert!(Stop::requested(false).is_pending());
-        assert!(Stop::requested(false).is_soft());
+        assert!(Stop::None.requested(false).is_pending());
+        assert!(Stop::None.requested(false).is_soft());
         // A NOW stop is pending but not cancellable.
-        assert!(Stop::requested(true).is_pending());
-        assert!(!Stop::requested(true).is_soft());
+        assert!(Stop::None.requested(true).is_pending());
+        assert!(!Stop::None.requested(true).is_soft());
         // No stop is neither.
         assert!(!Stop::None.is_pending());
         assert!(!Stop::None.is_soft());
-        // The last request wins: a soft request after a NOW stop makes the
-        // stop cancellable again, like the old `soft_stop = !now` overwrite.
-        let mut stop = Stop::requested(true);
-        assert_eq!(stop, Stop::Now);
-        stop = Stop::requested(false);
-        assert_eq!(stop, Stop::Soft);
-        assert!(stop.is_soft());
+        // A NOW stop is sticky until `end_stop`: a soft request during it
+        // changes nothing, while a NOW request replaces a pending soft stop.
+        assert_eq!(Stop::Now.requested(false), Stop::Now);
+        assert_eq!(Stop::Now.requested(true), Stop::Now);
+        assert_eq!(Stop::Soft.requested(true), Stop::Now);
+        assert_eq!(Stop::Soft.requested(false), Stop::Soft);
     }
 }

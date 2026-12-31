@@ -6495,6 +6495,35 @@ mod stop_dialog {
         );
     }
 
+    /// D24.1: choosing the soft stop while a NOW interrupt is already
+    /// winding down changes no state or message and sends no request -- the
+    /// interrupt stays an interrupt.
+    #[test]
+    fn soft_stop_choice_during_an_interrupt_changes_nothing() {
+        let mut app = open();
+        press(&mut app, KeyCode::Down);
+        assert_eq!(press(&mut app, KeyCode::Enter), Action::Interrupt);
+        let status = app.status.clone();
+
+        // Esc is swallowed while stopping, so reopen the dialog through the
+        // m menu's Stop entry (index 4 while a build runs).
+        press(&mut app, KeyCode::Char('m'));
+        for _ in 0..4 {
+            press(&mut app, KeyCode::Down);
+        }
+        assert_eq!(press(&mut app, KeyCode::Enter), Action::None);
+        assert!(app.stop_open());
+        assert_eq!(app.stop.selected, 0);
+
+        // The soft stop choice is inert while a stop is under way.
+        assert_eq!(press(&mut app, KeyCode::Enter), Action::None);
+        assert!(!app.stop_open());
+        assert!(app.run.stopping);
+        assert_eq!(app.run.stop_buttons, None);
+        assert!(!app.run.soft_stop_pending);
+        assert_eq!(app.status, status);
+    }
+
     #[test]
     fn enter_on_cancel_continues() {
         let mut app = open();

@@ -2314,6 +2314,61 @@ async fn soft_stop_events_fire_exactly_on_the_soft_transitions() {
     assert_eq!(drain(&mut attachment.events), vec![]);
 }
 
+/// D24.1: a soft stop request after a NOW stop does not downgrade it: the
+/// stop stays NOW until `end_stop`, no `SoftStopChanged` fires and
+/// `cancel_soft_stop` keeps being rejected, so the interrupted loop cannot
+/// be resumed into the next task.
+#[tokio::test]
+async fn a_soft_request_after_a_now_stop_does_not_downgrade_it() {
+    let fixture = Fixture::new(TASKS);
+    let engine = fixture.engine(MockProvider::new(vec![Step::Sleep(Duration::from_secs(
+        60,
+    ))]));
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    engine.request_stop(true);
+    // A soft request during the NOW stop changes nothing.
+    engine.request_stop(false);
+
+    // The stop is still NOW: not cancellable and not a pending soft stop.
+    assert_eq!(
+        engine.cancel_soft_stop().unwrap_err(),
+        "no soft stop is pending"
+    );
+    assert!(!engine.attach().unwrap().snapshot.soft_stop_pending);
+
+    // The wind-down emits no soft-stop event and no cancel notice.
+    let events = collect_until(&mut attachment.events, is_phase_startup).await;
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::SoftStopChanged { .. }))
+    );
+    assert!(!events.iter().any(|e| matches!(
+        e,
+        EngineEvent::Notice { text, .. } if text.contains("Soft stop cancelled")
+    )));
+
+    // The stop is still held: new work is refused while it lasts.
+    assert_eq!(
+        engine.start_build().unwrap_err(),
+        "the engine is shutting down"
+    );
+
+    // Releasing the stop emits no soft-stop event either.
+    engine.end_stop();
+    let mut drained = vec![];
+    while let Ok(event) = attachment.events.try_recv() {
+        drained.push(event);
+    }
+    assert!(
+        !drained
+            .iter()
+            .any(|e| matches!(e, EngineEvent::SoftStopChanged { .. }))
+    );
+}
+
 #[tokio::test]
 async fn two_attached_shells_coexist_and_idle_requires_zero() {
     let fixture = Fixture::new("- [ ] T1.1: fix the only task\n");

@@ -928,6 +928,10 @@ fn stop_key(app: &mut App, key: KeyEvent) -> Action {
         ChoiceKey::Enter(index) => {
             app.modals.pop(Modal::Stop);
             return match STOP_CHOICES[index] {
+                // A stop is already under way (an interrupt, a pending soft
+                // stop, the idle quit or a restart): a soft stop adds
+                // nothing and must not touch its state or send a request.
+                StopChoice::SoftStop if app.run.stopping => Action::None,
                 StopChoice::SoftStop => {
                     app.run.stopping = true;
                     // T20.6: the soft-stop buttons show while the stop is
