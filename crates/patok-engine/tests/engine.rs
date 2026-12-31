@@ -7030,6 +7030,58 @@ async fn an_inject_during_a_planner_session_counts_only_the_planners_tasks() {
     );
 }
 
+/// R28.2: a task injected during a discovery session takes the group number
+/// the session's prompt already wrote, so the discovered task colliding
+/// with it is renumbered after the round -- kept, not discarded -- and the
+/// queue reconciles to the renumbered id.
+#[tokio::test]
+async fn an_inject_during_a_discovery_session_renumbers_the_colliding_discovered_task() {
+    let fixture = Fixture::new(TASKS);
+    // The mock overwrites the whole file, so its contents carry the
+    // injected line plus the discovered one, which took the same group
+    // number (2) the inject landed on.
+    let after = format!("{TASKS}- [ ] T2.1: late idea\n- [ ] D2.1: follow-up\n");
+    let provider = MockProvider::new(vec![
+        Step::Sleep(Duration::from_millis(300)),
+        Step::WriteFile {
+            path: PathBuf::from("TASKS.md"),
+            contents: after.clone(),
+        },
+    ]);
+    let engine = fixture.engine(provider.clone());
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_discovery().unwrap();
+    wait_for_sessions(&provider, 1).await;
+    engine.inject_task("late idea").await.unwrap();
+    // The inject itself emits an earlier TasksChanged; wait for the one
+    // carrying the renumbered discovered task.
+    let events = collect_until(&mut attachment.events, |e| {
+        matches!(e, EngineEvent::TasksChanged { tasks } if tasks.iter().any(|t| t.id == "D3.1"))
+    })
+    .await;
+
+    assert!(
+        notices(&events)
+            .iter()
+            .any(|(level, text)| *level == NoticeLevel::Info && text == "1 task added."),
+        "{events:#?}"
+    );
+    let file = fixture.tasks_file();
+    assert!(file.contains("- [ ] T2.1: late idea\n"), "{file}");
+    assert!(file.contains("- [ ] D3.1: follow-up\n"), "{file}");
+    assert!(!file.contains("D2.1"), "{file}");
+    let Some(EngineEvent::TasksChanged { tasks }) = events
+        .iter()
+        .rev()
+        .find(|e| matches!(e, EngineEvent::TasksChanged { .. }))
+    else {
+        panic!("no TasksChanged in {events:#?}");
+    };
+    assert!(tasks.iter().any(|t| t.id == "D3.1"));
+    assert!(!tasks.iter().any(|t| t.id == "D2.1"));
+}
+
 /// T77.1: the confirmed inject text is normalized into a well-formed
 /// unchecked task line -- plain text gains the checkbox and the next
 /// unused `T` id, an already formatted line lands unchanged -- with the

@@ -101,9 +101,13 @@ impl<'a> DiscoveryStep<'a> {
             Proposals::AllFailed => StageExit::Failed,
             Proposals::Ready(proposals_list) => {
                 // Run the orchestrator with member 1 (index 0). The file is
-                // re-read because a task can be injected while the proposers
-                // run and would take the same number; ctx.read_before() is
-                // not used here because it resets the append baseline.
+                // re-read because a task injected while the proposers run
+                // would otherwise take the same number the prompt writes;
+                // the re-read only narrows that window -- an inject that
+                // still lands during the session collides with the prompt's
+                // number and is renumbered after the round in
+                // `check_appended` (R28.2). ctx.read_before() is not used
+                // here because it resets the append baseline.
                 let orch_member = &members[0];
                 let current = std::fs::read_to_string(self.ctx.task_file())
                     .unwrap_or_else(|_| before.to_string());

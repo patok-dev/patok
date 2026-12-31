@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io;
+use std::ops::Range;
 use std::path::Path;
 
 use patok_core::task::{self, Task};
@@ -398,6 +399,147 @@ pub fn validate_discovery_append_ignoring(
     injected: &[String],
 ) -> Result<Vec<String>, String> {
     validate_appended_ignoring(before, after, injected, 'D', "discovery")
+}
+
+/// Renumbers the discovered tasks of an accepted discovery round whose group
+/// number collides with a line injected during the session (R28.2). The
+/// session's prompt wrote its numbering before the inject landed, so a
+/// discovered `D` task can share its group number with the injected line and
+/// pass validation; the colliding discovered groups -- and every discovered
+/// group after them, to keep the groups ascending -- are moved past
+/// everything in the file. The tasks are kept, not discarded.
+///
+/// `before` is the round's baseline, `after` the validated file text and
+/// `injected` the chunks the engine appended through `inject_task` since the
+/// run started. The function is only called on text that already passed
+/// [`validate_discovery_append_ignoring`]. It returns the new file text and
+/// all discovered ids in file order, or `None` when no group number
+/// collides.
+///
+/// Rules:
+/// - The appended part is `after` without the `before` prefix. Each injected
+///   chunk is located in it once per ledger entry, skipping ranges already
+///   claimed; unmatched chunks (for example ones injected before the round,
+///   already part of `before`) are ignored. Everything outside the claimed
+///   ranges is discovered text.
+/// - The injected majors are the group numbers of the well-formed `T`, `R`
+///   and `D` tasks in the injected slices, the discovered majors those in
+///   the remaining slices. The smallest major present in both sets is the
+///   collision; without one, `None` is returned.
+/// - Every discovered major from the collision up is mapped, in ascending
+///   order, to [`next_task_number`] of `after`, +1, and so on -- a number
+///   past everything in `before`, the injected lines and the discovered
+///   lines. Groups below the collision keep their number.
+/// - The text is rebuilt as `before` plus the appended part in its original
+///   order: injected ranges are copied byte for byte, and in discovered
+///   slices only the `major.minor` digits of a mapped line are rewritten
+///   (its minor kept), so line endings, an unterminated last line, progress
+///   tokens and descriptions survive unchanged. No line of `before` is ever
+///   touched.
+pub(crate) fn renumber_colliding_discovered(
+    before: &str,
+    after: &str,
+    injected: &[String],
+) -> Option<(String, Vec<String>)> {
+    let appended = after.strip_prefix(before)?;
+    // Locate each injected chunk in the appended part: one occurrence per
+    // ledger entry, skipping ranges already claimed.
+    let mut claimed: Vec<Range<usize>> = Vec::new();
+    for chunk in injected {
+        if chunk.is_empty() {
+            continue;
+        }
+        let found = appended
+            .match_indices(chunk.as_str())
+            .map(|(at, _)| at..at + chunk.len())
+            .find(|range| {
+                !claimed
+                    .iter()
+                    .any(|c| c.start < range.end && range.start < c.end)
+            });
+        if let Some(range) = found {
+            claimed.push(range);
+        }
+    }
+    claimed.sort_by_key(|range| range.start);
+    // The appended part as alternating discovered/injected slices.
+    let mut slices: Vec<(bool, Range<usize>)> = Vec::new();
+    let mut pos = 0;
+    for range in &claimed {
+        if pos < range.start {
+            slices.push((false, pos..range.start));
+        }
+        slices.push((true, range.clone()));
+        pos = range.end;
+    }
+    if pos < appended.len() {
+        slices.push((false, pos..appended.len()));
+    }
+    let majors = |text: &str| {
+        task::parse(text)
+            .iter()
+            .filter(|t| !t.is_malformed() && is_numbered_origin(t.origin))
+            .filter_map(|t| t_id_numbers(&t.id).map(|(major, _)| major as u64))
+            .collect::<HashSet<u64>>()
+    };
+    let mut injected_majors = HashSet::new();
+    let mut discovered_majors = HashSet::new();
+    for (is_injected, range) in &slices {
+        let slice = &appended[range.clone()];
+        if *is_injected {
+            injected_majors.extend(majors(slice));
+        } else {
+            discovered_majors.extend(majors(slice));
+        }
+    }
+    let lowest = *discovered_majors.intersection(&injected_majors).min()?;
+    // Map every discovered major from the collision up, ascending, to a
+    // number past everything in the file.
+    let mut mapping: HashMap<u64, u64> = HashMap::new();
+    let mut next = next_task_number(after) as u64;
+    let mut colliding: Vec<u64> = discovered_majors
+        .iter()
+        .filter(|major| **major >= lowest)
+        .copied()
+        .collect();
+    colliding.sort_unstable();
+    for major in colliding {
+        mapping.insert(major, next);
+        next = next.saturating_add(1);
+    }
+    // Rebuild: `before`, then the appended part in its original order.
+    let mut text = String::with_capacity(after.len() + 8);
+    text.push_str(before);
+    let mut ids = Vec::new();
+    for (is_injected, range) in &slices {
+        let slice = &appended[range.clone()];
+        if *is_injected {
+            text.push_str(slice);
+            continue;
+        }
+        for line in slice.split_inclusive('\n') {
+            let rewritten = match parse_numbered(line, None) {
+                Some(numbered) => match mapping.get(&numbered.major) {
+                    Some(major) => format!(
+                        "{}{}.{}{}",
+                        &line[..numbered.start],
+                        major,
+                        numbered.minor,
+                        &line[numbered.end..]
+                    ),
+                    None => line.to_string(),
+                },
+                None => line.to_string(),
+            };
+            if let Some((id, _, _)) =
+                task::split_checkbox(&rewritten).and_then(|(_, rest)| split_id(rest))
+            {
+                ids.push(id.to_string());
+            }
+            text.push_str(&rewritten);
+        }
+    }
+    Some((text, ids))
 }
 
 /// The shared append check: `after` must be `before` plus appended content, and every task
@@ -2410,6 +2552,97 @@ mod tests {
         assert_eq!(
             validate_append_ignoring(before, &after, &[chunk.into()]),
             Ok(vec!["T2.1".to_string()])
+        );
+    }
+
+    /// R28.2: a discovered group colliding with an injected line is
+    /// renumbered past everything in the file, the later discovered groups
+    /// shift with it to stay ascending, and `before` and the injected lines
+    /// -- sitting both before and after the discovered lines -- stay
+    /// byte-identical.
+    #[test]
+    fn renumber_colliding_discovered_moves_the_colliding_groups_past_the_file() {
+        let before = "# T\n- [ ] T1.1: a\n";
+        let early = "- [ ] T2.1: injected early\n";
+        let late = "- [ ] T4.1: injected late\n";
+        let after = format!(
+            "{before}{early}- [ ] D2.1: d one\n- [ ] D2.2: d two\n{late}- [ ] D3.1: d three\n"
+        );
+        let (text, ids) =
+            renumber_colliding_discovered(before, &after, &[early.into(), late.into()]).unwrap();
+        // Highest major in the file is 4, so the mapping starts at 5:
+        // group 2 collides with the injected T2.1, group 3 shifts along.
+        assert_eq!(ids, ["D5.1", "D5.2", "D6.1"]);
+        assert_eq!(
+            text,
+            format!(
+                "{before}{early}- [ ] D5.1: d one\n- [ ] D5.2: d two\n{late}- [ ] D6.1: d three\n"
+            )
+        );
+        assert!(text.starts_with(before));
+        assert!(text.contains(early));
+        assert!(text.contains(late));
+    }
+
+    /// R28.2: a discovered group below the collision keeps its number; only
+    /// the colliding group and the ones after it move.
+    #[test]
+    fn renumber_colliding_discovered_keeps_groups_below_the_collision() {
+        let before = "# T\n- [ ] T1.1: a\n";
+        let injected = "- [ ] T3.1: injected\n";
+        let after = format!("{before}- [ ] D2.1: d two\n{injected}- [ ] D3.1: d three\n");
+        let (text, ids) =
+            renumber_colliding_discovered(before, &after, &[injected.into()]).unwrap();
+        assert_eq!(ids, ["D2.1", "D4.1"]);
+        assert_eq!(
+            text,
+            format!("{before}- [ ] D2.1: d two\n{injected}- [ ] D4.1: d three\n")
+        );
+    }
+
+    /// R28.2: without a shared major nothing is renumbered -- an inject
+    /// numbered past the discovered groups, an unmatched chunk (injected
+    /// before the round, already part of `before`) and no discovered tasks
+    /// at all all return `None`.
+    #[test]
+    fn renumber_colliding_discovered_returns_none_without_a_collision() {
+        let before = "# T\n- [ ] T1.1: a\n";
+        let injected = "- [ ] T9.1: injected\n";
+        let after = format!("{before}- [ ] D2.1: d two\n{injected}");
+        assert_eq!(
+            renumber_colliding_discovered(before, &after, &[injected.into()]),
+            None
+        );
+        // The chunk is part of `before`, so it is not in the appended part
+        // and creates no collision there.
+        let early = "- [ ] T2.1: early\n";
+        let before = format!("{before}{early}");
+        let after = format!("{before}- [ ] D2.1: d two\n");
+        assert_eq!(
+            renumber_colliding_discovered(&before, &after, &[early.into()]),
+            None
+        );
+        // No discovered tasks at all.
+        let after = format!("{before}{injected}");
+        assert_eq!(
+            renumber_colliding_discovered(&before, &after, &[injected.into()]),
+            None
+        );
+    }
+
+    /// R28.2: a renumbered discovered line keeps its own line ending --
+    /// CRLF, or none on an unterminated last line.
+    #[test]
+    fn renumber_colliding_discovered_keeps_line_endings() {
+        let before = "# T\r\n- [ ] T1.1: a\r\n";
+        let injected = "- [ ] T2.1: injected\r\n";
+        let after = format!("{before}{injected}- [ ] D2.1: d one\r\n- [ ] D2.2: d two");
+        let (text, ids) =
+            renumber_colliding_discovered(before, &after, &[injected.into()]).unwrap();
+        assert_eq!(ids, ["D3.1", "D3.2"]);
+        assert_eq!(
+            text,
+            format!("{before}{injected}- [ ] D3.1: d one\r\n- [ ] D3.2: d two")
         );
     }
 
