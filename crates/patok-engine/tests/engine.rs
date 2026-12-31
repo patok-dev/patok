@@ -7575,12 +7575,14 @@ async fn history_lifecycle_markers_create_session_and_task_dirs() {
         assert!(name.split_once('-').unwrap().0.parse::<u64>().is_ok());
     }
     // The writer is asynchronous: wait for each task's log to carry its events.
+    // D32.1: the log write can trail events.jsonl by up to the flush
+    // interval, so wait for output.log as well.
     for (_, path) in &task_dirs {
         let events = path.join("events.jsonl");
         let mut content = String::new();
         for _ in 0..100 {
             content = std::fs::read_to_string(&events).unwrap_or_default();
-            if content.contains("agent_started") {
+            if content.contains("agent_started") && path.join("output.log").exists() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;

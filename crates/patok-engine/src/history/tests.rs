@@ -5,8 +5,24 @@
 
 use std::fs;
 use std::path::Path;
+use std::time::Duration;
 
 use super::*;
+
+/// Polls `path` every 20 ms for up to 5 s until its content equals
+/// `expected`, then asserts equality (D32.1). The writer now flushes on a
+/// 500 ms timer, so tests must poll instead of sleeping a fixed time.
+async fn wait_for_content(path: &Path, expected: &str) {
+    let mut content = String::new();
+    for _ in 0..250 {
+        content = fs::read_to_string(path).unwrap_or_default();
+        if content == expected {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(content, expected, "content of {path:?}");
+}
 
 #[test]
 fn test_session_dir_naming() {
@@ -703,13 +719,10 @@ async fn test_history_writer_line_limit_caps_both_logs() {
         }))
         .unwrap();
 
-    tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-
+    // D32.1: writes are deferred to the flush timer, so poll for content.
     // Both panes keep the newest two lines.
-    let output_content = fs::read_to_string(session_dir.join("output.log")).unwrap();
-    assert_eq!(output_content, "three\nagent line");
-    let orchestrator_content = fs::read_to_string(session_dir.join("orchestrator.log")).unwrap();
-    assert_eq!(orchestrator_content, "two\nthree");
+    wait_for_content(&session_dir.join("output.log"), "three\nagent line").await;
+    wait_for_content(&session_dir.join("orchestrator.log"), "two\nthree").await;
 
     // A second session rebuilds the panes with the same limit.
     sender
@@ -721,13 +734,8 @@ async fn test_history_writer_line_limit_caps_both_logs() {
         sender.send(notice(text)).unwrap();
     }
 
-    tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-
-    let output_content = fs::read_to_string(second_session_dir.join("output.log")).unwrap();
-    assert_eq!(output_content, "five\nsix");
-    let orchestrator_content =
-        fs::read_to_string(second_session_dir.join("orchestrator.log")).unwrap();
-    assert_eq!(orchestrator_content, "five\nsix");
+    wait_for_content(&second_session_dir.join("output.log"), "five\nsix").await;
+    wait_for_content(&second_session_dir.join("orchestrator.log"), "five\nsix").await;
 
     // A live ConfigChanged re-caps both panes before its own lines apply.
     sender
@@ -741,28 +749,223 @@ async fn test_history_writer_line_limit_caps_both_logs() {
         sender.send(notice(text)).unwrap();
     }
 
-    tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-
     // The cap is now three lines: the change's notice plus the two newest.
-    let output_content = fs::read_to_string(second_session_dir.join("output.log")).unwrap();
-    let lines: Vec<&str> = output_content.lines().collect();
+    let expected = "Setting `output_line_limit` changed to `3`\nseven\neight";
+    wait_for_content(&second_session_dir.join("output.log"), expected).await;
+    wait_for_content(&second_session_dir.join("orchestrator.log"), expected).await;
+}
+
+/// D32.1: a burst of streamed deltas is coalesced into few writes but ends
+/// up complete on disk; dropping the sender closes the channel and the
+/// writer flushes the pending lines before exiting.
+#[tokio::test]
+async fn test_history_writer_burst_ends_up_complete_on_disk() {
+    use patok_core::event::{AgentEvent, EngineEvent};
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let session_dir = temp_dir.path().join("2024-01-15/12-30-45");
+    fs::create_dir_all(&session_dir).unwrap();
+    let task_dir = session_dir.join("1705315845000-task-1");
+    fs::create_dir_all(&task_dir).unwrap();
+
+    let (writer, sender) = HistoryWriter::with_channel();
+    let handle = tokio::spawn(writer.run());
+
+    sender
+        .send(HistoryMsg::SessionOpen {
+            path: session_dir.clone(),
+        })
+        .unwrap();
+    sender
+        .send(HistoryMsg::TaskOpen {
+            path: task_dir.clone(),
+        })
+        .unwrap();
+
+    // A few hundred deltas, some carrying newlines. Every delta ends with a
+    // newline, so each non-empty piece becomes its own line and the expected
+    // log is known exactly.
+    let mut expected_lines: Vec<String> = Vec::new();
+    for i in 0..300 {
+        let text = if i % 50 == 0 {
+            format!("burst {i}a\nburst {i}b\n")
+        } else {
+            format!("burst {i}\n")
+        };
+        for piece in text.split('\n') {
+            if !piece.is_empty() {
+                expected_lines.push(piece.to_string());
+            }
+        }
+        sender
+            .send(HistoryMsg::Event(EngineEvent::Agent {
+                event: AgentEvent::TextDelta { text },
+                slot: None,
+            }))
+            .unwrap();
+    }
+
+    drop(sender);
+    handle.await.unwrap();
+
+    let content = fs::read_to_string(task_dir.join("output.log")).unwrap();
+    assert_eq!(content, expected_lines.join("\n"));
+}
+
+/// D32.1: with the sender alive and no further messages, the flush timer
+/// still pushes a quiet writer's pending lines to disk.
+#[tokio::test]
+async fn test_history_writer_quiet_flushes_without_further_messages() {
+    use patok_core::event::{EngineEvent, NoticeLevel};
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let session_dir = temp_dir.path().join("2024-01-15/12-30-45");
+    fs::create_dir_all(&session_dir).unwrap();
+
+    let (writer, sender) = HistoryWriter::with_channel();
+    let _handle = tokio::spawn(writer.run());
+
+    sender
+        .send(HistoryMsg::SessionOpen {
+            path: session_dir.clone(),
+        })
+        .unwrap();
+    sender
+        .send(HistoryMsg::Event(EngineEvent::Notice {
+            level: NoticeLevel::Info,
+            text: "quiet notice".to_string(),
+        }))
+        .unwrap();
+
+    // The sender stays alive and no further message arrives: only the
+    // 500 ms flush timer can write these lines.
+    wait_for_content(&session_dir.join("output.log"), "quiet notice").await;
+    wait_for_content(&session_dir.join("orchestrator.log"), "quiet notice").await;
+}
+
+/// D32.1: lines written just before TaskClose land in the task directory,
+/// and SessionOpen flushes the session panes into the old session directory
+/// before switching, so the new session starts with no logs.
+#[tokio::test]
+async fn test_history_writer_flushes_before_markers() {
+    use patok_core::event::{EngineEvent, NoticeLevel};
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let root = temp_dir.path();
+    let session_a = root.join("2024-01-15/12-30-45");
+    let session_b = root.join("2024-01-15/12-30-46");
+    fs::create_dir_all(&session_a).unwrap();
+    fs::create_dir_all(&session_b).unwrap();
+    let task_dir = session_a.join("1705315845000-task-1");
+    fs::create_dir_all(&task_dir).unwrap();
+
+    let notice = |text: &str| {
+        HistoryMsg::Event(EngineEvent::Notice {
+            level: NoticeLevel::Info,
+            text: text.into(),
+        })
+    };
+
+    let (writer, sender) = HistoryWriter::with_channel();
+    let handle = tokio::spawn(writer.run());
+
+    sender
+        .send(HistoryMsg::SessionOpen {
+            path: session_a.clone(),
+        })
+        .unwrap();
+    sender
+        .send(HistoryMsg::TaskOpen {
+            path: task_dir.clone(),
+        })
+        .unwrap();
+    sender.send(notice("first notice")).unwrap();
+    sender.send(HistoryMsg::TaskClose).unwrap();
+    sender.send(notice("second notice")).unwrap();
+    sender
+        .send(HistoryMsg::SessionOpen {
+            path: session_b.clone(),
+        })
+        .unwrap();
+
+    drop(sender);
+    handle.await.unwrap();
+
+    // The task directory holds only the lines written while it was open:
+    // TaskClose flushed them there before switching back to the session.
     assert_eq!(
-        lines,
-        [
-            "Setting `output_line_limit` changed to `3`",
-            "seven",
-            "eight"
-        ]
+        fs::read_to_string(task_dir.join("output.log")).unwrap(),
+        "first notice"
     );
-    let orchestrator_content =
-        fs::read_to_string(second_session_dir.join("orchestrator.log")).unwrap();
-    let lines: Vec<&str> = orchestrator_content.lines().collect();
     assert_eq!(
-        lines,
-        [
-            "Setting `output_line_limit` changed to `3`",
-            "seven",
-            "eight"
-        ]
+        fs::read_to_string(task_dir.join("orchestrator.log")).unwrap(),
+        "first notice"
+    );
+
+    // The panes are per session: both notices were in the panes when
+    // SessionOpen(B) flushed them into A's directory.
+    assert_eq!(
+        fs::read_to_string(session_a.join("output.log")).unwrap(),
+        "first notice\nsecond notice"
+    );
+    assert_eq!(
+        fs::read_to_string(session_a.join("orchestrator.log")).unwrap(),
+        "first notice\nsecond notice"
+    );
+
+    // B opened after the last flush and the panes were reset: no logs.
+    assert!(!session_b.join("output.log").exists());
+    assert!(!session_b.join("orchestrator.log").exists());
+}
+
+/// D32.1: a flush writes only the log whose pane changed; the other file is
+/// left untouched.
+#[tokio::test]
+async fn test_history_writer_flushes_only_the_changed_pane() {
+    use patok_core::event::{AgentEvent, EngineEvent, NoticeLevel};
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let session_dir = temp_dir.path().join("2024-01-15/12-30-45");
+    fs::create_dir_all(&session_dir).unwrap();
+
+    let (writer, sender) = HistoryWriter::with_channel();
+    let _handle = tokio::spawn(writer.run());
+
+    sender
+        .send(HistoryMsg::SessionOpen {
+            path: session_dir.clone(),
+        })
+        .unwrap();
+    sender
+        .send(HistoryMsg::Event(EngineEvent::Notice {
+            level: NoticeLevel::Info,
+            text: "orchestrator line".to_string(),
+        }))
+        .unwrap();
+
+    wait_for_content(&session_dir.join("output.log"), "orchestrator line").await;
+    wait_for_content(&session_dir.join("orchestrator.log"), "orchestrator line").await;
+
+    // Remove orchestrator.log; an agent-origin event dirties only the output
+    // pane, so the next flush must not recreate it.
+    fs::remove_file(session_dir.join("orchestrator.log")).unwrap();
+
+    sender
+        .send(HistoryMsg::Event(EngineEvent::Agent {
+            event: AgentEvent::Text {
+                text: "agent line".to_string(),
+            },
+            slot: None,
+        }))
+        .unwrap();
+
+    wait_for_content(
+        &session_dir.join("output.log"),
+        "orchestrator line\nagent line",
+    )
+    .await;
+    assert!(
+        !session_dir.join("orchestrator.log").exists(),
+        "orchestrator.log must not be rewritten when only the output pane changed"
     );
 }

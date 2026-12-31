@@ -6,14 +6,27 @@
 //! `orchestrator.log` (orchestrator-origin lines only), and `events.jsonl`
 //! (raw events) to the active task directory when a task is open, otherwise
 //! to the session directory.
+//!
+//! Write coalescing (D32.1): `events.jsonl` is appended for each event as it
+//! arrives. The two logs are rewritten at most once every [`FLUSH_INTERVAL`],
+//! and only the log whose pane changed since the last write. Pending lines
+//! are flushed before every session or task marker and when the message
+//! channel closes, so a stream that goes quiet still reaches disk.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use patok_core::event::EngineEvent;
 use patok_core::output::{DEFAULT_OUTPUT_LIMIT, LineOrigin, OutLine, Pane};
 use patok_core::settings::SettingValue;
 use tokio::sync::mpsc;
+use tokio::time::Instant;
+
+/// How long the writer waits before rewriting a changed log (D32.1). The
+/// deadline is armed by the first unwritten change and is not pushed back
+/// by later ones, so a continuous stream is written at most this often.
+const FLUSH_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Messages sent to the history writer.
 #[derive(Debug, Clone)]
@@ -46,6 +59,14 @@ pub struct HistoryWriter {
     /// The line limit both panes keep (T31.1); kept across sessions and
     /// updated live by a `ConfigChanged` for `output_line_limit`.
     line_limit: usize,
+    /// The output pane has lines not yet written to disk (D32.1).
+    output_dirty: bool,
+    /// The orchestrator pane has lines not yet written to disk (D32.1).
+    orchestrator_dirty: bool,
+    /// The current directory changed since the last event (D32.1); the next
+    /// event marks both panes dirty so both logs are rewritten into the new
+    /// directory, as the previous write-every-event behaviour did.
+    dir_changed: bool,
 }
 
 impl HistoryWriter {
@@ -58,6 +79,9 @@ impl HistoryWriter {
             output_pane: Pane::default(),
             orchestrator_pane: Pane::default(),
             line_limit: DEFAULT_OUTPUT_LIMIT,
+            output_dirty: false,
+            orchestrator_dirty: false,
+            dir_changed: false,
         }
     }
 
@@ -82,8 +106,29 @@ impl HistoryWriter {
         self.task_path.as_deref().or(self.session_path.as_deref())
     }
 
-    /// Processes an event by applying it to both panes and writing lines to disk.
+    /// A cheap fingerprint of a pane's written state: the eviction count,
+    /// the line count, and the length of the last line's text (D32.1). Every
+    /// way the writer changes a pane -- a push, a push with eviction, an
+    /// append to the open line, a `set_limit` trim -- changes at least one
+    /// of these, while a delta that only fills a slot's `partial` buffer
+    /// changes none and dirties nothing.
+    fn pane_state(pane: &Pane) -> (usize, usize, usize) {
+        (
+            pane.evicted(),
+            pane.lines.len(),
+            pane.lines.back().map_or(0, |line| line.text.len()),
+        )
+    }
+
+    /// Processes an event by applying it to both panes and marking the
+    /// changed panes dirty; the run loop's flush writes them to disk.
     fn process_event(&mut self, event: EngineEvent) {
+        // Fingerprints before anything changes, so a difference afterwards
+        // means this event (or the limit re-cap below) changed what reaches
+        // disk.
+        let output_before = Self::pane_state(&self.output_pane);
+        let orchestrator_before = Self::pane_state(&self.orchestrator_pane);
+
         // T31.1: a live `output_line_limit` change re-caps both panes before
         // the event's own lines are applied.
         if let EngineEvent::ConfigChanged { field, value, .. } = &event
@@ -109,32 +154,46 @@ impl HistoryWriter {
         // Use Pane::apply which handles per-slot buffering and labelling
         self.output_pane.apply(event_lines);
 
-        // Flush lines to disk
-        self.write_lines();
+        if Self::pane_state(&self.output_pane) != output_before {
+            self.output_dirty = true;
+        }
+        if Self::pane_state(&self.orchestrator_pane) != orchestrator_before {
+            self.orchestrator_dirty = true;
+        }
+
+        // A directory switch rewrites both panes into the new directory on
+        // the next flush, even when this event added no lines, matching the
+        // previous write-every-event behaviour.
+        if self.dir_changed {
+            self.output_dirty = true;
+            self.orchestrator_dirty = true;
+            self.dir_changed = false;
+        }
 
         // Write raw event to events.jsonl
         self.write_event(&event);
     }
 
-    /// Writes accumulated lines from both panes to their respective log files.
-    fn write_lines(&self) {
-        let Some(dir) = self.current_dir() else {
-            return;
-        };
-
-        // Write output.log
-        if !self.output_pane.lines.is_empty() {
-            let path = dir.join("output.log");
-            let content = Self::format_lines(&self.output_pane.lines);
-            let _ = std::fs::write(&path, content);
+    /// Writes the dirty panes to their log files in the current directory
+    /// (D32.1). Each log is written only when its pane changed since the
+    /// last flush and is non-empty. Both dirty flags are cleared every
+    /// time, including when there is no directory or a write fails; errors
+    /// stay ignored, and a failed write is not retried in a loop.
+    fn flush(&mut self) {
+        if let Some(dir) = self.current_dir() {
+            if self.output_dirty && !self.output_pane.lines.is_empty() {
+                let path = dir.join("output.log");
+                let content = Self::format_lines(&self.output_pane.lines);
+                let _ = std::fs::write(&path, content);
+            }
+            if self.orchestrator_dirty && !self.orchestrator_pane.lines.is_empty() {
+                let path = dir.join("orchestrator.log");
+                let content = Self::format_lines(&self.orchestrator_pane.lines);
+                let _ = std::fs::write(&path, content);
+            }
         }
-
-        // Write orchestrator.log
-        if !self.orchestrator_pane.lines.is_empty() {
-            let path = dir.join("orchestrator.log");
-            let content = Self::format_lines(&self.orchestrator_pane.lines);
-            let _ = std::fs::write(&path, content);
-        }
+        self.output_dirty = false;
+        self.orchestrator_dirty = false;
     }
 
     /// Formats a collection of lines as a single string with newlines.
@@ -164,8 +223,10 @@ impl HistoryWriter {
         }
     }
 
-    /// Handles a SessionOpen message.
+    /// Handles a SessionOpen message. Flushes pending lines into the old
+    /// directory first, before the path change and the pane reset.
     fn handle_session_open(&mut self, path: PathBuf) {
+        self.flush();
         self.session_path = Some(path);
         self.task_path = None;
         // Reset panes when session opens, keeping the configured line limit.
@@ -173,42 +234,81 @@ impl HistoryWriter {
         self.orchestrator_pane = Pane::with_limit(self.line_limit);
     }
 
-    /// Handles a SessionClose message.
+    /// Handles a SessionClose message, flushing pending lines first.
     fn handle_session_close(&mut self) {
+        self.flush();
         self.session_path = None;
         self.task_path = None;
     }
 
-    /// Handles a TaskOpen message.
+    /// Handles a TaskOpen message, flushing pending lines into the old
+    /// directory first.
     fn handle_task_open(&mut self, path: PathBuf) {
+        self.flush();
         self.task_path = Some(path);
+        self.dir_changed = true;
     }
 
-    /// Handles a TaskClose message.
+    /// Handles a TaskClose message, flushing pending lines into the task
+    /// directory first.
     fn handle_task_close(&mut self) {
+        self.flush();
         self.task_path = None;
+        self.dir_changed = true;
     }
 
-    /// The main async run loop for the writer.
+    /// Handles one history message.
+    fn handle(&mut self, msg: HistoryMsg) {
+        match msg {
+            HistoryMsg::Event(event) => {
+                self.process_event(event);
+            }
+            HistoryMsg::SessionOpen { path } => {
+                self.handle_session_open(path);
+            }
+            HistoryMsg::SessionClose => {
+                self.handle_session_close();
+            }
+            HistoryMsg::TaskOpen { path } => {
+                self.handle_task_open(path);
+            }
+            HistoryMsg::TaskClose => {
+                self.handle_task_close();
+            }
+        }
+    }
+
+    /// The main async run loop for the writer (D32.1).
+    ///
+    /// Messages are handled as they arrive, but the logs are rewritten at
+    /// most once per [`FLUSH_INTERVAL`]: the first unwritten change arms a
+    /// deadline that later changes do not push back, the timer flushes when
+    /// it fires, and markers and channel close flush synchronously. Queued
+    /// messages drain between timer ticks, so a burst costs one write.
     pub async fn run(mut self) {
-        while let Some(msg) = self.receiver.recv().await {
-            match msg {
-                HistoryMsg::Event(event) => {
-                    self.process_event(event);
+        let mut deadline: Option<Instant> = None;
+        loop {
+            tokio::select! {
+                // Timer first, so a continuous stream cannot starve it.
+                biased;
+                () = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)),
+                    if deadline.is_some() =>
+                {
+                    self.flush();
+                    deadline = None;
                 }
-                HistoryMsg::SessionOpen { path } => {
-                    self.handle_session_open(path);
-                }
-                HistoryMsg::SessionClose => {
-                    self.handle_session_close();
-                }
-                HistoryMsg::TaskOpen { path } => {
-                    self.handle_task_open(path);
-                }
-                HistoryMsg::TaskClose => {
-                    self.handle_task_close();
+                msg = self.receiver.recv() => {
+                    let Some(msg) = msg else { break };
+                    self.handle(msg);
+                    if self.output_dirty || self.orchestrator_dirty {
+                        deadline.get_or_insert_with(|| Instant::now() + FLUSH_INTERVAL);
+                    } else {
+                        deadline = None;
+                    }
                 }
             }
         }
+        // Channel closed: flush anything still pending.
+        self.flush();
     }
 }
