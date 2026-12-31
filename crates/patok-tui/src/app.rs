@@ -563,6 +563,12 @@ pub struct LayoutCache {
     /// The agent tabs' rects at the last render, for mouse hit-testing;
     /// cleared on every output render so no stale rect survives.
     pub tab_areas: std::cell::RefCell<Vec<(AgentSlot, Rect)>>,
+    /// The per-pane wrapped-row cache (D33.1): each pane's lines keep their
+    /// cumulative wrapped row counts, so a frame builds styled rows only for
+    /// the visible range. The `RefCell` is needed because `render` takes
+    /// `&App`, like the `Cell` fields above. An engine restart replaces the
+    /// `App`, which discards the cache.
+    pub(crate) rows: std::cell::RefCell<crate::row_cache::RowCache>,
 }
 
 /// The stop dialog's state (Esc pressed while a build runs, T46.1): its

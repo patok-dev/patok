@@ -21,6 +21,7 @@ mod mouse;
 mod overlay;
 mod pipeline;
 mod reader;
+mod row_cache;
 mod run;
 mod selection;
 mod settings;
