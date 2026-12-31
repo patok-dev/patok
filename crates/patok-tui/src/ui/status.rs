@@ -39,10 +39,11 @@ enum Chip {
 /// action. Interactive mode (T2.1) has no status-bar button; it opens from
 /// the m menu or the `I` key (T5.1). While a soft stop is pending or an
 /// engine restart is in flight, the bar leads with that state's buttons
-/// (SPEC section 14, T20.6) -- a soft stop's `Esc resume`, `q interrupt` and
-/// `d detach`, a restart's `d detach` -- recorded on `resume_chip`,
-/// `interrupt_chip` and `detach_chip`; the state's buttons lead the list so
-/// the tail-drop removes the m menu button first.
+/// (SPEC section 14, T20.6) -- a soft stop's `Esc resume` and `q interrupt`
+/// (T27.2 dropped its `d detach` button, detach living in the m menu), a
+/// restart's `d detach` -- recorded on `resume_chip`, `interrupt_chip` and
+/// `detach_chip`; the state's buttons lead the list so the tail-drop removes
+/// the m menu button first.
 pub(super) fn status_widget(app: &App, area: Rect) -> Paragraph<'static> {
     let width = usize::from(area.width);
     let theme = app.theme();
@@ -64,7 +65,6 @@ pub(super) fn status_widget(app: &App, area: Rect) -> Paragraph<'static> {
         Some(StopButtons::SoftStop) => {
             keys.push(("Esc", "resume", Chip::Resume));
             keys.push(("q", "interrupt", Chip::Interrupt));
-            keys.push(("d", "detach", Chip::Detach));
         }
         Some(StopButtons::Restart) => {
             keys.push(("d", "detach", Chip::Detach));

@@ -24,18 +24,18 @@ use crate::view::FrameFocus;
 /// (T27.1), where the dialog's agent checkbox stays disabled --, `e` edits
 /// the selected pending task (T4.3), Space opens the task reader on the
 /// selected task (SPEC section 13, T18.1), `d` deletes the selected task
-/// (T4.2) -- except during a pending soft stop, where `d` detaches, so the
-/// hint is left out --, Enter starts the build loop, bootstraps the queue
+/// (T4.2) -- during a pending soft stop too (T27.2), where detach lives in
+/// the m menu instead --, Enter starts the build loop, bootstraps the queue
 /// (NeedsQueue) or runs a discovery round while the engine is idle, the arrow
 /// keys (and `j`/`k`) move the selection (T4.1), Shift+H/J/K/L move, indent or
 /// outdent the selected task (T4.2), Tab moves the keys to the next frame in
 /// the cycle -- the message frame while one is visible, the agent output
 /// otherwise (T20.3). During a pending soft stop the add, edit, select and
-/// move hints stay (D23.1, T27.1): those keys behave exactly as during a
-/// normal run.
+/// move hints stay (D23.1, T27.1), the delete hint included (T27.2): those
+/// keys behave exactly as during a normal run.
 pub(super) fn task_hints(app: &App) -> Vec<&'static str> {
     let mut hints = vec!["a add", "e edit", "Space read"];
-    if !app.run.stopping {
+    if !app.run.stopping || app.soft_stop_shown() {
         hints.push("d delete");
     }
     if app.is_idle() {

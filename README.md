@@ -514,17 +514,18 @@ always keeps its buttons, with or without a message.
 While a soft stop is pending or an engine restart is in flight, the message
 says only what is happening -- the key instructions move out of the text into
 the button bar, which shows the state's own buttons for as long as the state
-lasts: a pending soft stop shows clickable `[ Esc ] resume`, `[ q ] interrupt`
-and `[ d ] detach` buttons, an engine restart shows `[ d ] detach`. The keys
+lasts: a pending soft stop shows clickable `[ Esc ] resume` and
+`[ q ] interrupt` buttons, an engine restart shows `[ d ] detach`. The keys
 keep working exactly as the buttons do, and the buttons disappear when the
 state ends -- the stop is cancelled or completes, or the restart moves past
 its soft-stop phase. A pending soft stop also keeps the main view navigable:
 scrolling the agent output, moving the task list cursor, editing a task with
-`e`, moving or indenting tasks with Shift+H/J/K/L and opening settings with
-`?` all behave as during a normal run, the done and running refusals
-included; `a` opens the add-task dialog exactly as during a running build
-(the dialog's agent checkbox stays disabled while the stop is pending), and
-only Enter and `r` do nothing. A shell that
+`e`, deleting the selected task with `d` (with the task list focused; detach
+lives in the `m` menu), moving or indenting tasks with Shift+H/J/K/L and
+opening settings with `?` all behave as during a normal run, the done and
+running refusals included; `a` opens the add-task dialog exactly as during a
+running build (the dialog's agent checkbox stays disabled while the stop is
+pending), and only Enter and `r` do nothing. A shell that
 reattaches during a pending soft stop, or a
 second shell attached alongside the one that requested it, shows the same
 message and buttons, with the same keys, until the stop is cancelled or

@@ -243,8 +243,8 @@ pub const RESTART_PENDING: &str = "Restarting the engine -- it finishes the curr
 /// independent of the message (which `[x]` can hide while the state lasts).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StopButtons {
-    /// A soft stop is pending: the bar shows `Esc resume`, `q interrupt` and
-    /// `d detach`.
+    /// A soft stop is pending: the bar shows `Esc resume` and `q interrupt`
+    /// (T27.2 dropped the `d detach` button; detach lives in the m menu).
     SoftStop,
     /// An engine restart is in flight: the bar shows `d detach`.
     Restart,

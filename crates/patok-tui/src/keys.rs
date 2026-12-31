@@ -49,12 +49,12 @@ impl App {
     }
 
     /// Whether the stop-family state on screen is a pending soft stop
-    /// (T20.6, D23.1): its button bar shows `Esc resume`, `q interrupt` and
-    /// `d detach`, and the main view stays navigable -- scrolling, the task
-    /// cursor, add (T27.1), edit, move/indent and settings behave as during a
-    /// normal run. A NOW interrupt, the idle quit and an engine restart have
-    /// other `stop_buttons` (or none) and keep swallowing every key but their
-    /// own.
+    /// (T20.6, D23.1): its button bar shows `Esc resume` and `q interrupt`,
+    /// and the main view stays navigable -- scrolling, the task cursor, add
+    /// (T27.1), edit, delete (T27.2), move/indent and settings behave as
+    /// during a normal run. A NOW interrupt, the idle quit and an engine
+    /// restart have other `stop_buttons` (or none) and keep swallowing every
+    /// key but their own.
     pub(crate) fn soft_stop_shown(&self) -> bool {
         self.run.stop_buttons == Some(StopButtons::SoftStop)
     }
@@ -90,14 +90,20 @@ impl App {
         }
         match key.code {
             // The task list's delete key (T4.2): only the focused Tasks frame deletes, and a
-            // pending soft stop (whose button bar offers a `d detach` button, T20.6) keeps `d`
-            // as detach.
+            // pending soft stop deletes too (T27.2) -- its button bar no longer binds `d` to
+            // detach, which lives in the m menu, so the key overlaps nothing there.
             // It opens the delete confirmation (T7.2); the dialog's Enter deletes.
             KeyCode::Char('d')
-                if !ctrl && self.focus == FrameFocus::Tasks && !self.run.stopping =>
+                if !ctrl
+                    && self.focus == FrameFocus::Tasks
+                    && (!self.run.stopping || self.soft_stop_shown()) =>
             {
                 self.delete_selected_task()
             }
+            // A pending soft stop with another frame focused: `d` does
+            // nothing (T27.2) -- detach is in the m menu. A NOW interrupt,
+            // the idle quit and a restart keep `d` as detach below.
+            KeyCode::Char('d') if !ctrl && self.soft_stop_shown() => Action::None,
             KeyCode::Char('d') => Action::Detach,
             // The theme picker's key (T43.1): it opens from any state except
             // while another modal has the keyboard (the guards above), and it
@@ -528,13 +534,52 @@ mod tests {
         );
     }
 
+    /// A stop state without its buttons (a NOW interrupt or an idle quit:
+    /// `stopping` set, no `stop_buttons`) keeps `d` as detach, and Ctrl+D
+    /// detaches from anywhere.
     #[test]
-    fn soft_stop_and_ctrl_keep_detach() {
+    fn a_stop_state_without_buttons_keeps_detach_and_ctrl() {
         let mut app = tasks_app();
         assert_eq!(app.on_key(ev('d', KeyModifiers::CONTROL)), Action::Detach);
         app.run.stopping = true;
         assert_eq!(app.on_key(ev('d', KeyModifiers::NONE)), Action::Detach);
         assert_eq!(app.on_key(ev('K', KeyModifiers::NONE)), Action::None);
+    }
+
+    /// T27.2: during a pending soft stop `d` deletes with the task list
+    /// focused -- the done and running refusals apply unchanged -- and does
+    /// nothing with another frame focused; Ctrl+D still detaches.
+    #[test]
+    fn pending_soft_stop_lets_d_delete_a_task() {
+        let mut app = pending_stop_app();
+        // A pending row opens the delete confirmation.
+        assert_eq!(app.on_key(ev('d', KeyModifiers::NONE)), Action::None);
+        assert_eq!(app.modals.top(), Some(Modal::Delete));
+        assert_eq!(app.delete.id, "T2.1");
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(app.modals.top(), None);
+        // The done and running refusals apply as during a normal run.
+        app.task_cursor = Some(0);
+        assert_eq!(app.on_key(ev('d', KeyModifiers::NONE)), Action::None);
+        assert_eq!(app.modals.top(), None);
+        assert_eq!(
+            app.status.as_deref(),
+            Some("Task T1.1 is completed and cannot be removed.")
+        );
+        app.task_cursor = Some(1);
+        assert_eq!(app.on_key(ev('d', KeyModifiers::NONE)), Action::None);
+        assert_eq!(app.modals.top(), None);
+        assert_eq!(
+            app.status.as_deref(),
+            Some("Task T1.2 is in progress and cannot be removed.")
+        );
+        // Another frame focused: `d` does nothing instead of detaching.
+        app.focus = FrameFocus::Output;
+        assert_eq!(app.on_key(ev('d', KeyModifiers::NONE)), Action::None);
+        // Ctrl+D detaches from anywhere, a pending soft stop included.
+        assert_eq!(app.on_key(ev('d', KeyModifiers::CONTROL)), Action::Detach);
+        assert!(app.run.stopping);
+        assert_eq!(app.run.stop_buttons, Some(StopButtons::SoftStop));
     }
 
     #[test]

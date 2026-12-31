@@ -95,8 +95,9 @@ impl App {
     /// and the running Esc stop chip opens the stop dialog (T134.1) -- and
     /// while a soft stop is pending or an engine restart is in flight the
     /// state's buttons join them (SPEC section 14, T20.6): the soft stop's
-    /// Esc resume, q interrupt and d detach chips and the restart's d detach
-    /// chip each run their key through the key path -- and a
+    /// Esc resume and q interrupt chips (T27.2 dropped its d detach chip) and
+    /// the restart's d detach chip each run their key through the key path
+    /// -- and a
     /// wheel step scrolls the frame the pointer is over, one line per step,
     /// without moving the focus. A left click on a frame's scroll bar
     /// (T19.1) -- the bar on its right border column while the content
@@ -262,11 +263,14 @@ impl App {
                 } else if chip_clicked(&mouse, self.layout.detach_chip.get())
                     && self.run.stop_buttons.is_some()
                 {
-                    // The state's d detach button (T20.6): the d key's mouse
-                    // alias, run through the key path. During a restart the
-                    // event loop is inside `restart_with_input`, which hit-
-                    // tests this same rect itself, so this branch serves the
-                    // pending soft stop in the main loop.
+                    // The restart state's d detach button (T20.6): the d
+                    // key's mouse alias, run through the key path. The
+                    // pending soft stop no longer shows the button (T27.2),
+                    // so its chip stays the zero rect and the click misses;
+                    // during a restart the event loop is inside
+                    // `restart_with_input`, which hit-tests this same rect
+                    // itself, so this branch serves the restart state's own
+                    // handler and tests.
                     self.on_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE))
                 } else if left_click_in(&mouse, self.layout.message_close.get()) {
                     // The message frame's [x] button (SPEC section 14,

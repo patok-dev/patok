@@ -555,10 +555,11 @@ fn the_esc_chip_stays_hidden_while_idle_or_while_a_stop_is_pending() {
 }
 
 /// The soft-stop state's buttons (SPEC section 14, T20.6): while a soft stop
-/// is pending the bar leads with `Esc resume`, `q interrupt` and `d detach`,
-/// each recording its own chip rect, and each click runs exactly its key's
-/// action through the key path, leaving the same state the key leaves. The
-/// buttons appear only in their state.
+/// is pending the bar leads with `Esc resume` and `q interrupt` (T27.2
+/// dropped the `d detach` button -- detach lives in the m menu), each
+/// recording its own chip rect, and each click runs exactly its key's action
+/// through the key path, leaving the same state the key leaves. The buttons
+/// appear only in their state.
 #[test]
 fn the_soft_stop_state_buttons_click_like_their_keys() {
     // No soft stop pending: no state buttons, in any engine state.
@@ -581,7 +582,8 @@ fn the_soft_stop_state_buttons_click_like_their_keys() {
         assert_eq!(click(&mut plain, 10, 13), Action::None);
     }
 
-    // A pending soft stop: all three buttons show, with the bar naming them.
+    // A pending soft stop: the two buttons show, with the bar naming them;
+    // T27.2 dropped the `d detach` button, so its chip stays the zero rect.
     let mut stopping = running_app();
     assert_eq!(press(&mut stopping, KeyCode::Char('q')), Action::Quit);
     assert_eq!(stopping.run.stop_buttons, Some(StopButtons::SoftStop));
@@ -589,10 +591,13 @@ fn the_soft_stop_state_buttons_click_like_their_keys() {
     let bar = screen.lines().last().unwrap();
     assert!(bar.contains("[ Esc ] resume"), "{bar}");
     assert!(bar.contains("[ q ] interrupt"), "{bar}");
-    assert!(bar.contains("[ d ] detach"), "{bar}");
+    assert!(!bar.contains("[ d ] detach"), "{bar}");
     let resume = stopping.layout.resume_chip.get();
     let interrupt = stopping.layout.interrupt_chip.get();
-    let detach = stopping.layout.detach_chip.get();
+    assert_eq!(
+        stopping.layout.detach_chip.get(),
+        ratatui::layout::Rect::default()
+    );
     assert_eq!(
         resume.width as usize,
         button_text("Esc", "resume").chars().count()
@@ -600,10 +605,6 @@ fn the_soft_stop_state_buttons_click_like_their_keys() {
     assert_eq!(
         interrupt.width as usize,
         button_text("q", "interrupt").chars().count()
-    );
-    assert_eq!(
-        detach.width as usize,
-        button_text("d", "detach").chars().count()
     );
 
     /// A fresh app with a pending soft stop, drawn so the chip rects exist.
@@ -633,16 +634,6 @@ fn the_soft_stop_state_buttons_click_like_their_keys() {
     assert_eq!(click(&mut clicked, chip.x + 1, chip.y), Action::Interrupt);
     let mut keyed = pending();
     assert_eq!(press(&mut keyed, KeyCode::Char('q')), Action::Interrupt);
-    assert_eq!(clicked.run.stopping, keyed.run.stopping);
-    assert_eq!(clicked.run.stop_buttons, keyed.run.stop_buttons);
-    assert_eq!(clicked.status, keyed.status);
-
-    // The detach click aliases d.
-    let mut clicked = pending();
-    let chip = clicked.layout.detach_chip.get();
-    assert_eq!(click(&mut clicked, chip.x + 1, chip.y), Action::Detach);
-    let mut keyed = pending();
-    assert_eq!(press(&mut keyed, KeyCode::Char('d')), Action::Detach);
     assert_eq!(clicked.run.stopping, keyed.run.stopping);
     assert_eq!(clicked.run.stop_buttons, keyed.run.stop_buttons);
     assert_eq!(clicked.status, keyed.status);
