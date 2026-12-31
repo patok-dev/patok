@@ -22,7 +22,7 @@ use patok_core::settings::{AgentEntry, ApplyTiming, EnumSpelling, SettingValue};
 use patok_core::update::UpdateChannel;
 use patok_core::utils::atomic_write::write_atomic;
 use patok_providers::ProviderName;
-use toml_edit::{ImDocument, Item, Table, Value};
+use toml_edit::{Document, Item, Table, Value};
 
 /// A persistence failure; `message` is user-facing.
 #[derive(Debug, thiserror::Error)]
@@ -438,7 +438,7 @@ fn edit_document(
     name: &str,
     value: Option<Value>,
 ) -> Result<Option<String>, String> {
-    let parsed = ImDocument::parse(text).map_err(|e| e.to_string().trim_end().to_string())?;
+    let parsed = Document::parse(text).map_err(|e| e.to_string().trim_end().to_string())?;
     let existing = match parsed.get(table) {
         Some(item) => Some(
             item.as_table_like()
@@ -644,7 +644,7 @@ fn write_profile_field(
         }
     };
 
-    let doc = ImDocument::parse(&text)
+    let doc = Document::parse(&text)
         .map_err(|e| PersistError::new(e.to_string().trim_end().to_string()))?;
     let mut doc = doc.into_mut();
 
@@ -748,7 +748,7 @@ pub fn select_daemon_profile(
         }
     };
 
-    let doc = ImDocument::parse(&text)
+    let doc = Document::parse(&text)
         .map_err(|e| PersistError::new(e.to_string().trim_end().to_string()))?;
     let mut doc = doc.into_mut();
 
@@ -823,7 +823,7 @@ pub fn create_daemon_profile(
         }
     };
 
-    let doc = ImDocument::parse(&text)
+    let doc = Document::parse(&text)
         .map_err(|e| PersistError::new(e.to_string().trim_end().to_string()))?;
     let mut doc = doc.into_mut();
 
@@ -940,7 +940,7 @@ pub fn rename_daemon_profile(
         }
     };
 
-    let doc = ImDocument::parse(&text)
+    let doc = Document::parse(&text)
         .map_err(|e| PersistError::new(e.to_string().trim_end().to_string()))?;
     let mut doc = doc.into_mut();
 
@@ -1028,7 +1028,7 @@ pub fn delete_daemon_profile(files: &ConfigFiles, name: &str) -> Result<(), Pers
         }
     };
 
-    let doc = ImDocument::parse(&text)
+    let doc = Document::parse(&text)
         .map_err(|e| PersistError::new(e.to_string().trim_end().to_string()))?;
     let mut doc = doc.into_mut();
 
@@ -1554,6 +1554,32 @@ theme = 'dark'
                 SettingValue::Bool(true)
             ),
             "# c\r\n[daemon]\r\nplan_enabled = true\r\n"
+        );
+    }
+
+    /// TOML 1.1 lets an inline table span several lines; a save that changes
+    /// another key keeps the multi-line inline table and every comment
+    /// byte-identical.
+    #[test]
+    fn a_multiline_inline_table_survives_an_unrelated_save() {
+        const BEFORE: &str = "\
+# patok settings
+
+[daemon]
+# how long an agent may stay silent
+agent_timeout_secs = 120
+research_extra_agents = [{
+  provider = \"codex\",
+  # the default model
+  model = \"gpt-5\",
+}]
+
+[tui]
+theme = 'dark'
+";
+        assert_eq!(
+            daemon(BEFORE, "agent_timeout_secs", SettingValue::Uint(300)),
+            BEFORE.replace("= 120", "= 300")
         );
     }
 
