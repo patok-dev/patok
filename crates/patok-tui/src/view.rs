@@ -6,14 +6,17 @@
 
 use crate::choice::Choice;
 
-/// The merged view's focused frame: which of the two stacked frames takes all the
-/// free space (the other shrinks to 5 content lines).
+/// The merged view's focused frame: which of the stacked frames takes all the
+/// free space (the others shrink to 5 content lines).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameFocus {
     /// The agent output frame.
     Output,
     /// The task list frame.
     Tasks,
+    /// The message frame (SPEC section 14, T20.3): focusable while a message
+    /// is visible; a focused frame gives the whole text the room.
+    Message,
 }
 
 /// The stop dialog's choices (Esc while a build runs, T46.1): what the three

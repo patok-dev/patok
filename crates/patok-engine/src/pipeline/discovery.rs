@@ -21,15 +21,17 @@ impl<'a> DiscoveryPipeline<'a> {
         Self { ctx }
     }
 
-    /// One discovery session, then the shared post-run check when the
-    /// session completed. `before` is the task file as it was before the
-    /// round. Returns how many tasks the round appended once it
-    /// completes, or `None` when it did not run to completion (error,
-    /// cancelled or failed); a round whose session completed but was
-    /// rejected still counts as completed, with zero tasks appended.
-    /// The appended IDs are not recorded as UI-added.
+    /// One discovery session, then the shared post-run check on every exit.
+    /// `before` is the task file as it was before the round. Returns how many
+    /// tasks the round appended once it completes, or `None` when it did not
+    /// run to completion (error, cancelled or failed); a non-completed round
+    /// still runs the check, so a modified, reordered or deleted task line is
+    /// restored, but returns `None` so the cooldown schedule is unchanged. A
+    /// round whose session completed but was rejected still counts as
+    /// completed, with zero tasks appended. The appended IDs are not recorded
+    /// as UI-added.
     pub(crate) async fn run(&self, before: &str) -> Option<usize> {
-        match DiscoveryStep::new(self.ctx).run().await {
+        match DiscoveryStep::new(self.ctx).run(before).await {
             StageExit::Completed(_) => Some(
                 ValidateAppendStep::new(self.ctx)
                     .run(before, AppendMode::Discovery, AgentRole::Discovery, false)
@@ -37,7 +39,12 @@ impl<'a> DiscoveryPipeline<'a> {
                     .unwrap_or_default()
                     .len(),
             ),
-            _ => None,
+            _ => {
+                ValidateAppendStep::new(self.ctx)
+                    .run_unfinished(before, AppendMode::Discovery, AgentRole::Discovery)
+                    .await;
+                None
+            }
         }
     }
 }

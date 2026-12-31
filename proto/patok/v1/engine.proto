@@ -138,7 +138,7 @@ enum TileStatus {
   TILE_STATUS_DONE = 3;
 }
 
-// One provider's model discovery state (SPEC Phase 4). The zero value is
+// One provider's model discovery state. The zero value is
 // NOT_DISCOVERED, so an unset field means discovery never ran.
 enum ModelCatalogStatus {
   MODEL_CATALOG_STATUS_NOT_DISCOVERED = 0;
@@ -286,7 +286,31 @@ message CommandRequest {
     // splitting the running task's group. Runs under the task-file lock and
     // reconciles immediately.
     OutdentTask outdent_task = 13;
+    // Profile management: select, add, rename or delete a profile. Rejected when
+    // a config file sets `profile` (override) or when the settings overlay has
+    // unsaved changes. A change applies immediately.
+    ProfileCommand profile = 14;
   }
+}
+
+// Profile management command.
+message ProfileCommand {
+  oneof action {
+    // Select a profile by name. Empty string or "default" means the default profile.
+    string select = 1;
+    // Add a new profile with this name (copies the current profile's settings).
+    string add = 2;
+    // Rename a profile.
+    RenameProfile rename = 3;
+    // Delete a profile by name.
+    string delete = 4;
+  }
+}
+
+// Rename profile payload.
+message RenameProfile {
+  string from = 1;
+  string to = 2;
 }
 
 message AddTasks {
@@ -312,7 +336,16 @@ enum AddTasksKind {
   ADD_TASKS_SCAN = 2;
 }
 
-message StartBuild {}
+message StartBuild {
+  // Run this build session in sprint mode; nothing is saved.
+  bool sprint = 1;
+  // Run this one build session with the named profile selected in place of
+  // the configured one (`default` means no profile); nothing is saved, the
+  // central settings and the config files stay untouched, and the profile
+  // stays in force for every task and role of the session. Absent means the
+  // configured profile applies, as today.
+  optional string profile = 2;
+}
 
 message RunDiscovery {}
 
@@ -437,6 +470,18 @@ message RoleProvider {
   Provider provider = 2;
 }
 
+// One extra agent entry: a provider and an optional model.
+message ExtraAgentEntry {
+  Provider provider = 1;
+  string model = 2;
+}
+
+// A list of extra agents for a role.
+message RoleExtraAgents {
+  Role role = 1;
+  repeated ExtraAgentEntry agents = 2;
+}
+
 // A single daemon-schema settings-overlay change: exactly one field of the `[daemon]` table, precisely typed
 // -- never a generic name/value pair -- so the engine and the shell agree
 // on each field's shape at compile time, not by parsing a string key.
@@ -450,6 +495,8 @@ message RoleProvider {
 // no case: the settings overlay has no list-editing field kind (Part VIII,
 // section 5, "Field kinds") to produce one, so that row currently has
 // no live single-field edit path at all, on disk or over the wire.
+// The <role>_extra_agents rows have cases and are carried as whole-list
+// replacements.
 message SettingsChange {
   // Field 20 was a removed duplicate of the RoleProvider route (T91.1); fields
   // 4, 5, 7, 12-14, 21-24, 26, 34, 35, 37-39 and 41-46 were settings nothing
@@ -468,7 +515,7 @@ message SettingsChange {
     bool skip_research_for_simple = 8;
     bool skip_review_for_simple = 9;
     uint32 review_confidence_threshold = 10;
-    bool batch_review = 11;
+    bool groupwise_review = 11;
     uint32 orchestrator_max_iterations = 15;
     AcceptPolicy orchestrator_accept_policy = 16;
     bool review_in_loop = 17;
@@ -502,6 +549,16 @@ message SettingsChange {
     // Whether the group-completion push runs at all (default off); the
     // remote is auto_push_remote.
     bool auto_push_enabled = 51;
+    // Per-role extra agents (SPEC section 2): whole-list replacement.
+    RoleExtraAgents role_extra_agents = 52;
+    // Research each group once and reuse that report for the group's other tasks.
+    bool groupwise_research = 53;
+    // Plan each group once and reuse that plan for the group's other tasks.
+    bool groupwise_plan = 54;
+    // The minimum severity a review finding needs to become an R task.
+    string review_task_severity = 55;
+    // The maximum rounds of R tasks per group; 0 adds none.
+    uint32 review_fix_rounds = 56;
   }
 }
 
@@ -520,11 +577,10 @@ message CommandResponse {
 message SettingsChangeResult {
   enum Layer {
     LAYER_UNSPECIFIED = 0;
-    USER_GLOBAL = 1;    // config.toml
-    USER_LOCAL = 2;     // config.local.toml
-    // patok.config.toml -- the default target for every daemon-schema
-    // field today (Part III, section 2).
-    PROJECT_LOCAL = 3;
+    // config.toml -- read as the lowest file layer, never written by patok.
+    USER_GLOBAL = 1;
+    USER_LOCAL = 2;     // config.local.toml -- the target of every settings change.
+    PROJECT_LOCAL = 3;  // patok.config.toml
   }
   Layer written_layer = 1;
 

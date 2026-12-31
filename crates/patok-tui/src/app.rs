@@ -6,7 +6,9 @@ use std::ffi::OsString;
 use std::time::{Duration, Instant, SystemTime};
 
 use patok_config::{EnumSpelling, SettingValue, Theme as ThemeKey, TuiSettings};
-use patok_core::event::{AgentRole, ModelCatalogStatus, Phase, ProviderCatalog, Snapshot, Usage};
+use patok_core::event::{
+    AgentRole, AgentSlot, ModelCatalogStatus, Phase, ProviderCatalog, Snapshot, Usage,
+};
 use patok_core::output::{LineKind, LineOrigin, Pane};
 use patok_core::pipeline::PipelineState;
 use patok_core::scenario::{ProjectScan, Scenario};
@@ -20,6 +22,7 @@ use crate::model_picker::{ModelPicker, PickerOutcome};
 use crate::overlay::{
     Entry, Row, Schema, SettingsOverlay, StatusLevel, clamp_focus, group_entries, truecolor_choice,
 };
+use crate::reader::ReaderState;
 use crate::terminal::TerminalState;
 use crate::theme::{Theme, theme_modal_groups};
 use crate::view::FrameFocus;
@@ -118,6 +121,15 @@ pub enum Action {
         id: String,
         change: TaskChange,
     },
+    /// A profile command (T8.3): the settings overlay's Profile row switches
+    /// the selected profile at once through the engine's existing profile
+    /// command -- not as a draft, so nothing here waits for the save choice.
+    Profile(patok_core::settings::ProfileAction),
+    /// Copy text to the clipboard (T23.1): a completed mouse drag selection
+    /// over the agent output. The driver writes it out of band -- an OSC 52
+    /// sequence plus the first available helper tool -- without touching the
+    /// engine.
+    Copy(String),
 }
 
 /// A structural change to one task line (T4.2), sent as the matching engine command.
@@ -144,8 +156,8 @@ impl TaskChange {
 
 /// The m menu's choices (the `m` key, which replaced the status bar's
 /// secondary key-hint chips): what the rows do, in the order they render --
-/// Interactive, Settings, Theme, Detach, Quit, then Stop only while a build
-/// runs.
+/// Interactive, Settings, Theme, Detach, then Stop only while a build runs,
+/// then Quit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuChoice {
     /// Open the interactive provider picker -- the `I` binding's action.
@@ -156,11 +168,11 @@ pub enum MenuChoice {
     Theme,
     /// Detach -- the `d` binding's action.
     Detach,
-    /// Quit -- the `q` binding's action.
-    Quit,
     /// Open the stop dialog -- the Esc binding's action, so it joins only
     /// while a build runs, matching that binding's scope.
     StopBuild,
+    /// Quit -- the `q` binding's action.
+    Quit,
 }
 
 impl MenuChoice {
@@ -170,8 +182,8 @@ impl MenuChoice {
             MenuChoice::Settings => "Settings",
             MenuChoice::Theme => "Theme",
             MenuChoice::Detach => "Detach",
-            MenuChoice::Quit => "Quit",
             MenuChoice::StopBuild => "Stop",
+            MenuChoice::Quit => "Quit",
         }
     }
 
@@ -182,36 +194,61 @@ impl MenuChoice {
             MenuChoice::Settings => "open the settings overlay",
             MenuChoice::Theme => "pick the colour theme",
             MenuChoice::Detach => "leave the engine running",
-            MenuChoice::Quit => "stop the app",
             MenuChoice::StopBuild => "open the stop dialog",
+            MenuChoice::Quit => "stop the app",
         }
     }
 }
 
 /// The m menu's rows, top to bottom (Interactive first, so the default
 /// selection, `MenuState::selected = 0`, lands on it); the menu's selected row
-/// indexes this list. The stop entry is appended last and joins only while a
-/// build runs (`running`) -- it keeps its build-only scope even though the Esc binding
-/// covers planner and discovery runs too (T142.1) -- so the key handler's
-/// clamp and the renderer read one list.
+/// indexes this list. The stop entry joins only while a build runs (`running`)
+/// and sits directly above Quit -- it keeps its build-only scope even though
+/// the Esc binding covers planner and discovery runs too (T142.1) -- so the
+/// key handler's clamp and the renderer read one list.
 pub fn menu_entries(running: bool) -> Vec<MenuChoice> {
     let mut entries = vec![
         MenuChoice::Interactive,
         MenuChoice::Settings,
         MenuChoice::Theme,
         MenuChoice::Detach,
-        MenuChoice::Quit,
     ];
     if running {
         entries.push(MenuChoice::StopBuild);
     }
+    entries.push(MenuChoice::Quit);
     entries
 }
 
 /// The status shown while a soft stop is pending (the first `q` or the stop
-/// dialog's soft-stop choice, before the running task finishes): it names the
-/// two keys that act on the pending stop.
-pub const SOFT_STOP_PENDING: &str = "Soft stop requested -- the build stops after the current task and the app keeps running; press Esc to cancel the stop or q to cancel the current task now. [d] detach instead";
+/// dialog's soft-stop choice, before the running task finishes). It says only
+/// what is happening: the keys that act on the pending stop are clickable
+/// buttons in the button bar while the state lasts (SPEC section 14, T20.6),
+/// not instructions inside the message.
+pub const SOFT_STOP_PENDING: &str =
+    "Soft stop requested -- the build stops after the current task; the app keeps running.";
+
+/// The status shown while an engine restart lasts (the `r` key on a version
+/// mismatch, through the restart's soft-stop phase). It says only what is
+/// happening: the detach key is a clickable button in the button bar while
+/// the state lasts (SPEC section 14, T20.6), not an instruction inside the
+/// message. The restart's soft drain re-assigns it on every progress update
+/// (R20.8), so the engine's soft-stop progress text never replaces it.
+pub const RESTART_PENDING: &str = "Restarting the engine -- it finishes the current task first.";
+
+/// Which state's buttons the button bar shows while a stop-family state lasts
+/// (SPEC section 14, T20.6). `run.stopping` also covers the idle quit and the
+/// interrupt, whose messages carry no buttons, so the buttons need their own
+/// state field: it is set when the state starts and cleared when it ends,
+/// independent of the message (which `[x]` can hide while the state lasts).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopButtons {
+    /// A soft stop is pending: the bar shows `Esc resume` and `q interrupt`
+    /// (T27.2 dropped the `d detach` button; detach lives in the m menu).
+    SoftStop,
+    /// An engine restart is in flight: the bar shows `d detach`.
+    Restart,
+}
 
 /// Which modal the shared dialog input drives: the modals are the
 /// same input box -- same styling, same cursor and multi-line editing, same
@@ -228,11 +265,13 @@ pub enum DialogKind {
     Edit,
 }
 
-/// The model picker's state (T4.4): the picker and the settings row it was
-/// opened from, so a choice knows its draft key and `Custom` can open the
-/// inline editor on that row.
+/// The model picker's state: the picker and the role-dialog agent row it was
+/// opened from -- the role index into [`crate::agents::ROLES`] and the agent
+/// index within the role's list -- so a choice knows which entry of the
+/// dialog's list to draft, and `Custom` can open the dialog's own text buffer.
 pub(crate) struct ModelPickerState {
-    pub(crate) row: &'static Row,
+    pub(crate) role: usize,
+    pub(crate) agent: usize,
     pub(crate) picker: ModelPicker,
 }
 
@@ -307,6 +346,23 @@ pub struct RunState {
     /// A discovery round is running.
     pub discovering: bool,
     pub stopping: bool,
+    /// The button-bar buttons shown while a stop-family state lasts (SPEC
+    /// section 14, T20.6); `None` in every other state, including the idle
+    /// quit and the interrupt that `stopping` also covers.
+    pub stop_buttons: Option<StopButtons>,
+    /// The engine accepted this shell's soft stop, and it has not completed,
+    /// been cancelled or been replaced by an accepted NOW stop (R20.9). It
+    /// differs from `stopping`, which also covers the idle quit, interrupt
+    /// and restart: the soft-stop buttons show only while this flag is set.
+    pub soft_stop_pending: bool,
+    /// This shell holds a shutdown stream of its own (its `q` or interrupt
+    /// was accepted and has not completed, D22.1). Events and shutdown
+    /// progress arrive on separate streams with no ordering between them, so
+    /// a `SoftStopChanged` that ends the stop must not clear this shell's
+    /// message before its own `Complete` update arrives -- a focused message
+    /// frame would lose focus (`settle_focus`), which it does not today;
+    /// the `Complete` replaces the message anyway.
+    pub own_shutdown_stream: bool,
     /// The engine's active agent ("planner" during the plan stage, "builder" afterwards);
     /// announced by `AgentChanged` events and replayed with the recent events (T11.1).
     pub agent: String,
@@ -327,6 +383,8 @@ pub struct RunState {
     /// IDs of tasks appended since the last key press or build start; shown highlighted.
     pub(crate) new_tasks: Vec<String>,
     pub output: Pane,
+    /// Per-agent tabs for multi-agent execution.
+    pub tabs: Option<crate::tabs::AgentTabs>,
 }
 
 /// The session timer's clock (T42.1): the active session's start, the
@@ -425,32 +483,86 @@ pub struct LayoutCache {
     pub output_area: Cell<Rect>,
     /// The task list frame's rect at the last render; mouse hit-testing reads it.
     pub tasks_area: Cell<Rect>,
+    /// The task list's content rect at the last render (T18.2); a left click
+    /// inside it selects the row under the pointer, and a click on the
+    /// already selected row of an already focused list opens the task reader.
+    /// A collapsed frame records the zero rect, which contains no position,
+    /// so a click on its single line misses naturally.
+    pub task_rows: Cell<Rect>,
+    /// The first visible task index at the last render, after any wheel
+    /// scroll (T18.2); a row click maps its content row through this offset
+    /// to the task index.
+    pub task_offset: Cell<usize>,
+    /// The largest scroll below the follow view at the last render (T19.1):
+    /// how far a scroll bar click on the task list frame can jump past the
+    /// auto view.
+    pub task_below_max: Cell<usize>,
+    /// The agent output frame's scroll bar rect at the last render (T19.1);
+    /// a left click on it jumps the view proportionally without moving the
+    /// focus. The zero rect a bar-less render records -- content that fits,
+    /// a collapsed frame -- contains no position, so a click misses
+    /// naturally.
+    pub output_bar: Cell<Rect>,
+    /// The task list frame's scroll bar rect at the last render (T19.1); a
+    /// left click on it jumps the view proportionally without moving the
+    /// focus. The zero rect a bar-less render records contains no position,
+    /// so a click misses naturally.
+    pub task_bar: Cell<Rect>,
+    /// The message frame's rect at the last render (SPEC section 14, T20.1);
+    /// mouse hit-testing reads it. The zero rect a message-less render
+    /// records contains no position, so a click misses naturally.
+    pub message_area: Cell<Rect>,
+    /// The message frame's `[x]` button rect at the last render (SPEC
+    /// section 14, T20.2); a left click on it hides the message without
+    /// changing any other state. The zero rect a button-less render records
+    /// -- no message, or a frame too narrow to hold the button -- contains
+    /// no position, so a click misses naturally.
+    pub message_close: Cell<Rect>,
     /// The status bar's m menu chip rect at the last render (T133.1); a left
     /// click on it opens the m menu (the m key's action) and a click while
     /// the menu is open closes it. The zero rect a chip-less render records
-    /// -- a showing status message, a pair dropped for width -- contains no
-    /// real position, so a click misses naturally.
+    /// -- a pair dropped for width -- contains no real position, so a click
+    /// misses naturally.
     pub menu_chip: Cell<Rect>,
     /// The status bar's idle Enter chip rect at the last render (T134.1); a
     /// left click on it runs the Enter key's action through `enter_key` --
     /// it starts the build loop while pending tasks remain and runs a
     /// discovery round once the queue is complete. The zero rect a chip-less
-    /// render records -- a showing status message, a pair dropped for width,
-    /// a busy engine -- contains no real position, so a click misses
-    /// naturally.
+    /// render records -- a pair dropped for width, a busy engine -- contains
+    /// no real position, so a click misses naturally.
     pub enter_chip: Cell<Rect>,
     /// The status bar's running Esc stop chip rect at the last render
     /// (T134.1); a left click on it runs the Esc key's action while a build
     /// runs -- it opens the stop dialog. The zero rect a chip-less render
-    /// records -- a showing status message, a pair dropped for width, any
-    /// other engine state -- contains no real position, so a click misses
-    /// naturally.
+    /// records -- a pair dropped for width, any other engine state --
+    /// contains no real position, so a click misses naturally.
     pub stop_chip: Cell<Rect>,
+    /// The status bar's soft-stop Esc resume chip rect at the last render
+    /// (SPEC section 14, T20.6); a left click on it runs the Esc key's action
+    /// while a soft stop is pending -- it cancels the stop. The zero rect a
+    /// chipless render records -- any state but a pending soft stop -- contains
+    /// no real position, so a click misses naturally.
+    pub resume_chip: Cell<Rect>,
+    /// The status bar's soft-stop q interrupt chip rect at the last render
+    /// (SPEC section 14, T20.6); a left click on it runs the q key's action
+    /// while a soft stop is pending -- a second q interrupts the run. The zero
+    /// rect a chipless render records contains no real position, so a click
+    /// misses naturally.
+    pub interrupt_chip: Cell<Rect>,
+    /// The status bar's detach chip rect at the last render (SPEC section 14,
+    /// T20.6); a left click on it runs the d key's action while a soft stop is
+    /// pending or an engine restart is in flight -- it detaches the shell. The
+    /// zero rect a chipless render records contains no real position, so a
+    /// click misses naturally.
+    pub detach_chip: Cell<Rect>,
     /// The rail's rect at the last render.
     pub pipeline_area: Cell<Rect>,
     /// The whole screen's rect at the last render; the terminal modal sizes
     /// its first PTY from it.
     pub screen: Cell<Rect>,
+    /// The agent tabs' rects at the last render, for mouse hit-testing;
+    /// cleared on every output render so no stale rect survives.
+    pub tab_areas: std::cell::RefCell<Vec<(AgentSlot, Rect)>>,
 }
 
 /// The stop dialog's state (Esc pressed while a build runs, T46.1): its
@@ -586,12 +698,19 @@ pub struct App {
     /// to the task list while the engine is idle and the agent output while a run
     /// is active.
     pub focus: FrameFocus,
+    /// The frame the focus returns to when a focused message frame disappears
+    /// (SPEC section 14, T20.3): stored by `set_focus` on entering the message
+    /// frame and kept current by `sync_focus` across idle/busy flips;
+    /// `settle_focus` reads it.
+    pub message_return: FrameFocus,
     /// The scanned project facts behind the idle scenario.
     pub project_status: ProjectScan,
     pub engine_version: String,
     /// The engine's build differs from this shell's (set once, on attach).
     pub version_mismatch: bool,
-    /// A one-line message in the status bar (rejections, quit progress).
+    /// The transient status message (rejections, quit progress), shown in
+    /// the message frame below the task list while it is set (SPEC section
+    /// 14, T20.1); the button bar below keeps its buttons either way.
     pub status: Option<String>,
     /// Visual lines scrolled up from the bottom; 0 follows the live output.
     pub scroll: usize,
@@ -599,6 +718,11 @@ pub struct App {
     /// `task_cursor` is `None`, otherwise the view that keeps the cursor in sight;
     /// 0 follows.
     pub task_scroll: usize,
+    /// Task rows scrolled down past the follow view (T19.1): where a scroll
+    /// bar click on the task list frame jumps below the auto view, which the
+    /// wheel alone never reaches; 0 stays at or above it. At most one of
+    /// `task_scroll` and `task_below` is non-zero.
+    pub task_below: usize,
     /// The Tasks frame's selected row (T4.1), an index into `run.tasks`; `None`
     /// until the first j/k/Up/Down press in the focused Tasks frame. Until then
     /// the selection follows the first pending task.
@@ -618,7 +742,8 @@ pub struct App {
     pub menu: MenuState,
     /// The interactive provider picker's state.
     pub interactive: InteractivePickerState,
-    /// The embedded provider terminal, while its modal is open.
+    /// The embedded provider terminal, while a session exists -- maximized or
+    /// minimized (T13.1).
     pub(crate) terminal: Option<TerminalState>,
     /// The add-task / edit-task dialog's state.
     pub dialog: DialogState,
@@ -628,6 +753,8 @@ pub struct App {
     pub theme_modal: ThemeModal,
     /// The model picker's state while its modal is open (T4.4).
     pub(crate) model_picker: Option<ModelPickerState>,
+    /// The task reader popup's state (SPEC section 13, T18.1).
+    pub(crate) reader: ReaderState,
     /// The shell's tui-schema settings as the overlay renders them; refreshed by the
     /// driver after every load, reload and apply.
     pub tui: TuiSettings,
@@ -635,6 +762,10 @@ pub struct App {
     /// (seeded from the attach snapshot, updated by every `ConfigChanged`), which the
     /// overlay's rows and any run-mode display read from.
     pub settings: BTreeMap<String, SettingValue>,
+    /// Override sources for daemon settings: maps field keys to their source names.
+    pub daemon_overrides: BTreeMap<String, String>,
+    /// Override sources for tui settings: maps field keys to their source names.
+    pub tui_overrides: BTreeMap<String, String>,
     /// The engine-reported pipeline rail: seeded from the
     /// attach snapshot and updated by every `PipelineChanged`; rendered by the pipeline
     /// rail of T50.1.
@@ -643,6 +774,16 @@ pub struct App {
     /// attach snapshot and updated by every `ModelCatalogChanged`. Read by the model
     /// picker (T4.3); a provider without an entry has not been discovered.
     pub model_catalog: BTreeMap<String, ProviderCatalog>,
+    /// The selected non-default profile name, or `None` for the default profile.
+    pub profile: Option<String>,
+    /// Every profile name defined across the config files, sorted (T8.3): seeded
+    /// from the attach snapshot and updated by every `ProfilesChanged`. The
+    /// settings overlay's Profile row cycles through this list.
+    pub profiles: Vec<String>,
+    /// The mouse drag selection over the agent output (T23.1): the last
+    /// render's view and the stored selection. The `RefCell` interior
+    /// mutability is load-bearing -- `render` takes `&App`.
+    pub(crate) selection: std::cell::RefCell<crate::selection::SelectionState>,
 }
 
 impl App {
@@ -651,18 +792,23 @@ impl App {
             project: snapshot.project_dir,
             modals: ModalStack::new(),
             focus: FrameFocus::Tasks,
+            message_return: FrameFocus::Tasks,
             project_status: ProjectScan::default(),
             engine_version,
             version_mismatch: false,
             status: None,
             scroll: 0,
             task_scroll: 0,
+            task_below: 0,
             task_cursor: None,
             run: RunState {
                 phase: snapshot.phase,
                 planning: false,
                 discovering: false,
                 stopping: false,
+                stop_buttons: None,
+                soft_stop_pending: false,
+                own_shutdown_stream: false,
                 agent: AgentRole::Builder.as_str().into(),
                 provider: snapshot.provider.clone(),
                 model: snapshot.model.clone(),
@@ -674,6 +820,7 @@ impl App {
                 tasks: snapshot.tasks,
                 new_tasks: Vec::new(),
                 output: Pane::default(),
+                tabs: None,
             },
             clock: SessionClock::new(),
             layout: LayoutCache::default(),
@@ -699,14 +846,20 @@ impl App {
             overlay: SettingsOverlay::default(),
             theme_modal: ThemeModal::default(),
             model_picker: None,
+            reader: ReaderState::default(),
             tui: TuiSettings::default(),
             settings: snapshot.settings,
+            daemon_overrides: snapshot.overrides.clone(),
+            tui_overrides: BTreeMap::new(),
             pipeline: snapshot.pipeline,
             model_catalog: snapshot
                 .model_catalog
                 .into_iter()
                 .map(|catalog| (catalog.provider.clone(), catalog))
                 .collect(),
+            profile: snapshot.profile.clone(),
+            profiles: snapshot.profiles.clone(),
+            selection: std::cell::RefCell::new(crate::selection::SelectionState::default()),
         };
         for event in snapshot.recent {
             app.apply(event);
@@ -716,6 +869,18 @@ impl App {
         app.run.new_tasks.clear();
         app.run.planning = snapshot.planning;
         app.run.discovering = snapshot.discovering;
+        // The snapshot's stop state wins over the replayed events (D22.1): a
+        // replayed `SoftStopChanged` may disagree with it, and a replayed
+        // `PlanningChanged { planning: false }` may have cleared the message
+        // a pending soft stop puts back. Resetting first also lets
+        // `soft_stop_changed`'s own guards see a clean state.
+        app.run.stopping = false;
+        app.run.soft_stop_pending = false;
+        app.run.stop_buttons = None;
+        if app.status.as_deref() == Some(SOFT_STOP_PENDING) {
+            app.status = None;
+        }
+        app.soft_stop_changed(snapshot.soft_stop_pending);
         // A replayed `AgentChanged` already anchored the timer to the engine's
         // session start, so a shell attaching mid-run shows the true elapsed
         // time; only an unanchored busy attach counts from here (T42.1). An
@@ -729,13 +894,116 @@ impl App {
             app.clock.session_start.get_or_insert(now);
             app.clock.overall_start.get_or_insert(now);
         }
+        // After replaying recent events, restore the snapshot's profile state to
+        // ensure an older replayed event does not override the current one.
+        app.profile = snapshot.profile.clone();
+        app.profiles = snapshot.profiles.clone();
         app.focus = app.state_focus();
         app
+    }
+
+    /// Returns the override source for a setting key in a given schema, if any.
+    pub fn override_source(&self, schema: crate::overlay::Schema, key: &str) -> Option<&str> {
+        match schema {
+            crate::overlay::Schema::Daemon => self.daemon_overrides.get(key).map(|s| s.as_str()),
+            crate::overlay::Schema::Tui => self.tui_overrides.get(key).map(|s| s.as_str()),
+        }
+    }
+
+    /// Sets the override map for a schema, dropping any drafts for keys that
+    /// have just become overridden and closing any open editors on those rows.
+    pub fn set_overrides(&mut self, schema: crate::overlay::Schema, map: BTreeMap<String, String>) {
+        let old_map = match schema {
+            crate::overlay::Schema::Daemon => std::mem::replace(&mut self.daemon_overrides, map),
+            crate::overlay::Schema::Tui => std::mem::replace(&mut self.tui_overrides, map),
+        };
+
+        let new_map = match schema {
+            crate::overlay::Schema::Daemon => &self.daemon_overrides,
+            crate::overlay::Schema::Tui => &self.tui_overrides,
+        };
+        // A newly overridden provider also drops its role's drafted model, and
+        // a newly overridden model drops the provider draft, so a locked key
+        // never saves half of a pair the dialog drafted together.
+        for key in new_map.keys().filter(|key| !old_map.contains_key(*key)) {
+            if let Some(role) = key.strip_suffix("_provider") {
+                self.overlay.drafts.remove(&format!("{role}_model"));
+            }
+            if let Some(role) = key.strip_suffix("_model") {
+                self.overlay.drafts.remove(&format!("{role}_provider"));
+            }
+        }
+        self.overlay.lock_fields(new_map);
+        // Close the dialog's custom-model buffer if its row became read-only.
+        if let Some(dialog) = self.overlay.role_dialog.as_mut()
+            && dialog.custom.is_some()
+            && crate::agents::agent_override_source(new_map, dialog.role, dialog.focus).is_some()
+        {
+            dialog.custom = None;
+            dialog.status = None;
+        }
     }
 
     /// Compares the engine's reported build version with this shell's own.
     pub fn check_version(&mut self, shell_version: &str) {
         self.version_mismatch = self.engine_version != shell_version;
+    }
+
+    /// Moves the frame focus to `frame` (SPEC section 14, T20.3): entering the
+    /// message frame from another frame stores the current focus in
+    /// [`App::message_return`], so [`App::settle_focus`] can return it when the
+    /// message frame disappears. New messages never come through here --
+    /// assigning `status` takes no focus.
+    pub(crate) fn set_focus(&mut self, frame: FrameFocus) {
+        if frame == FrameFocus::Message && self.focus != FrameFocus::Message {
+            self.message_return = self.focus;
+        }
+        self.focus = frame;
+    }
+
+    /// Reconciles the focus with the message frame's visibility (SPEC section
+    /// 14, T20.3): when the message frame holds the focus but no message is set
+    /// any more, the focus returns to the frame it came from. `status` is
+    /// assigned directly in many places, so instead of a setter this runs at
+    /// the end of every input dispatch (`on_key`, `on_mouse`, `apply`) and
+    /// before every draw in the event loop, which covers the async writers.
+    pub fn settle_focus(&mut self) {
+        if self.focus == FrameFocus::Message && self.status.is_none() {
+            self.focus = self.message_return;
+        }
+    }
+
+    /// Applies a `SoftStopChanged` event (D22.1): the engine's pending soft
+    /// stop becomes visible to this shell -- a shell that attached during the
+    /// stop, or a second shell while another requested it -- and clears when
+    /// the stop is cancelled or completes, even without this shell's own
+    /// shutdown stream. Two guards keep the states that already drive
+    /// themselves exactly as they are:
+    ///
+    /// 1. The shell that requested the stop already set its own state, so
+    ///    its own event changes nothing -- and does not re-show a message
+    ///    hidden with `[x]`.
+    /// 2. A shell in its own NOW interrupt, idle quit or restart (`stopping`
+    ///    without a pending soft stop) ignores late events: they must not
+    ///    alter a state its own shutdown stream drives.
+    pub fn soft_stop_changed(&mut self, pending: bool) {
+        if pending == self.run.soft_stop_pending {
+            return;
+        }
+        if self.run.stopping && !self.run.soft_stop_pending {
+            return;
+        }
+        self.run.stopping = pending;
+        self.run.soft_stop_pending = pending;
+        self.run.stop_buttons = pending.then_some(StopButtons::SoftStop);
+        if pending {
+            self.status = Some(SOFT_STOP_PENDING.into());
+        } else if self.status.as_deref() == Some(SOFT_STOP_PENDING) && !self.run.own_shutdown_stream
+        {
+            // No shutdown stream of this shell's own is coming to replace
+            // the message, so the event clears it (D22.1).
+            self.status = None;
+        }
     }
 
     /// A shell-side notice line in the main pane (e.g. a config reload warning).
@@ -925,11 +1193,17 @@ impl App {
     }
 
     /// Opens interactive mode: the `I` key, the m menu's Interactive entry
-    /// and the status bar's `I` chip all call it. It opens the provider
+    /// and the status bar's `I` chip all call it. While a session is
+    /// minimized (T13.1) it restores that session instead of opening the
+    /// picker, so no second session starts; otherwise it opens the provider
     /// picker, reading each provider's availability from the search path
     /// once; a refused push (another modal already open) is a no-op. Choosing
     /// a provider opens its terminal.
     pub(crate) fn open_interactive(&mut self) {
+        if self.terminal_minimized() {
+            self.restore_terminal();
+            return;
+        }
         if !self.modals.push(Modal::InteractivePicker) {
             return;
         }
@@ -973,14 +1247,16 @@ impl App {
         self.overlay.discard();
     }
 
-    /// Opens the model picker for `provider` over the settings overlay, on
-    /// `row` with `current` as its value (T4.4). A refused push leaves the
-    /// state untouched. Returns `DiscoverModels` when the provider's catalog is
-    /// absent, not discovered or failed (T8.1), so the open picker fills in from
-    /// the catalog events; a `Ready` or `Pending` catalog needs no request.
+    /// Opens the model picker for `provider` over the role dialog (or the
+    /// settings overlay), on the role's agent `agent` with `current` as its
+    /// model (SPEC section 8). A refused push leaves the state untouched.
+    /// Returns `DiscoverModels` when the provider's catalog is absent, not
+    /// discovered or failed, so the open picker fills in from the catalog
+    /// events; a `Ready` or `Pending` catalog needs no request.
     pub(crate) fn open_model_picker(
         &mut self,
-        row: &'static Row,
+        role: usize,
+        agent: usize,
         provider: &str,
         current: &str,
     ) -> Action {
@@ -988,7 +1264,8 @@ impl App {
             return Action::None;
         }
         self.model_picker = Some(ModelPickerState {
-            row,
+            role,
+            agent,
             picker: ModelPicker::new(provider, current),
         });
         match self.model_catalog.get(provider).map(|c| c.status) {
@@ -999,11 +1276,15 @@ impl App {
         }
     }
 
-    /// Applies one picker outcome (T4.4): a choice drafts the row, `Custom`
-    /// closes the picker and opens the inline editor, `Close` just closes.
+    /// Applies one picker outcome: a choice drafts the agent's model through
+    /// the dialog's shared list write, `Custom` opens the dialog's own
+    /// custom-model buffer, `Close` just closes.
     ///
-    /// A choice edits only the overlay draft (T4.5): nothing is applied until
-    /// the close dialog saves, which is also why Esc has nothing to restore.
+    /// A choice edits only the overlay draft: nothing is applied until the
+    /// close dialog saves, which is also why Esc has nothing to restore. The
+    /// override and the index bounds are rechecked here because both can
+    /// change while the picker is open (an override arriving live, a config
+    /// reload shrinking the list).
     pub(crate) fn finish_model_picker(&mut self, outcome: PickerOutcome) -> Action {
         if matches!(outcome, PickerOutcome::Stay) {
             return Action::None;
@@ -1012,17 +1293,52 @@ impl App {
         let Some(state) = self.model_picker.take() else {
             return Action::None;
         };
+        let agents = crate::agents::role_agents(&self.overlay, state.role);
+        // A config reload can shrink the list while the picker is open.
+        if state.agent >= agents.len() {
+            return Action::None;
+        }
+        // An override can appear while the picker is open: the row is read-only.
+        if crate::agents::agent_override_source(&self.daemon_overrides, state.role, state.agent)
+            .is_some()
+        {
+            return Action::None;
+        }
         match outcome {
             PickerOutcome::Stay | PickerOutcome::Close => {}
             PickerOutcome::Choose(value) => {
-                self.overlay
-                    .drafts
-                    .insert(state.row.key.into(), SettingValue::Str(value));
+                let mut agents = agents;
+                let provider = agents[state.agent].provider.clone();
+                // A choice that would duplicate another agent's pair is
+                // refused with a message on the dialog's status line, the
+                // value unchanged (SPEC section 8).
+                if crate::agents::duplicates_another(&agents, state.agent, &provider, &value) {
+                    if let Some(dialog) = self.overlay.role_dialog.as_mut() {
+                        dialog.status = Some(crate::agents::duplicate_message(&provider, &value));
+                    }
+                    return Action::None;
+                }
+                agents[state.agent].model = value;
+                crate::agents::write_role_agents(
+                    &mut self.overlay,
+                    &self.daemon_overrides,
+                    state.role,
+                    &agents,
+                    state.agent == 0,
+                );
                 self.overlay.status = None;
+                if let Some(dialog) = self.overlay.role_dialog.as_mut() {
+                    dialog.status = None;
+                }
             }
             PickerOutcome::Custom => {
-                let current = SettingValue::Str(state.picker.current().to_owned());
-                self.overlay.open_editor(state.row, Some(current));
+                // The dialog's own text buffer, prefilled with the current
+                // value; the overlay's inline editor cannot serve a list entry.
+                if let Some(dialog) = self.overlay.role_dialog.as_mut() {
+                    dialog.focus = state.agent;
+                    dialog.custom = Some(state.picker.current().to_owned());
+                    dialog.status = Some("Custom model -- Enter commits, Esc cancels".to_string());
+                }
             }
         }
         Action::None
@@ -1032,10 +1348,11 @@ impl App {
     /// edits drafts, not the live settings), otherwise the engine-reported readout
     /// for daemon fields and the shell's tui mirror for tui fields (`truecolor` as
     /// its auto/on/off choice).
-    pub(crate) fn setting_value(&self, entry: Entry<&'static Row>) -> Option<SettingValue> {
+    pub(crate) fn setting_value(&self, entry: Entry<Row>) -> Option<SettingValue> {
         let Entry::Row(row) = entry else {
             return None;
         };
+
         if let Some(draft) = self.overlay.drafts.get(row.key) {
             return Some(draft_display(row.key, draft));
         }

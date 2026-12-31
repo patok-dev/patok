@@ -19,6 +19,7 @@ use crate::pipeline::add_task::AddTaskPipeline;
 use crate::pipeline::build::BuildPipeline;
 use crate::pipeline::discovery::DiscoveryPipeline;
 use crate::pipeline::queue_creation::{QueueCreation, QueueCreationPipeline};
+use crate::step::agent_run::AgentPrompt;
 
 /// One engine-owning unit of work: the kind says which one runs, and the
 /// context holds the settings snapshot and cancel token it runs on. The
@@ -53,9 +54,11 @@ pub(crate) enum SessionKind {
     /// The build session loop, starting with the task `start_build` already
     /// announced.
     Build { first: Task },
-    /// One planner session appending tasks for the request.
+    /// One planner session appending tasks for the request. `prompt` (T12.1)
+    /// is the built prompt bundle the command announced with, carried through
+    /// so the step runs with exactly the announced prompt.
     AddTasks {
-        request: String,
+        prompt: AgentPrompt,
         before: String,
         start: Instant,
     },
@@ -87,15 +90,13 @@ impl Session {
         };
 
         match kind {
-            SessionKind::Build { first } => Self::run_build(&ctx, first).await,
+            SessionKind::Build { first } => Self::run_build(ctx, first).await,
             SessionKind::AddTasks {
-                request,
+                prompt,
                 before,
                 start,
             } => {
-                AddTaskPipeline::new(&ctx)
-                    .run(&request, &before, start)
-                    .await;
+                AddTaskPipeline::new(&ctx).run(prompt, &before, start).await;
                 ctx.planning_ended();
             }
             SessionKind::QueueCreation {
@@ -127,8 +128,8 @@ impl Session {
     /// Pauses: the inter-task pause runs before every task after the first, the inter-cycle
     /// pause before each scheduled discovery round, and the agent pause before every agent
     /// after the first of a task (in `run_stage`).
-    async fn run_build(ctx: &SessionContext, first: Task) {
-        if Self::run_task(ctx, first).await != TaskOutcome::Done {
+    async fn run_build(mut ctx: SessionContext, first: Task) {
+        if Self::run_task(&ctx, first).await != TaskOutcome::Done {
             ctx.build_ended();
             return;
         }
@@ -142,10 +143,15 @@ impl Session {
                 if ctx.stop_pending() {
                     break;
                 }
-                let Some(task) = Self::begin_next_task(ctx) else {
+
+                // Apply a profile switch at the task boundary: the task used
+                // for the groupwise check is the one that runs (T15.2).
+                let Some(task) = ctx.next_pending() else {
                     break;
                 };
-                if Self::run_task(ctx, task).await != TaskOutcome::Done {
+                ctx.apply_profile_switch(Some(&task));
+                ctx.begin_task(&task);
+                if Self::run_task(&ctx, task).await != TaskOutcome::Done {
                     ctx.build_ended();
                     return;
                 }
@@ -163,7 +169,12 @@ impl Session {
             if ctx.stop_pending() {
                 break;
             }
-            match Self::run_scheduled_discovery(ctx).await {
+
+            // Apply a profile switch before the scheduled discovery round:
+            // the queue is empty, so the group is over (T15.2).
+            ctx.apply_profile_switch(None);
+
+            match Self::run_scheduled_discovery(&ctx).await {
                 Some(added) if added > 0 => {} // the round filled the queue: keep going
                 _ => break,
             }
@@ -171,19 +182,10 @@ impl Session {
         ctx.build_ended();
     }
 
-    /// Picks the first pending task, marks it current and announces it; `None`
-    /// when none remain (a task added externally mid-session is picked up here
-    /// like any other).
-    fn begin_next_task(ctx: &SessionContext) -> Option<Task> {
-        let task = ctx.next_pending()?;
-        ctx.begin_task(&task);
-        Some(task)
-    }
-
     /// Runs one task's build session: [`BuildPipeline`] owns the task's
     /// per-task build flow -- the research, plan, build, review and commit
     /// steps, their order, every tile update, the progress token and the
-    /// batch-review group wiring -- on the session's settings snapshot in
+    /// groupwise-review group wiring -- on the session's settings snapshot in
     /// the context. This ends the task through the context's
     /// `finish_task`, which emits `TaskFinished` with the outcome; the
     /// session-level loop decides what happens next.
@@ -208,15 +210,16 @@ impl Session {
     }
 
     /// One discovery round: [`DiscoveryPipeline`] owns the round's
-    /// flow -- the discovery agent session and, when it completed, the
-    /// post-session append validation -- on the session's settings
-    /// snapshot in the context. `before` is the task file as it was before
-    /// the round, with the task-file lock free for the round's whole
-    /// duration (T77.1). Returns how many tasks the round appended once it
-    /// completes, or `None` when it did not run to completion (error,
-    /// cancelled or failed); only completed rounds move the schedule. A
-    /// round whose session completed but was rejected still counts as
-    /// completed, with zero tasks appended, so the schedule records it.
+    /// flow -- the discovery agent session and the post-session append
+    /// validation, which runs on every exit, completed or not -- on the
+    /// session's settings snapshot in the context. `before` is the task
+    /// file as it was before the round, with the task-file lock free for
+    /// the round's whole duration (T77.1). Returns how many tasks the
+    /// round appended once it completes, or `None` when it did not run to
+    /// completion (error, cancelled or failed); only completed rounds move
+    /// the schedule. A round whose session completed but was rejected still
+    /// counts as completed, with zero tasks appended, so the schedule
+    /// records it.
     async fn run_discovery_round(ctx: &SessionContext, before: &str) -> Option<usize> {
         let added = DiscoveryPipeline::new(ctx).run(before).await;
         ctx.discovery_ended(added);

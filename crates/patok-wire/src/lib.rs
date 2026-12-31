@@ -21,15 +21,16 @@
 //! oneof field, and one line in the list below -- nothing else on the wire.
 
 use patok_config::{
-    AcceptPolicy as CoreAcceptPolicy, EnumSpelling, RunMode as CoreRunMode, SettingValue,
+    AcceptPolicy as CoreAcceptPolicy, AgentEntry, EnumSpelling, RunMode as CoreRunMode,
+    SettingValue,
 };
 use patok_core::event::{CatalogModel, ModelCatalogStatus, ProviderCatalog};
 use patok_proto::command_request;
 use patok_proto::settings_change::Change;
 use patok_proto::{
-    AcceptPolicy, CatalogModel as ProtoCatalogModel, DiscoverModels,
-    ModelCatalogStatus as ProtoModelCatalogStatus, Provider, ProviderModelCatalog, Role, RoleModel,
-    RoleProvider, RunMode,
+    AcceptPolicy, CatalogModel as ProtoCatalogModel, DiscoverModels, ExtraAgentEntry,
+    ModelCatalogStatus as ProtoModelCatalogStatus, Provider, ProviderModelCatalog, Role,
+    RoleExtraAgents, RoleModel, RoleProvider, RunMode,
 };
 use patok_providers::ProviderName;
 
@@ -182,6 +183,18 @@ macro_rules! wire_from_proto {
                 format!("{}_provider", role_name(of(role.role))),
                 $str(provider_name(of(role.provider))),
             ),
+            Change::RoleExtraAgents(agents) => {
+                let role_name = role_name(of(agents.role));
+                let agents_list: Vec<AgentEntry> = agents
+                    .agents
+                    .iter()
+                    .map(|a| AgentEntry {
+                        provider: provider_name(of(a.provider)).to_string(),
+                        model: a.model.clone(),
+                    })
+                    .collect();
+                (format!("{}_extra_agents", role_name), SettingValue::Agents(agents_list))
+            }
             $($acc)*
         }
     };
@@ -255,7 +268,7 @@ macro_rules! wire_from_proto {
             $($rest)*
         }
     };
-    // The per-role entries carry no per-entry data: the two arms above cover them.
+    // The per-role entries carry no per-entry data: the arms above cover them.
     (
         $str:ident, $change:ident, arms [$($acc:tt)*]
         [role_model $k:literal] $($rest:tt)*
@@ -265,6 +278,12 @@ macro_rules! wire_from_proto {
     (
         $str:ident, $change:ident, arms [$($acc:tt)*]
         [role_provider $k:literal] $($rest:tt)*
+    ) => {
+        wire_from_proto! { $str, $change, arms [$($acc)*] $($rest)* }
+    };
+    (
+        $str:ident, $change:ident, arms [$($acc:tt)*]
+        [role_agents $k:literal] $($rest:tt)*
     ) => {
         wire_from_proto! { $str, $change, arms [$($acc)*] $($rest)* }
     };
@@ -396,16 +415,53 @@ macro_rules! wire_to_proto {
             $($rest)*
         }
     };
+    (
+        $field:ident, $value:ident, $boolean:ident, $uint:ident, $string:ident, $wrong:ident,
+        arms [$($acc:tt)*]
+        [role_agents $k:literal] $($rest:tt)*
+    ) => {
+        wire_to_proto! {
+            $field, $value, $boolean, $uint, $string, $wrong,
+            arms [$($acc)*
+                $k => {
+                    // Extract the role name from the field name by removing "_extra_agents" suffix
+                    let role_str = &$field[..$field.len() - 13];
+                    let agents = match $value {
+                        SettingValue::Agents(list) => list,
+                        _ => return $wrong("a list of agents"),
+                    };
+                    let mut proto_agents = Vec::with_capacity(agents.len());
+                    for a in agents {
+                        match provider_of(&a.provider) {
+                            Ok(provider) => {
+                                proto_agents.push(ExtraAgentEntry {
+                                    provider: provider.into(),
+                                    model: a.model,
+                                });
+                            }
+                            Err(_) => return $wrong("a valid provider"),
+                        }
+                    }
+                    let role = role_of(role_str)?;
+                    Change::RoleExtraAgents(RoleExtraAgents {
+                        role: role as i32,
+                        agents: proto_agents,
+                    })
+                },
+            ]
+            $($rest)*
+        }
+    };
 }
 
 /// The settings-change wire table: the one key-to-case list both directions are
 /// generated from. The `registered` entries are exactly the core registry's
 /// single-value keys, so the shell can commit every one of them; the
 /// `unregistered` section lists the proto cases that deliberately name keys
-/// outside the registry (the orchestrator seats' settings), which map in
-/// `from_proto` -- the persist layer then rejects them with the same "unknown
-/// daemon setting" error as any other unrecognized field -- but stay rejected by
-/// `to_proto`, since the overlay has no row to submit them from.
+/// outside the registry (the orchestrator seat, one of the unregistered roles),
+/// which maps in `from_proto` -- the persist layer then rejects it with the same
+/// "unknown daemon setting" error as any other unrecognized field -- but stays
+/// rejected by `to_proto`, since the overlay has no row to submit it from.
 macro_rules! daemon_wire_table {
     (
         registered { $($reg:tt)* }
@@ -465,22 +521,30 @@ daemon_wire_table! {
         [role_model "builder_model"]
         [role_model "reviewer_model"]
         [role_model "discovery_model"]
-        [role_model "orchestrator_model"]
         [role_provider "research_provider"]
         [role_provider "planner_provider"]
         [role_provider "builder_provider"]
         [role_provider "reviewer_provider"]
         [role_provider "discovery_provider"]
-        [role_provider "orchestrator_provider"]
+        // Per-role extra agents (SPEC section 2).
+        [role_agents "research_extra_agents"]
+        [role_agents "planner_extra_agents"]
+        [role_agents "builder_extra_agents"]
+        [role_agents "reviewer_extra_agents"]
+        [role_agents "discovery_extra_agents"]
         // Run modes and pipeline flow (proto section 3.5).
         [run_mode "run_mode" RunMode]
         [bool "skip_research_for_simple" SkipResearchForSimple]
         [bool "skip_review_for_simple" SkipReviewForSimple]
         [uint "review_confidence_threshold" ReviewConfidenceThreshold]
-        [bool "batch_review" BatchReview]
+        [bool "groupwise_research" GroupwiseResearch]
+        [bool "groupwise_plan" GroupwisePlan]
+        [bool "groupwise_review" GroupwiseReview]
         [bool "review_in_loop" ReviewInLoop]
         [uint "review_multipass_threshold" ReviewMultipassThreshold]
         [float "confidence_threshold" ConfidenceThreshold]
+        [text "review_task_severity" ReviewTaskSeverity]
+        [uint "review_fix_rounds" ReviewFixRounds]
         [bool "plan_enabled" PlanEnabled]
         [uint "discovery_cooldown_secs" DiscoveryCooldownSecs]
         [uint "discovery_cooldown_cap_secs" DiscoveryCooldownCapSecs]
@@ -507,6 +571,8 @@ daemon_wire_table! {
         // The orchestrator seats' settings: proto cases whose keys are deliberately
         // outside the core registry; `from_proto` maps them so the persist layer
         // rejects them uniformly, `to_proto` keeps rejecting the submit.
+        [role_provider "orchestrator_provider"]
+        [role_model "orchestrator_model"]
         [uint "orchestrator_max_iterations" OrchestratorMaxIterations]
         [accept_policy "orchestrator_accept_policy" OrchestratorAcceptPolicy]
     }
@@ -586,6 +652,58 @@ pub fn discover_models_to_proto(provider: &str) -> command_request::Action {
 /// Unknown slugs pass through: rejecting them is the engine's job.
 pub fn discover_models_from_proto(command: &DiscoverModels) -> &str {
     command.provider.trim()
+}
+
+use patok_proto::{ProfileCommand, RenameProfile};
+
+/// The `ProfileCommand` for the given action, the shell direction.
+pub fn profile_to_proto(
+    action: patok_core::settings::ProfileAction,
+) -> Option<command_request::Action> {
+    use patok_core::settings::ProfileAction::*;
+    match action {
+        Select(profile) => Some(command_request::Action::Profile(ProfileCommand {
+            action: Some(patok_proto::profile_command::Action::Select(
+                profile.unwrap_or_default(),
+            )),
+        })),
+        Add(name) => Some(command_request::Action::Profile(ProfileCommand {
+            action: Some(patok_proto::profile_command::Action::Add(name)),
+        })),
+        Rename { from, to } => Some(command_request::Action::Profile(ProfileCommand {
+            action: Some(patok_proto::profile_command::Action::Rename(
+                RenameProfile { from, to },
+            )),
+        })),
+        Delete(name) => Some(command_request::Action::Profile(ProfileCommand {
+            action: Some(patok_proto::profile_command::Action::Delete(name)),
+        })),
+    }
+}
+
+/// The `ProfileAction` a `ProfileCommand` carries, the engine direction.
+/// Returns `None` for an empty oneof (no action set).
+pub fn profile_from_proto(command: &ProfileCommand) -> Option<patok_core::settings::ProfileAction> {
+    use patok_core::settings::ProfileAction::*;
+    match &command.action {
+        Some(patok_proto::profile_command::Action::Select(s)) => {
+            let name = s.trim().to_string();
+            Some(Select(
+                if name.is_empty() || name.eq_ignore_ascii_case("default") {
+                    None
+                } else {
+                    Some(name)
+                },
+            ))
+        }
+        Some(patok_proto::profile_command::Action::Add(s)) => Some(Add(s.trim().to_string())),
+        Some(patok_proto::profile_command::Action::Rename(r)) => Some(Rename {
+            from: r.from.trim().to_string(),
+            to: r.to.trim().to_string(),
+        }),
+        Some(patok_proto::profile_command::Action::Delete(s)) => Some(Delete(s.trim().to_string())),
+        None => None,
+    }
 }
 
 #[cfg(test)]
@@ -673,6 +791,78 @@ mod tests {
             assert_eq!(discover_models_from_proto(&command), slug);
         }
     }
+
+    #[test]
+    fn profile_command_round_trips_the_wire() {
+        use patok_core::settings::ProfileAction::*;
+
+        // Select with a profile name
+        let action = Select(Some("alpha".to_string()));
+        let wire = profile_to_proto(action.clone()).unwrap();
+        let request = CommandRequest { action: Some(wire) };
+        let decoded = CommandRequest::decode(request.encode_to_vec().as_slice()).unwrap();
+        let Some(command_request::Action::Profile(command)) = decoded.action else {
+            panic!("not a Profile action");
+        };
+        let from_proto = profile_from_proto(&command).unwrap();
+        assert_eq!(action, from_proto);
+
+        // Select with default (None)
+        let action = Select(None);
+        let wire = profile_to_proto(action.clone()).unwrap();
+        let request = CommandRequest { action: Some(wire) };
+        let decoded = CommandRequest::decode(request.encode_to_vec().as_slice()).unwrap();
+        let Some(command_request::Action::Profile(command)) = decoded.action else {
+            panic!("not a Profile action");
+        };
+        let from_proto = profile_from_proto(&command).unwrap();
+        // Select(None) becomes Select(Some("")) in proto, which becomes Select(None) when parsed back
+        match (action, from_proto) {
+            (Select(None), Select(None)) => {}
+            _ => panic!("Select(None) did not round-trip correctly"),
+        }
+
+        // Add
+        let action = Add("beta".to_string());
+        let wire = profile_to_proto(action.clone()).unwrap();
+        let request = CommandRequest { action: Some(wire) };
+        let decoded = CommandRequest::decode(request.encode_to_vec().as_slice()).unwrap();
+        let Some(command_request::Action::Profile(command)) = decoded.action else {
+            panic!("not a Profile action");
+        };
+        let from_proto = profile_from_proto(&command).unwrap();
+        assert_eq!(action, from_proto);
+
+        // Rename
+        let action = Rename {
+            from: "old".to_string(),
+            to: "new".to_string(),
+        };
+        let wire = profile_to_proto(action.clone()).unwrap();
+        let request = CommandRequest { action: Some(wire) };
+        let decoded = CommandRequest::decode(request.encode_to_vec().as_slice()).unwrap();
+        let Some(command_request::Action::Profile(command)) = decoded.action else {
+            panic!("not a Profile action");
+        };
+        let from_proto = profile_from_proto(&command).unwrap();
+        assert_eq!(action, from_proto);
+
+        // Delete
+        let action = Delete("gamma".to_string());
+        let wire = profile_to_proto(action.clone()).unwrap();
+        let request = CommandRequest { action: Some(wire) };
+        let decoded = CommandRequest::decode(request.encode_to_vec().as_slice()).unwrap();
+        let Some(command_request::Action::Profile(command)) = decoded.action else {
+            panic!("not a Profile action");
+        };
+        let from_proto = profile_from_proto(&command).unwrap();
+        assert_eq!(action, from_proto);
+
+        // Empty oneof returns None
+        let command = ProfileCommand { action: None };
+        assert!(profile_from_proto(&command).is_none());
+    }
+
     use patok_proto::{RoleModel, RoleProvider};
 
     fn maps_to(change: Change, key: &str, value: SettingValue) {
@@ -740,7 +930,12 @@ mod tests {
             "review_confidence_threshold",
             uint(5),
         );
-        maps_to(Change::BatchReview(false), "batch_review", bool(false));
+        maps_to(
+            Change::GroupwiseReview(false),
+            "groupwise_review",
+            bool(false),
+        );
+        maps_to(Change::GroupwisePlan(false), "groupwise_plan", bool(false));
         maps_to(
             Change::OrchestratorMaxIterations(3),
             "orchestrator_max_iterations",
@@ -762,6 +957,12 @@ mod tests {
             "confidence_threshold",
             SettingValue::Float(0.5),
         );
+        maps_to(
+            Change::ReviewTaskSeverity("low".into()),
+            "review_task_severity",
+            string("low"),
+        );
+        maps_to(Change::ReviewFixRounds(3), "review_fix_rounds", uint(3));
         maps_to(
             Change::AutoPushEnabled(true),
             "auto_push_enabled",
@@ -870,7 +1071,8 @@ mod tests {
                 Change::SkipResearchForSimple(true),
             ),
             ("skip_review_for_simple", Change::SkipReviewForSimple(true)),
-            ("batch_review", Change::BatchReview(false)),
+            ("groupwise_review", Change::GroupwiseReview(false)),
+            ("groupwise_plan", Change::GroupwisePlan(false)),
             ("review_in_loop", Change::ReviewInLoop(true)),
             ("adaptive_pauses", Change::AdaptivePauses(false)),
             ("auto_push_enabled", Change::AutoPushEnabled(true)),
@@ -938,7 +1140,9 @@ mod tests {
             Change::PlanEnabled(v)
             | Change::SkipResearchForSimple(v)
             | Change::SkipReviewForSimple(v)
-            | Change::BatchReview(v)
+            | Change::GroupwiseResearch(v)
+            | Change::GroupwisePlan(v)
+            | Change::GroupwiseReview(v)
             | Change::ReviewInLoop(v)
             | Change::AdaptivePauses(v)
             | Change::AutoPushEnabled(v) => *v,

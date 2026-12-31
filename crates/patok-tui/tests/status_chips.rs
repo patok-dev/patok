@@ -14,12 +14,12 @@ use std::collections::BTreeMap;
 
 use crossterm::event::{KeyCode, MouseButton, MouseEventKind};
 use patok_core::event::{EngineEvent, Phase};
-use patok_tui::{Action, App, SOFT_STOP_PENDING, button_text};
+use patok_tui::{Action, App, SOFT_STOP_PENDING, StopButtons, button_text};
 
 use support::{draw, draw_buffer_of, mouse, press};
 
-const TASKS: &str = "## Phase 1\n- [ ] T1.1: scaffold the workspace\n";
-const COMPLETE_TASKS: &str = "## Phase 1\n- [x] T1.1: scaffold the workspace\n";
+const TASKS: &str = "## Group 1\n- [ ] T1.1: scaffold the workspace\n";
+const COMPLETE_TASKS: &str = "## Group 1\n- [x] T1.1: scaffold the workspace\n";
 
 fn app_with(tasks: &str) -> App {
     support::app(tasks, "claude", BTreeMap::new(), Some(true))
@@ -101,11 +101,12 @@ fn the_run_discovery_chip_click_runs_discovery() {
 }
 
 /// The running Esc chip's click runs the Esc key's action: it opens the stop
-/// dialog with the first choice selected and the status line cleared --
-/// exactly the state the Esc press leaves.
+/// dialog with the first choice selected -- exactly the state the Esc press
+/// leaves -- and a preset message survives both (SPEC section 14, T20.5).
 #[test]
 fn the_esc_stop_chip_click_opens_the_stop_dialog() {
     let mut app = running_app();
+    app.status = Some("A short notice.".into());
     draw(&app, 80, 14);
     let chip = app.layout.stop_chip.get();
     assert_eq!(chip, ratatui::layout::Rect::new(54, 13, 14, 1));
@@ -113,12 +114,13 @@ fn the_esc_stop_chip_click_opens_the_stop_dialog() {
     assert_eq!(click(&mut app, chip.x + 1, chip.y), Action::None);
     assert!(app.stop_open());
     assert_eq!(app.stop.selected, 0);
-    assert_eq!(app.status, None);
+    assert_eq!(app.status.as_deref(), Some("A short notice."));
     assert!(!app.menu_open());
 
     // The click aliases the key exactly: the Esc press on an identically
     // prepared running app leaves the same state.
     let mut key_app = running_app();
+    key_app.status = Some("A short notice.".into());
     assert_eq!(press(&mut key_app, KeyCode::Esc), Action::None);
     assert_eq!(key_app.stop_open(), app.stop_open());
     assert_eq!(key_app.stop.selected, app.stop.selected);
@@ -260,8 +262,9 @@ fn the_chips_are_inert_in_the_wrong_state() {
     assert!(!idle.stop_open());
     assert!(!idle.menu_open());
 
-    // A pending soft stop: Esc cancels the stop instead, so the chip hides
-    // and a click at its place changes nothing.
+    // A pending soft stop: the Esc stop chip hides and the state's own
+    // buttons take the bar (T20.6); a click at a pad column left of the
+    // right-aligned button strip changes nothing.
     let mut stopping = running_app();
     assert_eq!(press(&mut stopping, KeyCode::Char('q')), Action::Quit);
     assert!(stopping.run.stopping);
@@ -270,39 +273,84 @@ fn the_chips_are_inert_in_the_wrong_state() {
         stopping.layout.stop_chip.get(),
         ratatui::layout::Rect::default()
     );
-    assert_eq!(click(&mut stopping, 60, 13), Action::None);
+    assert_eq!(click(&mut stopping, 10, 13), Action::None);
     assert!(!stopping.stop_open());
     assert!(stopping.run.stopping);
 }
 
-/// The chips' rects are zero whenever a status message replaces the hint
-/// zone, so clicks at their usual places change nothing.
+/// The chips stay live while a status message shows (T20.1): the message
+/// moved into its own frame above the button bar, so the bar keeps its
+/// buttons at their usual rects and a click runs the same action as the
+/// key.
 #[test]
-fn the_chips_are_inert_while_a_status_message_shows() {
+fn the_chips_stay_live_while_a_status_message_shows() {
     let mut idle = app();
     idle.status = Some("The planner is already running.".into());
     draw(&idle, 80, 14);
+    assert_ne!(
+        idle.layout.message_area.get(),
+        ratatui::layout::Rect::default(),
+        "the message shows in its own frame above the button bar"
+    );
     assert_eq!(
         idle.layout.enter_chip.get(),
-        ratatui::layout::Rect::default()
+        ratatui::layout::Rect::new(51, 13, 17, 1)
     );
     assert_eq!(
-        idle.layout.stop_chip.get(),
-        ratatui::layout::Rect::default()
+        idle.layout.menu_chip.get(),
+        ratatui::layout::Rect::new(68, 13, 12, 1)
     );
-    assert_eq!(click(&mut idle, 57, 13), Action::None);
-    assert!(!idle.menu_open());
-    assert!(!idle.stop_open());
+    // A click on the Enter chip runs the Enter key's action, exactly like
+    // the key -- the key path itself clears the message.
+    assert_eq!(click(&mut idle, 57, 13), Action::StartBuild);
 
     let mut running = running_app();
     running.status = Some("Stopping after this task...".into());
     draw(&running, 80, 14);
     assert_eq!(
         running.layout.stop_chip.get(),
-        ratatui::layout::Rect::default()
+        ratatui::layout::Rect::new(54, 13, 14, 1)
     );
+    // A click on the Esc chip opens the stop dialog, the key's action.
     assert_eq!(click(&mut running, 60, 13), Action::None);
-    assert!(!running.stop_open());
+    assert!(running.stop_open());
+}
+
+/// A preset message survives the windows the chips open and close (SPEC
+/// section 14, T20.5): the m chip toggles the menu and the Esc chip opens
+/// the stop dialog, each by mouse, and neither the open nor the close
+/// clears the message.
+#[test]
+fn a_message_survives_the_chip_windows_by_mouse() {
+    // The menu chip opens the menu; the status bar renders behind the modal
+    // and re-records the chip, so the same click closes it -- the toggle.
+    let mut app = app();
+    app.status = Some("A short notice.".into());
+    draw(&app, 80, 14);
+    let chip = app.layout.menu_chip.get();
+    assert_eq!(click(&mut app, chip.x + 1, chip.y), Action::None);
+    assert!(app.menu_open());
+    assert_eq!(app.status.as_deref(), Some("A short notice."));
+    draw(&app, 80, 14);
+    assert_eq!(app.layout.menu_chip.get(), chip);
+    assert_eq!(click(&mut app, chip.x + 1, chip.y), Action::None);
+    assert!(!app.menu_open());
+    assert_eq!(app.status.as_deref(), Some("A short notice."));
+
+    // The Esc chip opens the stop dialog while a build runs; the dialog's
+    // close button -- its Esc key -- closes it. Both keep the message.
+    let mut app = running_app();
+    app.status = Some("A short notice.".into());
+    draw(&app, 80, 14);
+    let chip = app.layout.stop_chip.get();
+    assert_eq!(click(&mut app, chip.x + 1, chip.y), Action::None);
+    assert!(app.stop_open());
+    assert_eq!(app.status.as_deref(), Some("A short notice."));
+    draw(&app, 80, 14);
+    let close = app.stop.close.get();
+    assert_eq!(click(&mut app, close.x + 1, close.y), Action::None);
+    assert!(!app.stop_open());
+    assert_eq!(app.status.as_deref(), Some("A short notice."));
 }
 
 /// Clicks outside the chips' rects -- on the strip's padding, on the line's
@@ -491,16 +539,155 @@ fn the_esc_chip_stays_hidden_while_idle_or_while_a_stop_is_pending() {
         ratatui::layout::Rect::default()
     );
 
-    // A pending soft stop during a planner or discovery run hides the chip,
-    // and a click at its usual place changes nothing.
+    // A pending soft stop during a planner or discovery run hides the chip;
+    // the state's own buttons take the bar (T20.6), and a click at a pad
+    // column left of the right-aligned button strip changes nothing.
     for make in [planning_app as fn() -> App, discovering_app as fn() -> App] {
         let mut app = make();
         assert_eq!(press(&mut app, KeyCode::Char('q')), Action::Quit);
         assert!(app.run.stopping);
         draw(&app, 80, 14);
         assert_eq!(app.layout.stop_chip.get(), ratatui::layout::Rect::default());
-        assert_eq!(click(&mut app, 60, 13), Action::None);
+        assert_eq!(click(&mut app, 10, 13), Action::None);
         assert!(!app.stop_open());
         assert!(app.run.stopping, "the pending stop survives the click");
     }
+}
+
+/// The soft-stop state's buttons (SPEC section 14, T20.6): while a soft stop
+/// is pending the bar leads with `Esc resume` and `q interrupt` (T27.2
+/// dropped the `d detach` button -- detach lives in the m menu), each
+/// recording its own chip rect, and each click runs exactly its key's action
+/// through the key path, leaving the same state the key leaves. The buttons
+/// appear only in their state.
+#[test]
+fn the_soft_stop_state_buttons_click_like_their_keys() {
+    // No soft stop pending: no state buttons, in any engine state.
+    for make in [app as fn() -> App, running_app as fn() -> App] {
+        let mut plain = make();
+        draw(&plain, 80, 14);
+        assert_eq!(
+            plain.layout.resume_chip.get(),
+            ratatui::layout::Rect::default()
+        );
+        assert_eq!(
+            plain.layout.interrupt_chip.get(),
+            ratatui::layout::Rect::default()
+        );
+        assert_eq!(
+            plain.layout.detach_chip.get(),
+            ratatui::layout::Rect::default()
+        );
+        // A click at a pad column left of the button strip runs nothing.
+        assert_eq!(click(&mut plain, 10, 13), Action::None);
+    }
+
+    // A pending soft stop: the two buttons show, with the bar naming them;
+    // T27.2 dropped the `d detach` button, so its chip stays the zero rect.
+    let mut stopping = running_app();
+    assert_eq!(press(&mut stopping, KeyCode::Char('q')), Action::Quit);
+    assert_eq!(stopping.run.stop_buttons, Some(StopButtons::SoftStop));
+    let screen = draw(&stopping, 80, 14);
+    let bar = screen.lines().last().unwrap();
+    assert!(bar.contains("[ Esc ] resume"), "{bar}");
+    assert!(bar.contains("[ q ] interrupt"), "{bar}");
+    assert!(!bar.contains("[ d ] detach"), "{bar}");
+    let resume = stopping.layout.resume_chip.get();
+    let interrupt = stopping.layout.interrupt_chip.get();
+    assert_eq!(
+        stopping.layout.detach_chip.get(),
+        ratatui::layout::Rect::default()
+    );
+    assert_eq!(
+        resume.width as usize,
+        button_text("Esc", "resume").chars().count()
+    );
+    assert_eq!(
+        interrupt.width as usize,
+        button_text("q", "interrupt").chars().count()
+    );
+
+    /// A fresh app with a pending soft stop, drawn so the chip rects exist.
+    fn pending() -> App {
+        let mut app = running_app();
+        assert_eq!(press(&mut app, KeyCode::Char('q')), Action::Quit);
+        draw(&app, 80, 14);
+        app
+    }
+
+    // The resume click aliases Esc: the same action and the same state.
+    let mut clicked = pending();
+    let chip = clicked.layout.resume_chip.get();
+    assert_eq!(
+        click(&mut clicked, chip.x + 1, chip.y),
+        Action::CancelSoftStop
+    );
+    let mut keyed = pending();
+    assert_eq!(press(&mut keyed, KeyCode::Esc), Action::CancelSoftStop);
+    assert_eq!(clicked.run.stopping, keyed.run.stopping);
+    assert_eq!(clicked.run.stop_buttons, keyed.run.stop_buttons);
+    assert_eq!(clicked.status, keyed.status);
+
+    // The interrupt click aliases the second q.
+    let mut clicked = pending();
+    let chip = clicked.layout.interrupt_chip.get();
+    assert_eq!(click(&mut clicked, chip.x + 1, chip.y), Action::Interrupt);
+    let mut keyed = pending();
+    assert_eq!(press(&mut keyed, KeyCode::Char('q')), Action::Interrupt);
+    assert_eq!(clicked.run.stopping, keyed.run.stopping);
+    assert_eq!(clicked.run.stop_buttons, keyed.run.stop_buttons);
+    assert_eq!(clicked.status, keyed.status);
+}
+
+/// The restart state's button (SPEC section 14, T20.6): while an engine
+/// restart is in flight the bar shows `d detach` and none of the soft-stop
+/// buttons, the message says only what is happening, and the click runs the
+/// d key's action.
+#[test]
+fn the_restart_state_button_clicks_like_the_d_key() {
+    /// A fresh running app in the restart state the `r` arm leaves, drawn so
+    /// the chip rects exist.
+    fn restarting() -> App {
+        let mut app = running_app();
+        app.check_version("0.2.0");
+        assert!(app.version_mismatch);
+        assert_eq!(press(&mut app, KeyCode::Char('r')), Action::Restart);
+        assert_eq!(app.run.stop_buttons, Some(StopButtons::Restart));
+        assert_eq!(
+            app.status.as_deref(),
+            Some("Restarting the engine -- it finishes the current task first.")
+        );
+        draw(&app, 80, 14);
+        app
+    }
+
+    let app = restarting();
+    let screen = draw(&app, 80, 14);
+    let bar = screen.lines().last().unwrap();
+    assert!(bar.contains("[ d ] detach"), "{bar}");
+    assert!(!bar.contains("resume"), "{bar}");
+    assert!(!bar.contains("interrupt"), "{bar}");
+    assert_eq!(
+        app.layout.resume_chip.get(),
+        ratatui::layout::Rect::default()
+    );
+    assert_eq!(
+        app.layout.interrupt_chip.get(),
+        ratatui::layout::Rect::default()
+    );
+    let detach = app.layout.detach_chip.get();
+    assert_eq!(
+        detach.width as usize,
+        button_text("d", "detach").chars().count()
+    );
+
+    // The click aliases the d key exactly.
+    let mut clicked = restarting();
+    let chip = clicked.layout.detach_chip.get();
+    assert_eq!(click(&mut clicked, chip.x + 1, chip.y), Action::Detach);
+    let mut keyed = restarting();
+    assert_eq!(press(&mut keyed, KeyCode::Char('d')), Action::Detach);
+    assert_eq!(clicked.run.stopping, keyed.run.stopping);
+    assert_eq!(clicked.run.stop_buttons, keyed.run.stop_buttons);
+    assert_eq!(clicked.status, keyed.status);
 }

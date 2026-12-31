@@ -35,6 +35,8 @@ pub struct RecordedSession {
     pub label: String,
     /// The provider-neutral tools the engine allowed the session.
     pub allowed_tools: Vec<Tool>,
+    /// Whether the session was requested as read-only.
+    pub read_only: bool,
 }
 
 #[derive(Clone)]
@@ -46,7 +48,7 @@ pub struct MockProvider {
     /// for different provider kinds apart (`None`: "mock").
     slug: Option<&'static str>,
     /// Whether `supports_model_selection()` reports true, so tests can script
-    /// either answer; defaults to false, like Vibe.
+    /// either answer; defaults to false.
     supports_model_selection: bool,
     /// Whether every session reports a rate limit.
     rate_limited: bool,
@@ -223,6 +225,7 @@ impl Provider for MockProvider {
                 model: request.model.clone(),
                 label,
                 allowed_tools: request.allowed_tools.clone(),
+                read_only: request.read_only,
             });
             sessions.len() - 1
         };

@@ -28,14 +28,22 @@ struct Cli {
 enum Command {
     /// Attach to (or start) the engine and open the terminal UI. The default.
     Run,
-    /// Run the build without the terminal UI: force the build loop into sprint
-    /// mode, stream the agent output to stdout line by line, exit 0 once every
-    /// task is done, 1 when the build fails
+    /// Run the build without the terminal UI: run it in sprint mode without
+    /// changing the saved setting, stream the agent output to stdout line by
+    /// line, exit 0 once every task is done, 1 when the build fails
     Headless {
         /// Color the streamed output with the shell's theme colors. Off by
         /// default: the headless output stays plain without the flag.
         #[arg(long)]
         color: bool,
+        /// Run this one build session with the named profile instead of the
+        /// configured one. Applies to this session only, for every task and
+        /// role; nothing is saved and no config file is written. Beats a
+        /// profile set by a config file; `default` means no profile. An
+        /// unknown name exits 1 listing the available profiles; a build
+        /// already running on the engine is left running and the run exits 1.
+        #[arg(long, value_name = "NAME")]
+        profile: Option<String>,
     },
     /// Check for a newer release and report how to update.
     Update {
@@ -173,7 +181,9 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     let project = project_dir(cli.dir)?;
     match command {
         Command::Run => daemon::run_shell(&project).await,
-        Command::Headless { color } => daemon::run_headless(&project, color).await,
+        Command::Headless { color, profile } => {
+            daemon::run_headless(&project, color, profile).await
+        }
         Command::Update { channel } => update::run(channel, &project),
         Command::Daemon {
             foreground: true,

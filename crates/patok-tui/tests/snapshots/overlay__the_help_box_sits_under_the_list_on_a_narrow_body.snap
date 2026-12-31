@@ -7,38 +7,38 @@ expression: screen
 │no output yet                                                                                     │
 │                                                                                                  │
 │    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
-│    │▶ ▾ Provider and model                                                                 █│    │
-│    │      engine version: 0.1.0                                                            █│    │
-└────│      shell version: 0.0.0                                                             █│────┘
-┌ Tas│      research provider  ‹ claude ›                                                    █│────┐
-│○ T1│      research model  sonnet                                                           █│    │
-│    │      planner provider  ‹ claude ›                                                     █│    │
-│    │      planner model  opus                                                              █│    │
-│    │      builder provider  ‹ claude ›                                                     █│    │
-│    │      builder model  opus                                                              ││    │
-│    │      reviewer provider  ‹ claude ›                                                    ││    │
-│    │      reviewer model  sonnet                                                           ││    │
-│    │      discovery provider  ‹ claude ›                                                   ││    │
-│    │      discovery model  opus                                                            ││    │
-│    │      orchestrator provider  ‹ claude ›                                                ││    │
-│    │      orchestrator model  Provider default                                             ││    │
-│    │  ▾ Pipeline                                                                           ││    │
-│    │      run mode  ‹ sprint ›                                                             ││    │
-│    │      [ ] plan enabled                                                                 ││    │
-│    │      [ ] skip research for simple                                                     ││    │
-│    │      [ ] skip review for simple                                                       ││    │
-│    │┌───────────────────────────────── Provider and model ─────────────────────────────────┐│    │
-│    ││Which CLI provider and model the agent roles run on. A change applies at the next task││    │
-│    ││or agent start; whatever is already running keeps the value it started with.          ││    │
+│    │▶ ▾ General                                                                            ┃│    │
+│    │      run mode  ‹ sprint ›                                                             ┃│    │
+└────│      Profile  ‹ default ›                                                             ┃│────┘
+┌ Tas│  ▾ Research                                                                           ┃│────┐
+│○ T1│      agents  claude/sonnet                                                            ┃│    │
+│    │      [ ] skip for simple tasks                                                        ┃│    │
+│    │      [ ] groupwise                                                                    ┃│    │
+│    │  ▾ Planner                                                                            ┃│    │
+│    │      agents  claude/opus                                                              ││    │
+│    │      [ ] enabled                                                                      ││    │
+│    │      [ ] groupwise                                                                    ││    │
+│    │  ▾ Builder                                                                            ││    │
+│    │      agents  claude/opus                                                              ││    │
+│    │  ▾ Reviewer                                                                           ││    │
+│    │      agents  claude/sonnet                                                            ││    │
+│    │      [ ] enabled                                                                      ││    │
+│    │      [ ] skip for simple tasks                                                        ││    │
+│    │      skip after N passes  5                                                           ││    │
+│    │      [ ] groupwise                                                                    ││    │
+│    │      multipass threshold  8                                                           ││    │
+│    │┌────────────────────────────────────── General ───────────────────────────────────────┐│    │
+│    ││General settings: how a run proceeds, and which profile is selected.                  ││    │
+│    ││                                                                                      ││    │
 │    ││                                                                                      ││    │
 │    ││                                                                                      ││    │
 │    ││                                                                                      ││    │
 │    ││                                                                                      ││    │
 │    │└──────────────────────────────────────────────────────────────────────────────────────┘│    │
-│    │                                                                                        │    │
+│    │engine 0.1.0 · shell 0.0.0                                                              │    │
 │    │ ↑↓ move · Enter/Space edit · ←→ fold/cycle                               [ Esc ] Close │    │
 │    └────────────────────────────────────────────────────────────────────────────────────────┘    │
 │                                                                                                  │
-│ a add · e edit · d delete · Enter start · ↑↓ select · HJKL move · Tab output                     │
+│ a add · e edit · Space read · d delete · Enter start · ↑↓ select · HJKL move · Tab output        │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
                                                                         [ Enter ] start  [ m ] menu

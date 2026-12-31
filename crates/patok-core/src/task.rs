@@ -20,7 +20,7 @@ pub const CHECKED: &str = "- [x] ";
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Task {
     pub id: String,
-    /// The ID's prefix letter (`T` or `D`); `None` for a bare `1.1` ID, a malformed one, or an
+    /// The ID's prefix letter (`T`, `R` or `D`); `None` for a bare `1.1` ID, a malformed one, or an
     /// `H`-prefixed ID (existing task files contain `H` tasks).
     pub origin: Option<char>,
     pub description: String,
@@ -43,7 +43,7 @@ impl Task {
     }
 
     /// The leading number of the task ID (`T1.2` -> `Some("1")`): the digits
-    /// before the dot, shared by a batch-review group. `None` for malformed IDs.
+    /// before the dot, shared by a groupwise-review group. `None` for malformed IDs.
     pub fn group_number(&self) -> Option<String> {
         group_number_of(&self.id)
     }
@@ -75,7 +75,7 @@ pub fn next_pending(tasks: &[Task]) -> Option<&Task> {
 }
 
 /// The leading number of a task ID (`T1.2` -> `Some("1")`): the digits
-/// before the dot, shared by a batch-review group. `None` for malformed IDs.
+/// before the dot, shared by a groupwise-review group. `None` for malformed IDs.
 /// The free twin of [`Task::group_number`] for callers that hold only an ID.
 pub fn group_number_of(task_id: &str) -> Option<String> {
     let (digits, _) = task_id.rsplit_once('.')?;
@@ -218,14 +218,19 @@ pub fn strip_progress(description: &str) -> &str {
     }
 }
 
-/// Splits `T1.2: text` into `("T1.2", Some('T'), "text")`: an optional letter prefix (`T`, `H` or
-/// `D`), digits, dot, digits. `T` and `D` are origins; an `H` prefix yields no origin, since
-/// existing task files contain `H` tasks that must stay valid IDs.
-/// Splits `T1.2: text` into the ID, its origin letter and the description: an optional letter prefix (`T`, `H` or `D`), digits,
-/// dot, digits, colon. Public for the engine's task-file rewrites.
+/// Splits `T1.2: text` into `("T1.2", Some('T'), "text")`: an optional letter prefix (`T`, `H`,
+/// `D` or `R`), digits, dot, digits. `T`, `D` and `R` are origins; an `H` prefix yields no
+/// origin, since existing task files contain `H` tasks that must stay valid IDs. `R` marks a
+/// task added from a review finding (SPEC section 5).
+/// Splits the task ID and returns the ID string, its origin letter and the description:
+/// an optional letter prefix (`T`, `H`, `D` or `R`), digits, dot, digits, colon. Public for
+/// the engine's task-file rewrites.
 pub fn split_id(rest: &str) -> Option<(&str, Option<char>, &str)> {
     let (id, description) = rest.split_once(':')?;
-    let letter = id.chars().next().filter(|c| matches!(c, 'T' | 'H' | 'D'));
+    let letter = id
+        .chars()
+        .next()
+        .filter(|c| matches!(c, 'T' | 'H' | 'D' | 'R'));
     let digits = if letter.is_some() { &id[1..] } else { id };
     let (major, minor) = digits.split_once('.')?;
     (is_ascii_digits(major) && is_ascii_digits(minor)).then_some((
@@ -239,7 +244,7 @@ pub fn split_id(rest: &str) -> Option<(&str, Option<char>, &str)> {
 mod tests {
     use super::*;
 
-    const FILE: &str = "# Tasks\n\nSome prose.\n\n## Phase 1\n- [x] T1.1: first thing done\n- [ ] T1.2: second thing pending\n  - [ ] 1.3: bare id, indented\n- [ ] no id here\n- [X] T9.9: uppercase is ignored\n";
+    const FILE: &str = "# Tasks\n\nSome prose.\n\n## Group 1\n- [x] T1.1: first thing done\n- [ ] T1.2: second thing pending\n  - [ ] 1.3: bare id, indented\n- [ ] no id here\n- [X] T9.9: uppercase is ignored\n";
 
     #[test]
     fn parses_task_lines_only() {
@@ -263,7 +268,8 @@ mod tests {
 
     #[test]
     fn keeps_origin_letter() {
-        let tasks = parse("- [ ] T1.1: a\n- [ ] H3.1: b\n- [ ] D2.3: c\n- [ ] 1.1: d\n");
+        let tasks =
+            parse("- [ ] T1.1: a\n- [ ] H3.1: b\n- [ ] D2.3: c\n- [ ] R3.5: e\n- [ ] 1.1: d\n");
         let got: Vec<_> = tasks
             .iter()
             .map(|t| (t.id.as_str(), t.origin, t.is_malformed()))
@@ -274,6 +280,7 @@ mod tests {
                 ("T1.1", Some('T'), false),
                 ("H3.1", None, false),
                 ("D2.3", Some('D'), false),
+                ("R3.5", Some('R'), false),
                 ("1.1", None, false)
             ]
         );
@@ -337,6 +344,18 @@ mod tests {
     }
 
     #[test]
+    fn r_task_with_progress_token_parses_and_ticks_correctly() {
+        let file = "- [ ] R3.5: [RP.B-] fix\n";
+        let tasks = parse(file);
+        assert_eq!(tasks[0].id, "R3.5");
+        assert_eq!(tasks[0].origin, Some('R'));
+        assert_eq!(tasks[0].description, "fix");
+        assert_eq!(next_pending(&tasks).unwrap().id, "R3.5");
+        let out = mark_done(file, &tasks[0]).unwrap();
+        assert!(out.contains("- [x] R3.5: [RP.B-] fix"));
+    }
+
+    #[test]
     fn malformed_ids_have_no_origin() {
         for line in [
             "- [ ] X1.1: a",
@@ -347,6 +366,8 @@ mod tests {
             "- [ ] T1.: a",
             "- [ ] T1.1.2: a",
             "- [ ] T-1.1: a",
+            "- [ ] r1.1: a",
+            "- [ ] RR1.1: a",
         ] {
             let tasks = parse(line);
             assert!(tasks[0].is_malformed(), "{line}");
@@ -373,12 +394,14 @@ mod tests {
 
     #[test]
     fn group_number_is_the_leading_id_number() {
-        let tasks = parse("- [ ] T1.2: a\n- [ ] D12.3: b\n- [ ] 1.2: c\n");
+        let tasks = parse("- [ ] T1.2: a\n- [ ] D12.3: b\n- [ ] R3.5: r\n- [ ] 1.2: c\n");
         assert_eq!(tasks[0].group_number(), Some("1".into()));
         assert_eq!(tasks[1].group_number(), Some("12".into()));
-        assert_eq!(tasks[2].group_number(), Some("1".into()));
+        assert_eq!(tasks[2].group_number(), Some("3".into()));
+        assert_eq!(tasks[3].group_number(), Some("1".into()));
         assert_eq!(group_number_of("T1.2"), Some("1".into()));
         assert_eq!(group_number_of("D12.3"), Some("12".into()));
+        assert_eq!(group_number_of("R3.5"), Some("3".into()));
         assert_eq!(group_number_of("1.2"), Some("1".into()));
         assert_eq!(group_number_of("T1"), None);
         assert_eq!(group_number_of("TASK"), None);
@@ -400,6 +423,16 @@ mod tests {
         assert!(
             hash.chars()
                 .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        );
+    }
+
+    #[test]
+    fn description_hash_of_hello_is_pinned() {
+        // sha256("hello"), pinned so a digest-altering dependency upgrade fails here.
+        let task = &parse("- [ ] T1.1: hello\n")[0];
+        assert_eq!(
+            task.description_hash(),
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
         );
     }
 

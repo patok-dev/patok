@@ -122,6 +122,71 @@ fn line_line_ending(line: &str) -> (&str, &str) {
     }
 }
 
+/// Inserts one `R<group>.<n>` task per description after the last task of the
+/// reviewed task's group, numbering past the group's highest task anywhere in the
+/// file. Returns the new text and IDs, or `None` when the reviewed task's line is
+/// not found. No existing line changes.
+pub(crate) fn insert_fix_tasks(
+    text: &str,
+    reviewed: &Task,
+    descriptions: &[String],
+) -> Option<(String, Vec<String>)> {
+    let number = reviewed.group_number()?;
+    let lines: Vec<&str> = text.lines().collect();
+    let mut anchor = task::task_line(&lines, reviewed)?;
+    let tasks = task::parse(text);
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    for later in &tasks {
+        let index = later.line - 1;
+        // A deeper checkbox is a sub-item of the task above it.
+        if index <= anchor || indent(lines[index]) > indent(lines[anchor]) {
+            continue;
+        }
+        if later.group_number().as_deref() != Some(number.as_str()) {
+            break;
+        }
+        anchor = index;
+    }
+    let mut end = anchor;
+    for (index, line) in lines.iter().enumerate().skip(anchor + 1) {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if indent(line) <= indent(lines[anchor]) {
+            break;
+        }
+        end = index;
+    }
+    let highest = tasks
+        .iter()
+        .filter(|t| t.group_number().as_deref() == Some(number.as_str()))
+        .filter_map(|t| t.id.rsplit_once('.')?.1.parse::<u64>().ok())
+        .max()
+        .unwrap_or(0);
+
+    let pieces: Vec<&str> = text.split_inclusive('\n').collect();
+    let ending = match line_line_ending(pieces[anchor]).1 {
+        "" if text.contains("\r\n") => "\r\n",
+        "" => "\n",
+        ending => ending,
+    };
+    let leading = &lines[anchor][..indent(lines[anchor])];
+    let mut updated = pieces[..=end].concat();
+    if !updated.ends_with('\n') {
+        updated.push_str(ending);
+    }
+    let mut ids = Vec::new();
+    let mut minor = highest;
+    for description in descriptions {
+        minor = minor.saturating_add(1);
+        let id = format!("R{number}.{minor}");
+        updated.push_str(&format!("{leading}{UNCHECKED}{id}: {description}{ending}"));
+        ids.push(id);
+    }
+    updated.push_str(&pieces[end + 1..].concat());
+    Some((updated, ids))
+}
+
 /// Appends `line` as the next line of the task file (T76.1's append, moved
 /// here for T77.1 so the engine's inject path and the shell share one append
 /// primitive): a single O_APPEND write, prefixed with a separating newline
@@ -155,14 +220,19 @@ pub fn append_line(path: &Path, line: &str) -> io::Result<String> {
     Ok(chunk)
 }
 
-/// The next unused `T` number for an injected line (T77.1): one past the
-/// highest major number of a well-formed `T`-prefixed task line in `file`,
+/// `R` tasks (review findings) share their group's numbering with `T` tasks.
+fn is_numbered_origin(origin: Option<char>) -> bool {
+    matches!(origin, Some('T' | 'R'))
+}
+
+/// The next unused `T` or `R` number for an injected line (T77.1): one past the
+/// highest major number of a well-formed `T`- or `R`-prefixed task line in `file`,
 /// or 1 when the file has none. Completed and pending lines count alike;
 /// `H`-, `D`- and bare-numbered and malformed lines are ignored.
 pub fn next_task_number(file: &str) -> usize {
     task::parse(file)
         .iter()
-        .filter(|t| !t.is_malformed() && t.origin == Some('T'))
+        .filter(|t| !t.is_malformed() && is_numbered_origin(t.origin))
         .filter_map(|t| {
             t.id[1..]
                 .split_once('.')
@@ -172,7 +242,7 @@ pub fn next_task_number(file: &str) -> usize {
         .map_or(1, |highest| highest + 1)
 }
 
-/// The last task group of a task file (T1.1): the well-formed `T` tasks
+/// The last task group of a task file (T1.1): the well-formed `T` and `R` tasks
 /// sharing the highest major number, in file order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LastGroup {
@@ -187,14 +257,14 @@ pub struct LastGroup {
 }
 
 /// Summarizes the last group of `file` (T1.1): the group with the highest
-/// major number of a well-formed `T`-prefixed task line, the same number
+/// major number of a well-formed `T`- or `R`-prefixed task line, the same number
 /// [`next_task_number`] counts past. `None` when `file` has no well-formed
-/// `T` task. `H`-, `D`-, bare-numbered and malformed lines are ignored, as
+/// `T` or `R` task. `H`-, `D`- and bare-numbered and malformed lines are ignored, as
 /// in [`next_task_number`].
 pub fn last_group(file: &str) -> Option<LastGroup> {
     let numbered: Vec<(usize, usize, Task)> = task::parse(file)
         .into_iter()
-        .filter(|t| !t.is_malformed() && t.origin == Some('T'))
+        .filter(|t| !t.is_malformed() && is_numbered_origin(t.origin))
         .filter_map(|t| t_id_numbers(&t.id).map(|(major, minor)| (major, minor, t)))
         .collect();
     let number = numbered.iter().map(|(major, _, _)| *major).max()?;
@@ -221,9 +291,9 @@ fn t_id_numbers(id: &str) -> Option<(usize, usize)> {
 /// Normalizes the add dialog's confirmed plain-add input (T77.1) into a
 /// well-formed unchecked task line: the trimmed text gains the
 /// `- [ ] ` checkbox when it does not already start with it, and a fresh
-/// `T<N>.1: ` id -- with `N` from [`next_task_number`] over `file` -- when
+/// `T<N>.1: ` or `R<N>.1: ` id -- with `N` from [`next_task_number`] over `file` -- when
 /// the checkbox-stripped remainder does not already start with a
-/// well-formed `T`-prefixed id. A text that already carries both is
+/// well-formed `T`- or `R`-prefixed id. A text that already carries both is
 /// returned with only the whitespace trimming, and a text with other text
 /// before them is treated as a plain description and gains a fresh id.
 /// Never reads or writes the file; the caller reads it under the
@@ -234,7 +304,7 @@ pub fn normalize_injected(text: &str, file: &str) -> String {
         Some((_, rest)) => rest,
         None => trimmed,
     };
-    let has_id = split_id(rest).is_some_and(|(_, origin, _)| origin == Some('T'));
+    let has_id = split_id(rest).is_some_and(|(_, origin, _)| is_numbered_origin(origin));
     if has_id {
         return format!("{UNCHECKED}{rest}");
     }
@@ -443,6 +513,23 @@ pub fn restore_keeping(path: &Path, before: &str, injected: &[String]) -> io::Re
     Ok(())
 }
 
+/// Returns true if `after` has changed beyond the injected chunks.
+/// It checks if `after` does not start with `before`, or if anything is left
+/// in the appended part after removing each injected chunk once.
+/// This mirrors the chunk removal logic in `validate_appended_ignoring`.
+pub fn changed_beyond_injected(before: &str, after: &str, injected: &[String]) -> bool {
+    let Some(appended) = after.strip_prefix(before) else {
+        return true;
+    };
+    let mut remaining = appended.to_string();
+    for chunk in injected {
+        if let Some(at) = remaining.find(chunk.as_str()) {
+            remaining.replace_range(at..at + chunk.len(), "");
+        }
+    }
+    !remaining.is_empty()
+}
+
 /// How many of the most recent completed task lines the startup cleanup keeps.
 pub const KEEP_COMPLETED: usize = 5;
 
@@ -610,6 +697,20 @@ pub enum RemoveOutcome {
 /// file lock). Every line that is neither deleted nor renumbered survives
 /// byte-identical, CRLF and unterminated last lines included.
 pub fn remove_text(text: &str, id: &str, running: Option<&str>) -> Result<String, RemoveOutcome> {
+    remove_lines(text, id, running).map(|(updated, _)| updated)
+}
+
+/// Like [`remove_text`], but also returns the per-line deletion mask, indexed
+/// by `text.split_inclusive('\n')` (a pruned heading and the blank lines its
+/// removal collapsed are deleted too). `renumber_pending` only rewrites id
+/// digits, so line `i` of `text`, when not deleted, is line (the number of
+/// kept lines before `i`) of the returned text -- the correspondence
+/// [`rebase_removal`] relies on.
+pub(crate) fn remove_lines(
+    text: &str,
+    id: &str,
+    running: Option<&str>,
+) -> Result<(String, Vec<bool>), RemoveOutcome> {
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     // Per-line deletion mask. A line matches when, after leading whitespace
     // and the checkbox, its ID is well-formed and equals `id`; a checked
@@ -644,7 +745,7 @@ pub fn remove_text(text: &str, id: &str, running: Option<&str>) -> Result<String
             updated.push_str(line);
         }
     }
-    Ok(renumber_pending(&updated, running))
+    Ok((renumber_pending(&updated, running), deleted))
 }
 
 /// Applies [`remove_text`] to the file at `path`, atomically rewriting it on
@@ -662,6 +763,175 @@ pub fn remove_task(path: &Path, id: &str, running: Option<&str>) -> io::Result<R
             Ok(RemoveOutcome::Removed)
         }
     }
+}
+
+/// Rebases an append-style run's recorded task-file baseline and the
+/// injected-chunk ledger onto an accepted engine removal, so the removal
+/// survives the run's post-session check and any restore the way an injected
+/// line is accounted for. Pure: the caller has already written `updated`.
+///
+/// `old` is the live file text before the removal, `updated` the text after
+/// it, and `deleted` the mask [`remove_lines`] returned for `old`. `baseline`
+/// is the run's currently effective baseline (`None` when no run has
+/// snapshotted the file); the new baseline and the rebased ledger are
+/// returned.
+///
+/// The baseline moves only in the clean case -- `old` still starts with it
+/// and the baseline's last line is not left hanging -- meaning the agent has
+/// not touched the existing lines and the run can still pass. The new
+/// baseline is then the lines of `updated` the first `k` lines of `old`
+/// became, `k` being the baseline's line count. It is taken from the result
+/// of removing the task from the *live* file, not replayed on the baseline:
+/// a heading the removed task shared with the agent's appends stays alive in
+/// the live file and must stay in the baseline. Otherwise the agent has
+/// already changed existing lines, so the run is rejected either way; the
+/// baseline then just loses the removed line ([`remove_text`] on it, or
+/// unchanged when that refuses), so a restore still omits the task.
+///
+/// Each ledger chunk is relocated in `old` -- the last match of its lines
+/// (leading separator newline stripped) as consecutive unclaimed lines,
+/// searched from line `k` on in the clean case and over the whole file
+/// otherwise -- and replaced by the corresponding surviving, possibly
+/// renumbered, lines of `updated`, each ending in `\n`. A chunk whose lines
+/// did not survive, that sat in the baseline's region (injected before the
+/// run), or whose task id is the removed one is dropped, so a restore neither
+/// duplicates a renumbered line nor brings a removed one back. A chunk found
+/// nowhere is kept unchanged: the agent deleted it, and a restore should
+/// bring it back. With no baseline only the ledger is updated, which stops an
+/// inject, then remove, then later rejected round from bringing the line
+/// back.
+pub(crate) fn rebase_removal(
+    old: &str,
+    updated: &str,
+    deleted: &[bool],
+    id: &str,
+    running: Option<&str>,
+    baseline: Option<&str>,
+    injected: &[String],
+) -> (Option<String>, Vec<String>) {
+    let old_lines: Vec<&str> = old.split_inclusive('\n').collect();
+    let updated_lines: Vec<&str> = updated.split_inclusive('\n').collect();
+    debug_assert_eq!(deleted.len(), old_lines.len());
+    // The updated line index of each old line; only kept lines are read
+    // through it.
+    let mut updated_index = vec![0usize; old_lines.len()];
+    let mut kept = 0usize;
+    for (i, _) in old_lines.iter().enumerate() {
+        updated_index[i] = kept;
+        if !deleted[i] {
+            kept += 1;
+        }
+    }
+    debug_assert_eq!(kept, updated_lines.len());
+
+    // The clean case: the agent has not changed the existing lines, so the
+    // run can still pass and the baseline moves with the removal. The last
+    // condition stops an agent's edit of an unterminated last line from being
+    // absorbed into the baseline.
+    let clean = baseline.is_some_and(|b| {
+        old.strip_prefix(b).is_some_and(|rest| {
+            b.is_empty() || b.ends_with('\n') || rest.is_empty() || rest.starts_with('\n')
+        })
+    });
+    let k = baseline.map_or(0, |b| b.split_inclusive('\n').count());
+    let new_baseline = baseline.map(|b| {
+        if clean {
+            let mut rebased = String::new();
+            let mut kept_before = 0usize;
+            for &was_deleted in deleted.iter().take(k.min(old_lines.len())) {
+                if was_deleted {
+                    continue;
+                }
+                rebased.push_str(updated_lines[kept_before]);
+                kept_before += 1;
+            }
+            rebased
+        } else {
+            // The agent already changed existing lines: the run is rejected
+            // either way, and the restore must still omit the removed task.
+            remove_text(b, id, running).unwrap_or_else(|_| b.to_string())
+        }
+    });
+
+    // The ledger: relocate each chunk in `old` and follow it into `updated`.
+    let search_from = if clean { k } else { 0 };
+    let baseline_lines = k.min(old_lines.len());
+    let mut claimed = vec![false; old_lines.len()];
+    let mut ledger: Vec<String> = Vec::with_capacity(injected.len());
+    for chunk in injected {
+        let body = chunk.strip_prefix('\n').unwrap_or(chunk.as_str());
+        let chunk_lines: Vec<&str> = body.split_inclusive('\n').collect();
+        let m = chunk_lines.len();
+        // The last match of the chunk's lines as consecutive unclaimed lines
+        // of `old`, searching from `search_from` on.
+        let mut found = None;
+        if m > 0 && old_lines.len() >= m {
+            for start in (search_from..=old_lines.len() - m).rev() {
+                if (0..m).all(|o| !claimed[start + o] && old_lines[start + o] == chunk_lines[o]) {
+                    found = Some(start);
+                    break;
+                }
+            }
+        }
+        if let Some(start) = found {
+            for o in 0..m {
+                claimed[start + o] = true;
+            }
+            // The corresponding surviving, possibly renumbered, lines of
+            // `updated`, each terminated.
+            let mut replacement = String::new();
+            for o in 0..m {
+                let i = start + o;
+                if deleted[i] {
+                    continue;
+                }
+                let line = updated_lines[updated_index[i]];
+                replacement.push_str(line);
+                if !line.ends_with('\n') {
+                    replacement.push('\n');
+                }
+            }
+            if replacement.is_empty() {
+                // None of the chunk's lines survived: drop it, so a restore
+                // does not bring the removed line back.
+                continue;
+            }
+            // A leading separator newline is kept only while the baseline it
+            // separated from still lacks its own trailing one.
+            let leading = chunk.starts_with('\n')
+                && new_baseline.as_deref().is_none_or(|b| !b.ends_with('\n'));
+            if leading {
+                ledger.push(format!("\n{replacement}"));
+            } else {
+                ledger.push(replacement);
+            }
+            continue;
+        }
+        // Not in the searched region. A chunk sitting in the baseline's
+        // region was injected before the run: it is part of the baseline, and
+        // keeping its old text would make a restore duplicate it after a
+        // renumber.
+        let in_baseline = m > 0
+            && baseline_lines >= m
+            && (0..=baseline_lines - m)
+                .any(|start| (0..m).all(|o| old_lines[start + o] == chunk_lines[o]));
+        if in_baseline {
+            continue;
+        }
+        // The removed task's own line, wherever the agent moved it: drop it.
+        let is_removed = chunk_lines.iter().any(|line| {
+            task::split_checkbox(line)
+                .and_then(|(_, rest)| split_id(rest))
+                .is_some_and(|(found, _, _)| found == id)
+        });
+        if is_removed {
+            continue;
+        }
+        // Found nowhere: the agent deleted the line, and a restore should
+        // bring it back.
+        ledger.push(chunk.clone());
+    }
+    (new_baseline, ledger)
 }
 
 /// The result of a pending-task edit (T1.1): the shared outcome of edit, remove, move, indent
@@ -946,7 +1216,7 @@ pub fn move_task(
 /// Refusals, checked in this order: the target's own state from [`find_pending`]; no previous
 /// group (the task is in the first group, or alone) is [`TaskEditOutcome::Invalid`]; a previous
 /// group whose numbered task lines are all checked is `Completed`, because a completed group is
-/// closed and batch review and the open-group record must not see new work appear in it; a
+/// closed and groupwise review and the open-group record must not see new work appear in it; a
 /// checked or running task after `p` (a target before the frozen boundary, or a sibling the task
 /// would jump over) is `Completed` or `Running`; the running task's group being the task's or
 /// `p`'s is `Running`. Joining a group that still has a pending task is allowed, even when it
@@ -983,7 +1253,7 @@ pub fn indent_task(
         .find(|&i| parsed[i].as_ref().is_some_and(|n| n.major != moved.major))
         .ok_or(TaskEditOutcome::Invalid)?;
     let prev = parsed[p].as_ref().ok_or(TaskEditOutcome::Invalid)?;
-    // A completed group is closed: batch review and the open-group record must not see new work
+    // A completed group is closed: groupwise review and the open-group record must not see new work
     // appear in it.
     if parsed
         .iter()
@@ -1147,7 +1417,7 @@ pub fn outdent_task(
 /// A well-formed numbered task line: where its id digits sit and what they say.
 struct Numbered {
     done: bool,
-    /// Byte range of the `major.minor` digits inside the line; a letter prefix (`T`, `H`, `D`)
+    /// Byte range of the `major.minor` digits inside the line; a letter prefix (`T`, `H`, `D` or `R`)
     /// lies before `start` and is kept as found.
     start: usize,
     end: usize,
@@ -1279,6 +1549,31 @@ pub fn renumber_pending(text: &str, running: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fix_tasks_land_after_the_groups_last_task() {
+        let text = "- [ ] T3.1: a\n- [x] T3.4: b\n  - [ ] a sub-item\n  detail\n\n## Next\n- [ ] T4.1: c\n";
+        let reviewed = task::parse(text).remove(0);
+        let (updated, ids) = insert_fix_tasks(text, &reviewed, &["x".into(), "y".into()]).unwrap();
+        assert_eq!(ids, ["R3.5", "R3.6"]);
+        assert_eq!(
+            updated,
+            "- [ ] T3.1: a\n- [x] T3.4: b\n  - [ ] a sub-item\n  detail\n- [ ] R3.5: x\n- [ ] R3.6: y\n\n## Next\n- [ ] T4.1: c\n"
+        );
+    }
+
+    #[test]
+    fn fix_tasks_keep_line_endings_and_handle_an_unterminated_last_line() {
+        let text = "- [ ] T1.1: a\r\n- [ ] T1.2: b";
+        let reviewed = task::parse(text).remove(1);
+        let (updated, _) = insert_fix_tasks(text, &reviewed, &["x".into()]).unwrap();
+        assert_eq!(
+            updated,
+            "- [ ] T1.1: a\r\n- [ ] T1.2: b\r\n- [ ] R1.3: x\r\n"
+        );
+        let gone = task::parse("- [ ] T9.1: gone\n").remove(0);
+        assert_eq!(insert_fix_tasks(text, &gone, &["x".into()]), None);
+    }
+
     use super::*;
 
     const BASE: &str = "# T\n- [x] T1.1: a\n- [ ] T1.2: b\n";
@@ -1985,9 +2280,9 @@ mod tests {
     /// group of the file's last line.
     #[test]
     fn last_group_is_the_highest_number_across_headings() {
-        let file = "## Phase 1\n\
+        let file = "## Group 1\n\
                     - [x] T4.1: a\n\
-                    ## Phase 2\n\
+                    ## Group 2\n\
                     - [ ] T2.1: b\n\
                     - [ ] T4.3: c\n";
         let group = last_group(file).unwrap();
@@ -2235,10 +2530,10 @@ mod tests {
 
     #[test]
     fn remove_text_prunes_a_heading_left_without_tasks() {
-        let text = "# T\n\n## Phase 1\n- [x] T1.1: a\n\n## Phase 2\n- [ ] T2.1: b\n\n## Phase 3\n- [ ] T3.1: c\n";
+        let text = "# T\n\n## Group 1\n- [x] T1.1: a\n\n## Group 2\n- [ ] T2.1: b\n\n## Group 3\n- [ ] T3.1: c\n";
         assert_eq!(
             remove_text(text, "T2.1", None).unwrap(),
-            "# T\n\n## Phase 1\n- [x] T1.1: a\n\n## Phase 3\n- [ ] T2.1: c\n"
+            "# T\n\n## Group 1\n- [x] T1.1: a\n\n## Group 3\n- [ ] T2.1: c\n"
         );
     }
 
@@ -2323,6 +2618,196 @@ mod tests {
     }
 
     #[test]
+    fn remove_lines_returns_the_deletion_mask() {
+        let text = "# T\n\n## A\n- [ ] T1.1: x\n- [ ] T1.2: y\n";
+        let (updated, deleted) = remove_lines(text, "T1.1", None).unwrap();
+        assert_eq!(updated, "# T\n\n## A\n- [ ] T1.1: y\n");
+        assert_eq!(deleted, vec![false, false, false, true, false]);
+        // remove_text is the same operation without the mask.
+        assert_eq!(remove_text(text, "T1.1", None).unwrap(), updated);
+        // A pruned heading is deleted too, keeping the correspondence.
+        let text = "## A\n- [ ] T1.1: x\n## B\n- [ ] T2.1: y\n";
+        let (updated, deleted) = remove_lines(text, "T1.1", None).unwrap();
+        assert_eq!(updated, "## B\n- [ ] T2.1: y\n");
+        assert_eq!(deleted, vec![true, true, false, false]);
+    }
+
+    #[test]
+    fn rebase_moves_the_baseline_with_the_removal() {
+        // The agent appended under the last heading, which the removed task
+        // shared: the heading stays alive in the live file and so in the
+        // rebased baseline (replaying the removal on the baseline would prune
+        // it and fail the prefix check).
+        let baseline = "# Tasks\n\n## Last\n- [ ] T1.1: a\n";
+        let old = "# Tasks\n\n## Last\n- [ ] T1.1: a\n- [ ] D2.1: b\n";
+        let (updated, deleted) = remove_lines(old, "T1.1", None).unwrap();
+        let (new_baseline, ledger) =
+            rebase_removal(old, &updated, &deleted, "T1.1", None, Some(baseline), &[]);
+        assert_eq!(new_baseline.as_deref(), Some("# Tasks\n\n## Last\n"));
+        assert!(ledger.is_empty());
+        // The rebased baseline is a prefix of the live file, so the run's
+        // check still sees exactly the agent's append.
+        assert!(updated.starts_with(new_baseline.as_deref().unwrap()));
+    }
+
+    #[test]
+    fn rebase_keeps_the_removal_when_the_agent_edited_existing_lines() {
+        // The agent already ticked a line: the run is rejected either way,
+        // and the restore's baseline must still omit the removed task.
+        let baseline = "# Tasks\n- [ ] T1.1: a\n- [ ] T1.2: b\n";
+        let old = "# Tasks\n- [x] T1.1: a\n- [ ] T1.2: b\n- [ ] D2.1: c\n";
+        let (updated, deleted) = remove_lines(old, "T1.2", None).unwrap();
+        let (new_baseline, ledger) =
+            rebase_removal(old, &updated, &deleted, "T1.2", None, Some(baseline), &[]);
+        assert_eq!(new_baseline.as_deref(), Some("# Tasks\n- [ ] T1.1: a\n"));
+        assert!(ledger.is_empty());
+        // A removal the baseline does not contain leaves it unchanged.
+        let (new_baseline, _) =
+            rebase_removal(old, &updated, &deleted, "T9.9", None, Some(baseline), &[]);
+        assert_eq!(new_baseline.as_deref(), Some(baseline));
+    }
+
+    #[test]
+    fn rebase_follows_an_injected_chunk_into_its_renumbered_line() {
+        let baseline = "# Tasks\n- [ ] T1.1: a\n- [ ] T2.1: b\n- [ ] T3.1: c\n";
+        let old = "# Tasks\n- [ ] T1.1: a\n- [ ] T2.1: b\n- [ ] T3.1: c\n- [ ] T4.1: injected\n";
+        let chunk = "- [ ] T4.1: injected\n".to_string();
+        let (updated, deleted) = remove_lines(old, "T2.1", None).unwrap();
+        let (new_baseline, ledger) = rebase_removal(
+            old,
+            &updated,
+            &deleted,
+            "T2.1",
+            None,
+            Some(baseline),
+            &[chunk],
+        );
+        // The removed group shifts the later lines down, injected one included.
+        assert_eq!(
+            new_baseline.as_deref(),
+            Some("# Tasks\n- [ ] T1.1: a\n- [ ] T2.1: c\n")
+        );
+        assert_eq!(ledger, vec!["- [ ] T3.1: injected\n".to_string()]);
+    }
+
+    #[test]
+    fn rebase_drops_a_chunk_whose_line_is_gone() {
+        // The injected line itself was removed during the run: a restore must
+        // not bring it back.
+        let baseline = "# Tasks\n- [ ] T1.1: a\n";
+        let old = "# Tasks\n- [ ] T1.1: a\n- [ ] T2.1: injected\n";
+        let chunk = "- [ ] T2.1: injected\n".to_string();
+        let (updated, deleted) = remove_lines(old, "T2.1", None).unwrap();
+        let (new_baseline, ledger) = rebase_removal(
+            old,
+            &updated,
+            &deleted,
+            "T2.1",
+            None,
+            Some(baseline),
+            &[chunk],
+        );
+        assert_eq!(new_baseline.as_deref(), Some("# Tasks\n- [ ] T1.1: a\n"));
+        assert!(ledger.is_empty());
+
+        // Injected before the run, so inside the baseline's region: also
+        // dropped, or a restore would re-append the stale text.
+        let baseline = "# Tasks\n- [ ] T1.1: a\n- [ ] T2.1: early\n";
+        let chunk = "- [ ] T2.1: early\n".to_string();
+        let (updated, deleted) = remove_lines(baseline, "T2.1", None).unwrap();
+        let (new_baseline, ledger) = rebase_removal(
+            baseline,
+            &updated,
+            &deleted,
+            "T2.1",
+            None,
+            Some(baseline),
+            &[chunk],
+        );
+        assert_eq!(new_baseline.as_deref(), Some("# Tasks\n- [ ] T1.1: a\n"));
+        assert!(ledger.is_empty());
+
+        // A chunk carrying the removed id is dropped even when its old text
+        // is nowhere in the file (the agent rewrote the line).
+        let old = "# Tasks\n- [ ] T1.1: a\n- [ ] T2.1: rewritten\n";
+        let chunk = "- [ ] T2.1: original\n".to_string();
+        let (updated, deleted) = remove_lines(old, "T2.1", None).unwrap();
+        let (_, ledger) = rebase_removal(old, &updated, &deleted, "T2.1", None, None, &[chunk]);
+        assert!(ledger.is_empty());
+    }
+
+    #[test]
+    fn rebase_keeps_a_chunk_the_agent_deleted() {
+        // Found nowhere and not the removed id: the agent deleted the line,
+        // and a restore should bring it back.
+        let baseline = "# Tasks\n- [ ] T1.1: a\n";
+        let old = "# Tasks\n- [ ] T1.1: a\n- [ ] T2.1: b\n";
+        let chunk = "- [ ] T9.1: gone\n".to_string();
+        let (updated, deleted) = remove_lines(old, "T2.1", None).unwrap();
+        let (_, ledger) = rebase_removal(
+            old,
+            &updated,
+            &deleted,
+            "T2.1",
+            None,
+            Some(baseline),
+            std::slice::from_ref(&chunk),
+        );
+        assert_eq!(ledger, vec![chunk]);
+    }
+
+    #[test]
+    fn rebase_without_a_baseline_updates_only_the_ledger() {
+        let old = "# Tasks\n- [ ] T1.1: a\n- [ ] T2.1: injected\n";
+        let chunk = "- [ ] T2.1: injected\n".to_string();
+        let (updated, deleted) = remove_lines(old, "T2.1", None).unwrap();
+        let (new_baseline, ledger) =
+            rebase_removal(old, &updated, &deleted, "T2.1", None, None, &[chunk]);
+        assert_eq!(new_baseline, None);
+        assert!(ledger.is_empty());
+    }
+
+    #[test]
+    fn rebase_keeps_a_leading_newline_only_when_the_baseline_needs_it() {
+        // The baseline's unterminated last line gained its terminator from
+        // the injected chunk's separator; the rebased baseline ends in `\n`,
+        // so the separator is dropped.
+        let baseline = "# Tasks\n- [ ] T1.1: a";
+        let old = "# Tasks\n- [ ] T1.1: a\n- [ ] T2.1: x\n";
+        let chunk = "\n- [ ] T2.1: x\n".to_string();
+        let (updated, deleted) = remove_lines(old, "T1.1", None).unwrap();
+        let (new_baseline, ledger) = rebase_removal(
+            old,
+            &updated,
+            &deleted,
+            "T1.1",
+            None,
+            Some(baseline),
+            &[chunk],
+        );
+        assert_eq!(new_baseline.as_deref(), Some("# Tasks\n"));
+        assert_eq!(ledger, vec!["- [ ] T2.1: x\n".to_string()]);
+
+        // The agent edited an existing line, so the baseline is rebased by
+        // replay and stays unterminated: the separator is kept.
+        let baseline = "# Tasks\n- [ ] T1.1: a\n- [ ] T1.2: b";
+        let old = "# Tasks\n- [ ] T1.1: a\n- [ ] T1.2: B\n- [ ] T2.1: x\n";
+        let chunk = "\n- [ ] T2.1: x\n".to_string();
+        let (updated, deleted) = remove_lines(old, "T1.1", None).unwrap();
+        let (new_baseline, ledger) = rebase_removal(
+            old,
+            &updated,
+            &deleted,
+            "T1.1",
+            None,
+            Some(baseline),
+            &[chunk],
+        );
+        assert_eq!(new_baseline.as_deref(), Some("# Tasks\n- [ ] T1.1: b"));
+        assert_eq!(ledger, vec!["\n- [ ] T2.1: x\n".to_string()]);
+    }
+
+    #[test]
     fn remove_task_prunes_and_renumbers_on_disk() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("TASKS.md");
@@ -2380,8 +2865,8 @@ mod tests {
 
     #[test]
     fn renumber_pending_keeps_progress_tokens_headings_prose_and_malformed_lines() {
-        let text = "# T\r\n- [x] T1.1: a\r\n## Phase 2\n- [ ] T3.2: [RP.BR!] b\r\nprose\n- [ ] no id\n- [X] T9.9: up\n\n## Phase 4\n  - [ ] H5.4: [RP.BR!] human\n- [ ] 5.9: last";
-        let want = "# T\r\n- [x] T1.1: a\r\n## Phase 2\n- [ ] T2.1: [RP.BR!] b\r\nprose\n- [ ] no id\n- [X] T9.9: up\n\n## Phase 4\n  - [ ] H3.1: [RP.BR!] human\n- [ ] 3.2: last";
+        let text = "# T\r\n- [x] T1.1: a\r\n## Group 2\n- [ ] T3.2: [RP.BR!] b\r\nprose\n- [ ] no id\n- [X] T9.9: up\n\n## Group 4\n  - [ ] H5.4: [RP.BR!] human\n- [ ] 5.9: last";
+        let want = "# T\r\n- [x] T1.1: a\r\n## Group 2\n- [ ] T2.1: [RP.BR!] b\r\nprose\n- [ ] no id\n- [X] T9.9: up\n\n## Group 4\n  - [ ] H3.1: [RP.BR!] human\n- [ ] 3.2: last";
         assert_eq!(renumber_pending(text, None), want);
     }
 
@@ -3203,5 +3688,157 @@ mod tests {
             [("T1.1", "a"), ("T2.1", "b"), ("T3.1", "c"), ("T3.2", "d")]
         );
         assert_eq!(indented(&text, "T2.1", None), pair(TWO_GROUPS, "T1.2"));
+    }
+
+    #[test]
+    fn last_group_with_r_tasks() {
+        let file = "- [x] T3.4: a\n- [ ] R3.5: b\n";
+        let group = last_group(file).unwrap();
+        assert_eq!(group.number, 3);
+        let ids: Vec<&str> = group.tasks.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["T3.4", "R3.5"]);
+        let done: Vec<bool> = group.tasks.iter().map(|t| t.done).collect();
+        assert_eq!(done, [true, false]);
+        assert_eq!(group.highest_minor, 5);
+        assert_eq!(group.pending, 1);
+    }
+
+    #[test]
+    fn next_task_number_with_r_tasks_in_d_group() {
+        let file = "- [ ] D5.1: x\n- [ ] R5.2: y\n";
+        assert_eq!(next_task_number(file), 6);
+    }
+
+    #[test]
+    fn normalize_injected_keeps_r_id() {
+        let file = "- [ ] T3.4: a\n";
+        assert_eq!(normalize_injected("R3.5: fix", file), "- [ ] R3.5: fix");
+    }
+
+    #[test]
+    fn validate_append_with_r_tasks_fails() {
+        let before = "- [x] T3.1: a\n- [ ] R3.2: b\n";
+        let err = validate_append_ids(before, &format!("{before}- [ ] R3.3: c\n")).unwrap_err();
+        assert!(err.contains("T-prefixed"), "{err}");
+    }
+
+    #[test]
+    fn cleanup_keeps_r_tasks_in_group() {
+        let text = "- [x] T1.1: a\n- [ ] R1.2: b\n- [x] T2.1: c\n";
+        assert_eq!(cleanup_text(text), None);
+    }
+
+    #[test]
+    fn write_progress_preserves_r_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("TASKS.md");
+        std::fs::write(&path, "# T\n- [ ] R3.5: fix\n").unwrap();
+        let tasks = load(&path).unwrap();
+        assert!(write_progress(&path, &tasks[0], "[RP.BA]", false).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "# T\n- [ ] R3.5: [RP.BA] fix\n"
+        );
+        assert!(write_progress(&path, &tasks[0], "[RP.BA!]", true).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "# T\n- [x] R3.5: [RP.BA!] fix\n"
+        );
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn edit_task_preserves_r_id() {
+        assert_eq!(
+            edit_task("- [ ] R3.5: old\n", "R3.5", "new", None),
+            Ok("- [ ] R3.5: new\n".to_string())
+        );
+    }
+
+    #[test]
+    fn remove_text_removes_r_line_and_renumbers() {
+        let text = "- [ ] T1.1: a\n- [ ] R1.2: b\n- [ ] T1.3: c\n";
+        assert_eq!(
+            remove_text(text, "R1.2", None).unwrap(),
+            "- [ ] T1.1: a\n- [ ] T1.2: c\n"
+        );
+    }
+
+    #[test]
+    fn find_pending_finds_r_tasks() {
+        let text = "- [ ] T1.1: a\n- [ ] R1.2: b\n- [x] T1.3: c\n";
+        assert_eq!(find_pending(text, "R1.2", None), Ok(1));
+    }
+
+    #[test]
+    fn move_task_preserves_r_prefix() {
+        let text = "- [ ] T1.1: a\n- [ ] R1.2: b\n";
+        let result = move_task(text, "R1.2", MoveDirection::Up, None).unwrap();
+        assert_eq!(result.id, "R1.1");
+        assert!(result.text.contains("- [ ] R1.1: b"));
+        assert!(result.text.contains("- [ ] T1.2: a"));
+    }
+
+    #[test]
+    fn indent_task_preserves_r_prefix() {
+        let text = "## P1\n- [ ] T1.1: a\n## P2\n- [ ] R2.2: d\n";
+        let result = indent_task(text, "R2.2", None).unwrap();
+        assert_eq!(result.id, "R1.2");
+        assert!(result.text.contains("- [ ] R1.2: d"));
+    }
+
+    #[test]
+    fn outdent_task_preserves_r_prefix() {
+        let text = "## P1\n- [ ] T1.1: a\n- [ ] R1.2: b\n## P2\n- [ ] T2.1: c\n";
+        let result = outdent_task(text, "R1.2", None).unwrap();
+        assert_eq!(result.id, "R2.1");
+        assert!(result.text.contains("- [ ] T1.1: a"));
+        assert!(result.text.contains("- [ ] R2.1: b"));
+        assert!(result.text.contains("## P2"));
+        assert!(result.text.contains("- [ ] T3.1: c"));
+    }
+
+    #[test]
+    fn changed_beyond_injected_no_change() {
+        let before = "- [ ] T1.1: a\n";
+        assert!(!changed_beyond_injected(before, before, &[]));
+    }
+
+    #[test]
+    fn changed_beyond_injected_starts_with_before() {
+        let before = "- [ ] T1.1: a\n";
+        let after = "- [ ] T1.1: a\n- [ ] T2.1: b\n";
+        assert!(changed_beyond_injected(before, after, &[]));
+    }
+
+    #[test]
+    fn changed_beyond_injected_does_not_start_with_before() {
+        let before = "- [ ] T1.1: a\n";
+        let after = "- [ ] T2.1: b\n";
+        assert!(changed_beyond_injected(before, after, &[]));
+    }
+
+    #[test]
+    fn changed_beyond_injected_injected_chunk_removed() {
+        let before = "- [ ] T1.1: a\n";
+        let injected = vec!["- [ ] T2.1: b\n".to_string()];
+        let after = format!("{before}- [ ] T2.1: b\n");
+        assert!(!changed_beyond_injected(before, &after, &injected));
+    }
+
+    #[test]
+    fn changed_beyond_injected_injected_chunk_removed_with_extra() {
+        let before = "- [ ] T1.1: a\n";
+        let injected = vec!["- [ ] T2.1: b\n".to_string()];
+        let after = format!("{before}- [ ] T2.1: b\n- [ ] T3.1: c\n");
+        assert!(changed_beyond_injected(before, &after, &injected));
+    }
+
+    #[test]
+    fn changed_beyond_injected_kept_injected_chunk() {
+        let before = "- [ ] T1.1: a\n- [ ] T2.1: b\n";
+        let injected = vec!["- [ ] T2.1: b\n".to_string()];
+        let after = "- [ ] T1.1: a\n- [ ] T2.1: b\n";
+        assert!(!changed_beyond_injected(before, after, &injected));
     }
 }

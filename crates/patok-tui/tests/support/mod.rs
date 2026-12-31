@@ -36,8 +36,12 @@ pub fn snapshot(tasks: &str) -> SnapshotBuilder {
             provider: String::new(),
             model: String::new(),
             settings: BTreeMap::new(),
+            overrides: BTreeMap::new(),
+            profiles: vec![],
+            profile: None,
             pipeline: PipelineState::today(),
             model_catalog: Vec::new(),
+            soft_stop_pending: false,
             recent: vec![],
         },
     }
@@ -81,6 +85,30 @@ impl SnapshotBuilder {
     /// The events a reattaching shell replays.
     pub fn recent(mut self, recent: Vec<EngineEvent>) -> Self {
         self.snapshot.recent = recent;
+        self
+    }
+
+    /// A soft stop is already pending at attach time (D22.1).
+    pub fn soft_stop_pending(mut self) -> Self {
+        self.snapshot.soft_stop_pending = true;
+        self
+    }
+
+    /// Override sources for daemon settings.
+    pub fn overrides(mut self, overrides: BTreeMap<String, String>) -> Self {
+        self.snapshot.overrides = overrides;
+        self
+    }
+
+    /// The selected profile name.
+    pub fn profile(mut self, profile: Option<&str>) -> Self {
+        self.snapshot.profile = profile.map(|s| s.to_string());
+        self
+    }
+
+    /// The profile names defined across the config files (T8.3).
+    pub fn profiles(mut self, profiles: &[&str]) -> Self {
+        self.snapshot.profiles = profiles.iter().map(|s| s.to_string()).collect();
         self
     }
 
@@ -189,7 +217,10 @@ pub fn setup() -> Setup {
         review_in_loop: false,
         review_confidence: data.path().join("review-history.json"),
         open_group: data.path().join("open-group.json"),
-        config_files: patok_config::ConfigFiles::default(),
+        config_files: patok_config::ConfigFiles {
+            user_global: Some(data.path().join("user/patok/config.toml")),
+            user_local: Some(data.path().join("user/patok/config.local.toml")),
+        },
     };
     Setup {
         _dirs: vec![project, runtime, data],

@@ -6,13 +6,13 @@ expression: "draw(&app, 80, 14)"
 ─ Builder ────────────────────────────────────────────────────────────── [ ↓ ] ─
 ┌ Tasks | 3/3 - 0 left ────────────────────────────────────────────────────────┐
 │✔ T1.2  add the parser for task files                                         │
-│✔ T1.3  wire the engine to the shell                                          │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│ a add · e edit · d delete · Enter run discovery · ↑↓ select · HJKL move      │
+│✔ T1.3  wire the engine to the shell                                          ┃
+│                                                                              ┃
+│                                                                              ┃
+│                                                                              ┃
+│                                                                              ┃
+│                                                                              ┃
+│                                                                              ┃
+│ a add · e edit · Space read · d delete · Enter run discovery · ↑↓ select     │
 └──────────────────────────────────────────────────────────────────────────────┘
                                             [ Enter ] run discovery  [ m ] menu

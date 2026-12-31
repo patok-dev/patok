@@ -12,13 +12,31 @@ use patok_core::output::{LineKind, LineOrigin, OutLine, event_lines};
 
 use crate::app::App;
 use crate::modal::Modal;
+use crate::reader::follow_task;
 use crate::view::FrameFocus;
 
 impl App {
+    /// The event reducer, wrapped (T20.3) so the focus reconcile runs after
+    /// every event: an event that clears the message (the planning end)
+    /// returns a focused message frame's focus.
     pub fn apply(&mut self, event: EngineEvent) {
+        self.dispatch_event(event);
+        self.settle_focus();
+    }
+
+    fn dispatch_event(&mut self, event: EngineEvent) {
         // The shared mapping owns the pane's lines; it reads only the pane's
         // open flag, captured here before the state match runs.
         let out = event_lines(&event, self.run.output.is_open());
+
+        // Update tabs before the existing match consumes the event
+        let selected = self.run.tabs.as_ref().map(|t| t.selected);
+        crate::tabs::update_tabs(&mut self.run.tabs, &event);
+        // A scroll position belongs to the pane it was made in.
+        if self.run.tabs.as_ref().map(|t| t.selected) != selected {
+            self.scroll = 0;
+        }
+
         match event {
             EngineEvent::PhaseChanged { phase } => {
                 let was_idle = self.is_idle();
@@ -33,7 +51,7 @@ impl App {
             EngineEvent::TaskStarted { id, .. } => {
                 self.run.current_task = Some(id);
             }
-            EngineEvent::Agent { event } => {
+            EngineEvent::Agent { event, .. } => {
                 // Usage feeds the run state's readout, not the pane; every
                 // other agent event is pure line mapping, applied below.
                 if let AgentEvent::Usage(usage) = event
@@ -83,6 +101,16 @@ impl App {
                         self.run.new_tasks.push(task.id.clone());
                     }
                 }
+                // The open reader stays on its task while the list changes
+                // underneath (SPEC section 13): follow it through edits,
+                // moves and renumbering, and close it when the task was
+                // removed.
+                if self.modals.contains(Modal::Reader) {
+                    match follow_task(&self.run.tasks, &tasks, self.reader.index) {
+                        Some(index) => self.reader.index = index,
+                        None => self.modals.pop(Modal::Reader),
+                    }
+                }
                 self.run.tasks = tasks;
                 // The cursor is an index: clamp it to the new list.
                 let last = self.run.tasks.len().checked_sub(1);
@@ -106,6 +134,12 @@ impl App {
                 self.sync_focus(was_idle);
                 self.sync_session(was_idle);
             }
+            // A pending soft stop started or ended on the engine (D22.1):
+            // the shell shows or clears the pending message and the
+            // soft-stop buttons, unless its own state already drives them.
+            EngineEvent::SoftStopChanged { pending } => {
+                self.soft_stop_changed(pending);
+            }
             EngineEvent::TaskFinished { outcome, .. } => {
                 self.run.current_task = None;
                 if matches!(outcome, TaskOutcome::Done | TaskOutcome::Finished) {
@@ -118,7 +152,8 @@ impl App {
             // from the shared mapping.
             EngineEvent::ConfigChanged { field, value, .. } => {
                 self.settings.insert(field.clone(), value.clone());
-                // a provider change may hide or reveal its role's model row (T3.2)
+                // The role keys feed the role sections' summary rows and the
+                // open role dialog.
                 if self.modals.contains(Modal::Overlay) {
                     self.overlay.sync_readout(&self.settings);
                 }
@@ -143,18 +178,26 @@ impl App {
             EngineEvent::ModelCatalogChanged { catalog } => {
                 self.model_catalog.insert(catalog.provider.clone(), catalog);
             }
+            EngineEvent::OverridesChanged { overrides } => {
+                self.set_overrides(crate::overlay::Schema::Daemon, overrides);
+            }
+            EngineEvent::ProfilesChanged { profiles, active } => {
+                self.profiles = profiles;
+                self.profile = active;
+            }
             EngineEvent::Notice { .. } => {}
         }
-        for line in out.lines {
-            self.run.output.push(line);
-        }
-        if let Some(chunk) = out.append {
-            self.run.output.append(LineOrigin::Agent, &chunk);
-        }
+        // Use Pane::apply which handles per-slot buffering and labelling
+        self.run.output.apply(out);
     }
 
     pub(crate) fn push(&mut self, origin: LineOrigin, kind: LineKind, text: String) {
-        self.run.output.push(OutLine { kind, origin, text });
+        let line = OutLine { kind, origin, text };
+        // The shell's own lines show on whichever tab is in view.
+        for tab in self.run.tabs.iter_mut().flat_map(|group| &mut group.tabs) {
+            tab.pane.push(line.clone());
+        }
+        self.run.output.push(line);
     }
 
     /// The frame focus the engine state implies: the task list while idle, the agent
@@ -168,10 +211,18 @@ impl App {
     }
 
     /// Restores the state-implied focus when the idle/busy classification flips; a
-    /// manual Tab or mouse choice persists while the state stays.
+    /// manual Tab or mouse choice persists while the state stays. T20.3: a
+    /// focused message frame keeps the focus across the flip while its message
+    /// shows -- the frame the focus returns to follows the state instead, so a
+    /// later disappearance lands on the current state's frame, not a stale
+    /// one.
     fn sync_focus(&mut self, was_idle: bool) {
         if was_idle != self.is_idle() {
-            self.focus = self.state_focus();
+            if self.focus == FrameFocus::Message && self.status.is_some() {
+                self.message_return = self.state_focus();
+            } else {
+                self.focus = self.state_focus();
+            }
         }
     }
 
@@ -219,8 +270,12 @@ mod tests {
                 provider: "claude".into(),
                 model: String::new(),
                 settings: BTreeMap::new(),
+                overrides: Default::default(),
+                profiles: vec![],
+                profile: None,
                 pipeline: PipelineState::today(),
                 model_catalog: Vec::new(),
+                soft_stop_pending: false,
                 recent: vec![],
             },
             "0.1.0".into(),
@@ -294,8 +349,12 @@ mod tests {
                 provider: "claude".into(),
                 model: String::new(),
                 settings: BTreeMap::new(),
+                overrides: Default::default(),
+                profiles: vec![],
+                profile: None,
                 pipeline: PipelineState::today(),
                 model_catalog: Vec::new(),
+                soft_stop_pending: false,
                 recent: vec![
                     EngineEvent::AgentChanged {
                         agent: "planner".into(),
@@ -329,8 +388,12 @@ mod tests {
                 provider: "claude".into(),
                 model: String::new(),
                 settings: BTreeMap::new(),
+                overrides: Default::default(),
+                profiles: vec![],
+                profile: None,
                 pipeline: PipelineState::today(),
                 model_catalog: Vec::new(),
+                soft_stop_pending: false,
                 recent: vec![EngineEvent::AgentChanged {
                     agent: "planner".into(),
                     started_ms: started_ms_ago(10_000),
@@ -398,8 +461,12 @@ mod tests {
                 provider: "claude".into(),
                 model: String::new(),
                 settings: BTreeMap::new(),
+                overrides: Default::default(),
+                profiles: vec![],
+                profile: None,
                 pipeline: PipelineState::today(),
                 model_catalog: vec![pending.clone()],
+                soft_stop_pending: false,
                 recent: vec![],
             },
             "0.1.0".into(),

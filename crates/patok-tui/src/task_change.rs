@@ -9,20 +9,30 @@ use crate::modal::Modal;
 
 impl App {
     /// The action for a change of the selected task, or `Action::None` with a
-    /// status message when the row cannot be changed.
+    /// status message when the row cannot be changed. A successful non-dialog
+    /// change (move, indent) drops an old refusal message (SPEC section 14,
+    /// T20.5); Remove sits on the delete dialog path, whose open and confirm
+    /// keep the message.
     pub(crate) fn change_selected_task(&mut self, change: TaskChange) -> Action {
         match self.changeable_task(change.verb()) {
-            Some(i) => Action::ChangeTask {
-                id: self.run.tasks[i].id.clone(),
-                change,
-            },
+            Some(i) => {
+                if change != TaskChange::Remove {
+                    self.status = None;
+                }
+                Action::ChangeTask {
+                    id: self.run.tasks[i].id.clone(),
+                    change,
+                }
+            }
             None => Action::None,
         }
     }
 
     /// The index of the selected task when it may be changed; otherwise sets
     /// the refusal status (no task, malformed, done, running; `verb` names the
-    /// refused change) and returns `None`. A success clears the status.
+    /// refused change) and returns `None`. A success leaves the status alone
+    /// (T20.5): the edit and delete dialog openers keep the message, and
+    /// `change_selected_task` clears it for the non-dialog changes.
     pub(crate) fn changeable_task(&mut self, verb: &str) -> Option<usize> {
         let Some(i) = self.selected_task_index() else {
             self.status = Some("No task to change.".into());
@@ -32,7 +42,6 @@ impl App {
             self.status = Some(message);
             return None;
         }
-        self.status = None;
         Some(i)
     }
 
@@ -50,6 +59,16 @@ impl App {
         } else {
             None
         }
+    }
+
+    /// Whether task `i` may be edited (T18.1): the one rule the `e` key, the
+    /// edit dialog's opener and the reader's Edit button and `e` key all
+    /// share -- pending only: not done, not running, not malformed.
+    pub(crate) fn editable(&self, i: usize) -> bool {
+        self.run
+            .tasks
+            .get(i)
+            .is_some_and(|_| self.refusal(i, "edited").is_none())
     }
 
     /// The `d` key (T7.2): opens the delete confirmation for the selected
@@ -75,7 +94,9 @@ impl App {
 
     /// The delete dialog's Delete choice (T7.2): the task list may have
     /// changed while the dialog was open, so the pending id is looked up and
-    /// checked again before the remove action is returned.
+    /// checked again before the remove action is returned. A successful
+    /// removal keeps the status message (SPEC section 14, T20.5) -- the dialog
+    /// path no longer clears it.
     pub(crate) fn confirm_delete(&mut self) -> Action {
         let id = std::mem::take(&mut self.delete.id);
         let Some(i) = self.run.tasks.iter().position(|t| t.id == id) else {
@@ -86,7 +107,6 @@ impl App {
             self.status = Some(message);
             return Action::None;
         }
-        self.status = None;
         Action::ChangeTask {
             id,
             change: TaskChange::Remove,
@@ -145,6 +165,7 @@ impl App {
         }
         self.task_cursor = Some(target);
         self.task_scroll = 0;
+        self.task_below = 0;
     }
 }
 
@@ -160,7 +181,7 @@ mod tests {
     fn app_with(text: &str) -> App {
         App::new(
             Snapshot {
-                project_dir: "/home/user/demo".into(),
+                project_dir: "/home/Zeal/dev/context/patok-review/src/patok".into(),
                 phase: Phase::Startup,
                 tasks: patok_core::task::parse(text),
                 current_task: None,
@@ -169,8 +190,12 @@ mod tests {
                 provider: "claude".into(),
                 model: String::new(),
                 settings: BTreeMap::new(),
+                overrides: Default::default(),
+                profiles: vec![],
+                profile: None,
                 pipeline: PipelineState::today(),
                 model_catalog: Vec::new(),
+                soft_stop_pending: false,
                 recent: vec![],
             },
             "0.1.0".into(),
@@ -234,7 +259,45 @@ mod tests {
                 change: TaskChange::Indent
             }
         );
+        // A successful non-dialog change still drops an old refusal (T20.5).
         assert_eq!(app.status, None);
+        // Remove sits on the delete dialog path, so it keeps the message.
+        app.status = Some("old".into());
+        assert_eq!(
+            app.change_selected_task(TaskChange::Remove),
+            Action::ChangeTask {
+                id: "T1.2".into(),
+                change: TaskChange::Remove
+            }
+        );
+        assert_eq!(app.status.as_deref(), Some("old"));
+    }
+
+    /// T20.5: opening the edit and delete dialogs, and the delete dialog's
+    /// Delete choice, keep a preset status message.
+    #[test]
+    fn the_edit_and_delete_dialog_paths_keep_the_message() {
+        let mut app = app_with(FOUR);
+        app.task_cursor = Some(1);
+        app.status = Some("old".into());
+        assert_eq!(app.delete_selected_task(), Action::None);
+        assert_eq!(app.modals.top(), Some(Modal::Delete));
+        assert_eq!(app.status.as_deref(), Some("old"));
+        assert_eq!(
+            app.confirm_delete(),
+            Action::ChangeTask {
+                id: "T1.2".into(),
+                change: TaskChange::Remove
+            }
+        );
+        assert_eq!(app.status.as_deref(), Some("old"));
+
+        let mut app = app_with(FOUR);
+        app.task_cursor = Some(1);
+        app.status = Some("old".into());
+        assert_eq!(app.edit_selected_task(), Action::None);
+        assert_eq!(app.modals.top(), Some(Modal::Dialog));
+        assert_eq!(app.status.as_deref(), Some("old"));
     }
 
     #[test]

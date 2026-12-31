@@ -1,0 +1,44 @@
+---
+source: crates/patok-tui/tests/overlay.rs
+expression: screen
+---
+─ Stopped ─ sprint ─ alpha ─── [ R ] > [ P ] > [ B ] > [ R ]   [ D ] ───────────────────────────────
+┌ Builder | Claude Code ───────────────────────────────────────────────────────────────────────────┐
+│no output yet                                                                                     │
+│                                                                                                  │
+│    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
+│    │  ▾ General                                                                            ┃│    │
+│    │      run mode  ‹ sprint ›                                                             ┃│    │
+└────│▶     Profile  ‹ alpha ›                                                               ┃│────┘
+┌ Tas│  ▾ Research                                                                           ┃│────┐
+│○ T1│      agents  claude/sonnet                                                            ┃│    │
+│    │      [ ] skip for simple tasks                                                        ┃│    │
+│    │      [ ] groupwise                                                                    ┃│    │
+│    │  ▾ Planner                                                                            ┃│    │
+│    │      agents  claude/opus                                                              ││    │
+│    │      [ ] enabled                                                                      ││    │
+│    │      [ ] groupwise                                                                    ││    │
+│    │  ▾ Builder   ┌────────────────────── New profile ──────────────── [ x ] ┐             ││    │
+│    │      agents  │Name                                                      │             ││    │
+│    │  ▾ Reviewer  │› bet                                                     │             ││    │
+│    │      agents  │                                                          │             ││    │
+│    │      [ ] enab│                                                          │             ││    │
+│    │      [ ] skip│                        [ Enter ] Confirm  [ Esc ] Cancel │             ││    │
+│    │      skip aft└──────────────────────────────────────────────────────────┘             ││    │
+│    │      [ ] groupwise                                                                    ││    │
+│    │      multipass threshold  8                                                           ││    │
+│    │┌────────────────────────────────────── Profile ───────────────────────────────────────┐│    │
+│    ││The active profile name. Unset, empty string or 'default' uses the default profile. A ││    │
+│    ││change applies at the next task start, or at the next group when a groupwise option is││    │
+│    ││on.                                                                                   ││    │
+│    ││                                                                                      ││    │
+│    ││                                                                                      ││    │
+│    ││                                                                                      ││    │
+│    │└──────────────────────────────────────────────────────────────────────────────────────┘│    │
+│    │engine 0.1.0 · shell 0.0.0                                                              │    │
+│    │ ↑↓ move · ←→ switch profile · n new · r rename · d delete                [ Esc ] Close │    │
+│    └────────────────────────────────────────────────────────────────────────────────────────┘    │
+│                                                                                                  │
+│ a add · e edit · Space read · d delete · Enter start · ↑↓ select · HJKL move · Tab output        │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+                                                                        [ Enter ] start  [ m ] menu

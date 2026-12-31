@@ -15,6 +15,6 @@ expression: "draw(&app, 60, 16)"
 │  │ ↑↓ move          [ Enter ] Confirm  [ Esc ] Cancel │  │
 │  └────────────────────────────────────────────────────┘  │
 │                                                          │
-│ a add · e edit · d delete · Enter start · ↑↓ select      │
+│ a add · e edit · Space read · d delete · Enter start     │
 └──────────────────────────────────────────────────────────┘
                                 [ Enter ] start  [ m ] menu

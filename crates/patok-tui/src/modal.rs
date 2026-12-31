@@ -6,22 +6,29 @@
 //! trait once, instead of seven `on_*_key` / `on_*_mouse` pairs on `App`.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use patok_config::SettingValue;
 use patok_core::event::Phase;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 
-use crate::app::{Action, App, DialogKind, MenuChoice, SOFT_STOP_PENDING, menu_entries};
+use crate::agents::{open_role_dialog, role_dialog_key, role_dialog_mouse};
+use crate::app::{
+    Action, App, DialogKind, MenuChoice, SOFT_STOP_PENDING, StopButtons, menu_entries,
+};
 use crate::choice::{ChoiceKey, ChoiceMouse, choice_area, choice_key, choice_mouse};
 use crate::hit::{
     chip_clicked, close_clicked, footer_button_code, left_click_in, menu_row_at, settings_row_at,
     theme_row_at,
 };
 use crate::model_picker::{MODEL_PICKER_BUTTONS, ModelPicker};
-use crate::overlay::{Entry, SETTINGS_CHOICES, header_fold};
-use crate::ui::{dialogs, model_picker, settings};
+use crate::overlay::{
+    Entry, FieldKind, PROFILE_DELETE_CHOICES, ProfileDeleteChoice, ProfileDeleteDialog,
+    ProfileNameDialog, ProfileNameKind, SETTINGS_CHOICES, StatusLevel, header_fold,
+};
+use crate::reader::{reader_key, reader_mouse};
+use crate::ui::{agents, dialogs, model_picker, reader, settings};
 use crate::view::{DELETE_CHOICES, DeleteChoice, STOP_CHOICES, StopChoice};
 
 /// Which modal is open (finding 20): one enum over the modals plus the
@@ -44,12 +51,21 @@ pub enum Modal {
     Confirm,
     /// The theme picker.
     Theme,
-    /// The model picker, stacked on the settings overlay (T4.4).
+    /// The model picker, stacked on the settings overlay or on the role dialog.
     ModelPicker,
+    /// A role's agents dialog, stacked on the settings overlay (SPEC section 8).
+    RoleDialog,
+    /// The profile name dialog (new profile or rename), stacked on the
+    /// settings overlay (T8.4).
+    ProfileName,
+    /// The profile delete confirmation, stacked on the settings overlay (T8.4).
+    ProfileDelete,
     /// The interactive provider picker.
     InteractivePicker,
     /// The embedded provider terminal (T2.3).
     Terminal,
+    /// The task reader popup (SPEC section 13, T18.1).
+    Reader,
 }
 
 /// The open modals, one stack (finding 20, the rest): the bottom modal first,
@@ -58,20 +74,27 @@ pub enum Modal {
 /// stack, so they cannot disagree.
 ///
 /// Which combinations are legitimately open together, from reading every
-/// opener: two, both over [`Modal::Overlay`]. The unsaved-changes confirm
+/// opener: five, all over [`Modal::Overlay`]. The unsaved-changes confirm
 /// dialog over a dirty settings overlay, created solely by the overlay's own
 /// close path (Esc or q on a dirty overlay), popped by its Cancel choice and
-/// closed together with the overlay by its Save and Discard choices. And the
-/// model picker, opened by Enter, Space or a click on a `*_model` row and
-/// popped by its own Esc, Select or Custom (T4.4). Every other modal is opened only
-/// with an empty stack: an open modal swallows every key and mouse event, so
-/// the direct keys (`t`, `m`, `?`, `a`, `d` and Esc while a run is active)
-/// and the three status-bar chips never run while another modal is open.
-/// The m menu's Enter entries are replacements, not stacks -- the menu
-/// closes first, then the target opens -- and a click on the menu chip while
-/// the menu is open closes it. So [`ModalStack::push`] accepts only an empty
-/// stack or the confirm or the model picker over the overlay; every other
-/// push is a refused no-op.
+/// closed together with the overlay by its Save and Discard choices. The role
+/// dialog, opened by Enter, Space or a click on an Agents-section role row and
+/// popped by its own Esc, q, Done or [x] (SPEC section 8). The model picker,
+/// opened by Enter on a role dialog's agent row and stacked over the overlay
+/// or the role dialog, popped by its own Esc, Select or Custom. The profile
+/// name dialog, opened by `n` (new) or `r` (rename) on the Profile row and
+/// popped by its Enter, Esc or [x] (T8.4). And the profile delete
+/// confirmation, opened by `d` on the Profile row and popped by its Enter,
+/// Esc or [x] (T8.4). Every other modal is opened only with an empty stack: an
+/// open modal swallows every key and mouse event, so the direct keys (`t`,
+/// `m`, `?`, `a`, `d` and Esc while a run is active) and the three status-bar
+/// chips never run while another modal is open. The m menu's Enter entries are
+/// replacements, not stacks -- the menu closes first, then the target opens --
+/// and a click on the menu chip while the menu is open closes it. So
+/// [`ModalStack::push`] accepts only an empty stack, the confirm, the role
+/// dialog, the model picker, the profile name dialog or the profile delete
+/// confirmation over the overlay, and the model picker over the role dialog;
+/// every other push is a refused no-op.
 #[derive(Default)]
 pub(crate) struct ModalStack {
     /// The open modals, bottom first.
@@ -90,14 +113,31 @@ impl ModalStack {
     /// state untouched.
     pub(crate) fn push(&mut self, modal: Modal) -> bool {
         let stacks = match (self.modals.last(), modal) {
-            // A modal opens on the empty stack; the confirm and the model
-            // picker are not modals of their own, they exist only stacked on
-            // the overlay.
-            (None, Modal::Confirm | Modal::ModelPicker) => false,
+            // A modal opens on the empty stack; the confirm, the role dialog,
+            // the model picker and the two profile dialogs are not modals of
+            // their own, they exist only stacked on the overlay (the picker
+            // also on the role dialog).
+            (
+                None,
+                Modal::Confirm
+                | Modal::ModelPicker
+                | Modal::RoleDialog
+                | Modal::ProfileName
+                | Modal::ProfileDelete,
+            ) => false,
             (None, _) => true,
-            // The legitimate co-open pairs: the unsaved-changes dialog or the
-            // model picker over the settings overlay.
-            (Some(&Modal::Overlay), Modal::Confirm | Modal::ModelPicker) => true,
+            // The legitimate co-open pairs: the unsaved-changes dialog, the
+            // role dialog, the model picker and the two profile dialogs over
+            // the settings overlay, and the model picker over the role dialog.
+            (
+                Some(&Modal::Overlay),
+                Modal::Confirm
+                | Modal::ModelPicker
+                | Modal::RoleDialog
+                | Modal::ProfileName
+                | Modal::ProfileDelete,
+            ) => true,
+            (Some(&Modal::RoleDialog), Modal::ModelPicker) => true,
             (Some(_), _) => false,
         };
         if stacks {
@@ -155,6 +195,20 @@ pub(crate) const TERMINAL_BUTTONS: [(&str, &str); 1] = [("Ctrl+]", "Close")];
 /// The theme picker's footer buttons (finding 20): shared by the renderer
 /// and the mouse hit-test.
 pub(crate) const THEME_BUTTONS: [(&str, &str); 2] = [("Enter", "Save"), ("Esc", "Cancel")];
+
+/// The role dialog's footer buttons: Done stands for Esc, shared by the
+/// renderer and the mouse hit-test.
+pub(crate) const ROLE_DIALOG_BUTTONS: [(&str, &str); 1] = [("Esc", "Done")];
+
+/// The profile name dialog's footer buttons (T8.4): shared by the renderer
+/// and the mouse hit-test.
+pub(crate) const PROFILE_NAME_BUTTONS: [(&str, &str); 2] =
+    [("Enter", "Confirm"), ("Esc", "Cancel")];
+
+/// The profile delete confirmation's footer buttons (T8.4): shared by the
+/// renderer and the mouse hit-test.
+pub(crate) const PROFILE_DELETE_BUTTONS: [(&str, &str); 2] =
+    [("Enter", "Confirm"), ("Esc", "Cancel")];
 
 /// The settings overlay's footer buttons (finding 20): shared by the
 /// renderer and the mouse hit-test.
@@ -215,10 +269,16 @@ impl ModalLayer for Modal {
             Modal::Menu => dialogs::menu_area(screen, app.run.phase == Phase::Running),
             Modal::Theme => dialogs::theme_area(screen),
             Modal::ModelPicker => model_picker_rect(app, screen),
+            Modal::RoleDialog => agents::role_dialog_area(app, screen),
+            Modal::ProfileName => settings::profile_name_area(screen),
+            Modal::ProfileDelete => choice_area(screen),
             Modal::InteractivePicker => {
                 dialogs::interactive_picker_area(screen, app.run.phase == Phase::Running)
             }
             Modal::Terminal => dialogs::terminal_area(screen),
+            // The reader uses the shared dialog area, so its size does not
+            // depend on the shown task's text (SPEC section 13).
+            Modal::Reader => dialogs::dialog_area(screen),
         }
     }
 
@@ -232,8 +292,22 @@ impl ModalLayer for Modal {
             Modal::Confirm => Cow::Borrowed(&CONFIRM_BUTTONS),
             Modal::Theme => Cow::Borrowed(&THEME_BUTTONS),
             Modal::ModelPicker => Cow::Borrowed(&MODEL_PICKER_BUTTONS),
+            Modal::RoleDialog => Cow::Borrowed(&ROLE_DIALOG_BUTTONS),
+            Modal::ProfileName => Cow::Borrowed(&PROFILE_NAME_BUTTONS),
+            Modal::ProfileDelete => Cow::Borrowed(&PROFILE_DELETE_BUTTONS),
             Modal::InteractivePicker => Cow::Borrowed(&PICKER_BUTTONS),
             Modal::Terminal => Cow::Borrowed(&TERMINAL_BUTTONS),
+            // The reader's buttons are computed (SPEC section 13): Edit
+            // joins only while the shown task is pending -- for a done or
+            // running task it is inactive and not advertised.
+            Modal::Reader => {
+                let mut buttons = vec![("←", "Prev"), ("→", "Next")];
+                if app.editable(app.reader.index) {
+                    buttons.push(("e", "Edit"));
+                }
+                buttons.push(("Esc", "Close"));
+                Cow::Owned(buttons)
+            }
         }
     }
 
@@ -249,8 +323,12 @@ impl ModalLayer for Modal {
             Modal::Confirm => app.overlay.on_confirm_key(&mut app.modals, key.code),
             Modal::Theme => theme_key(app, key, ctrl),
             Modal::ModelPicker => model_picker_key(app, key),
+            Modal::RoleDialog => role_dialog_key(app, key),
+            Modal::ProfileName => profile_name_key(app, key),
+            Modal::ProfileDelete => profile_delete_key(app, key),
             Modal::InteractivePicker => picker_key(app, key),
             Modal::Terminal => app.terminal_key(key),
+            Modal::Reader => reader_key(app, key, ctrl),
         }
     }
 
@@ -264,8 +342,12 @@ impl ModalLayer for Modal {
             Modal::Confirm => confirm_mouse(app, mouse),
             Modal::Theme => theme_mouse(app, mouse),
             Modal::ModelPicker => model_picker_mouse(app, mouse),
+            Modal::RoleDialog => role_dialog_mouse(app, mouse),
+            Modal::ProfileName => profile_name_mouse(app, mouse),
+            Modal::ProfileDelete => profile_delete_mouse(app, mouse),
             Modal::InteractivePicker => picker_mouse(app, mouse),
             Modal::Terminal => app.terminal_mouse(mouse),
+            Modal::Reader => reader_mouse(app, mouse),
         }
     }
 
@@ -284,8 +366,12 @@ impl ModalLayer for Modal {
                     model_picker::render_model_picker(frame, app.theme(), &state.picker, catalog);
                 }
             }
+            Modal::RoleDialog => agents::render_role_dialog(frame, app),
+            Modal::ProfileName => settings::render_profile_name(frame, app),
+            Modal::ProfileDelete => settings::render_profile_delete(frame, app),
             Modal::InteractivePicker => dialogs::render_interactive_picker(frame, app),
             Modal::Terminal => dialogs::render_terminal(frame, app),
+            Modal::Reader => reader::render_reader(frame, app),
         }
     }
 }
@@ -300,22 +386,392 @@ fn bare(code: KeyCode) -> KeyEvent {
 /// before the state is borrowed mutably.
 fn overlay_key(app: &mut App, key: KeyEvent) -> Action {
     let entry = app.overlay.focused();
-    let current = app.setting_value(entry);
-    // Enter/Space on a model row whose role's (draft) provider is known opens
-    // the model picker over the overlay (T4.4); an unknown provider keeps the
-    // inline editor.
+    // Enter and Space on a role row open the role's dialog -- before the
+    // override guard, because an overridden role still opens (its dialog's
+    // read-only rows name the source). A row click runs this same Enter.
     if app.overlay.editor.is_none()
         && matches!(key.code, KeyCode::Enter | KeyCode::Char(' '))
         && let Entry::Row(row) = entry
-        && let Some(provider) = app.overlay.model_provider(row)
+        && let FieldKind::Role(role) = row.kind
     {
-        let current = current
-            .as_ref()
-            .and_then(SettingValue::as_str)
-            .unwrap_or("");
-        return app.open_model_picker(row, provider, current);
+        return open_role_dialog(app, role);
     }
-    app.overlay.on_key(&mut app.modals, key, current)
+    let current = app.setting_value(entry);
+    // Guard: on an overridden row with no editor open, Enter, Space, Left, Right
+    // and unmodified h/l do nothing (read-only).
+    if app.overlay.editor.is_none()
+        && let Entry::Row(row) = entry
+        && app.override_source(row.schema, row.key).is_some()
+        && matches!(
+            key.code,
+            KeyCode::Enter
+                | KeyCode::Char(' ')
+                | KeyCode::Left
+                | KeyCode::Right
+                | KeyCode::Char('h')
+                | KeyCode::Char('l')
+        )
+    {
+        return Action::None;
+    }
+    // Left/Right (and h/l) on the Profile row switch the selected profile at
+    // once through the engine's profile command (T8.3) -- after the override
+    // guard, so an overridden `profile` key stays read-only and sends nothing.
+    if app.overlay.editor.is_none()
+        && let Entry::Row(row) = entry
+        && let FieldKind::Profile = row.kind
+    {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let step = match key.code {
+            KeyCode::Left => Some(-1),
+            KeyCode::Right => Some(1),
+            KeyCode::Char('h') if !ctrl => Some(-1),
+            KeyCode::Char('l') if !ctrl => Some(1),
+            _ => None,
+        };
+        if let Some(step) = step {
+            return cycle_profile(app, step);
+        }
+        // n/r/d create, rename and delete profiles (T8.4) -- at once through
+        // the engine's profile command, like the switch, never as drafts.
+        if !ctrl
+            && matches!(
+                key.code,
+                KeyCode::Char('n') | KeyCode::Char('r') | KeyCode::Char('d')
+            )
+        {
+            return profile_row_key(app, key.code);
+        }
+    }
+    let action = app.overlay.on_key(&mut app.modals, key, current);
+    app.overlay.lock_fields(&app.daemon_overrides);
+    action
+}
+
+/// Left/Right on the Profile row cycle the selected profile: `default`
+/// followed by `app.profiles`, wrapping (T8.3, SPEC section 8). The switch
+/// acts at once through the engine's profile command, not as a draft: with
+/// unsaved drafts it is refused with a message and sends nothing, and with
+/// no other profile there is nothing to switch to. Selecting `default` is
+/// `Select(None)`.
+fn cycle_profile(app: &mut App, step: isize) -> Action {
+    if app.overlay.dirty() {
+        app.overlay.status = Some((
+            "Save or discard the drafted changes first".to_string(),
+            crate::overlay::StatusLevel::Info,
+        ));
+        return Action::None;
+    }
+    // `default` first, then every defined profile; the cycle wraps.
+    let mut options: Vec<Option<String>> = vec![None];
+    options.extend(app.profiles.iter().cloned().map(Some));
+    if options.len() < 2 {
+        // No other profile exists: nothing to switch to.
+        return Action::None;
+    }
+    let current = app.profile.clone();
+    let index = options
+        .iter()
+        .position(|option| *option == current)
+        .unwrap_or(0);
+    let next =
+        options[((index as isize + step).rem_euclid(options.len() as isize)) as usize].clone();
+    Action::Profile(patok_core::settings::ProfileAction::Select(next))
+}
+
+/// The message a profile dialog's confirm shows when `profile` became
+/// overridden while the dialog was open (T8.4): the engine's own rejection
+/// text, shown on the overlay's status line, where engine rejections show.
+const PROFILE_OVERRIDDEN_MESSAGE: &str = "profile is set by an override and cannot be changed";
+
+/// `n`/`r`/`d` on the Profile row (T8.4): create, rename and delete profiles
+/// at once through the engine's profile command, like the Left/Right switch.
+/// All three are refused with unsaved drafts (the switch's message) and when
+/// `profile` is overridden (the read-only row sends nothing, like its switch
+/// keys); `r` and `d` on `default` show a message, because the default
+/// profile is fixed and cannot be renamed or deleted (SPEC section 3).
+fn profile_row_key(app: &mut App, code: KeyCode) -> Action {
+    if app.daemon_overrides.contains_key("profile") {
+        return Action::None;
+    }
+    if app.overlay.dirty() {
+        app.overlay.status = Some((
+            "Save or discard the drafted changes first".to_string(),
+            StatusLevel::Info,
+        ));
+        return Action::None;
+    }
+    match code {
+        KeyCode::Char('n') => open_profile_name(app, ProfileNameKind::Add),
+        KeyCode::Char('r') => match app.profile.clone() {
+            Some(from) => open_profile_name(app, ProfileNameKind::Rename { from }),
+            None => {
+                app.overlay.status = Some((
+                    "The default profile cannot be renamed".to_string(),
+                    StatusLevel::Info,
+                ));
+                Action::None
+            }
+        },
+        KeyCode::Char('d') => match app.profile.clone() {
+            Some(name) => open_profile_delete(app, name),
+            None => {
+                app.overlay.status = Some((
+                    "The default profile cannot be deleted".to_string(),
+                    StatusLevel::Info,
+                ));
+                Action::None
+            }
+        },
+        _ => Action::None,
+    }
+}
+
+/// Opens the profile name dialog over the settings overlay (T8.4). A refused
+/// push (another modal already open) is a no-op. A rename pre-fills the
+/// buffer with the captured current name.
+fn open_profile_name(app: &mut App, kind: ProfileNameKind) -> Action {
+    if !app.modals.push(Modal::ProfileName) {
+        return Action::None;
+    }
+    let buffer = match &kind {
+        ProfileNameKind::Add => String::new(),
+        ProfileNameKind::Rename { from } => from.clone(),
+    };
+    app.overlay.profile_name = Some(ProfileNameDialog {
+        kind,
+        buffer,
+        status: None,
+        close: Cell::new(Rect::default()),
+        footer: Cell::new(Rect::default()),
+    });
+    Action::None
+}
+
+/// Closes the profile name dialog with no effect: Esc, the [x] and the Cancel
+/// button all run this path.
+fn close_profile_name(app: &mut App) {
+    app.modals.pop(Modal::ProfileName);
+    app.overlay.profile_name = None;
+}
+
+/// Opens the profile delete confirmation over the settings overlay (T8.4),
+/// capturing the profile name now: the selected profile can change while the
+/// dialog is open. A refused push is a no-op. The default selection is the
+/// first choice, Delete, like the delete-task dialog's.
+fn open_profile_delete(app: &mut App, name: String) -> Action {
+    if !app.modals.push(Modal::ProfileDelete) {
+        return Action::None;
+    }
+    app.overlay.profile_delete = Some(ProfileDeleteDialog {
+        name,
+        selected: 0,
+        close: Cell::new(Rect::default()),
+        body: Cell::new(Rect::default()),
+        footer: Cell::new(Rect::default()),
+    });
+    Action::None
+}
+
+/// Closes the profile delete confirmation with no effect.
+fn close_profile_delete(app: &mut App) {
+    app.modals.pop(Modal::ProfileDelete);
+    app.overlay.profile_delete = None;
+}
+
+/// The profile name dialog's keys (T8.4): typing edits the buffer, Backspace
+/// and Ctrl+U work, Enter confirms, Esc cancels, and everything else is
+/// swallowed.
+fn profile_name_key(app: &mut App, key: KeyEvent) -> Action {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    match key.code {
+        KeyCode::Esc => {
+            close_profile_name(app);
+            Action::None
+        }
+        KeyCode::Enter => confirm_profile_name(app),
+        KeyCode::Backspace => {
+            if let Some(dialog) = app.overlay.profile_name.as_mut() {
+                dialog.buffer.pop();
+            }
+            Action::None
+        }
+        KeyCode::Char('u') if ctrl => {
+            if let Some(dialog) = app.overlay.profile_name.as_mut() {
+                dialog.buffer.clear();
+            }
+            Action::None
+        }
+        KeyCode::Char(c) if !ctrl && !c.is_control() => {
+            if let Some(dialog) = app.overlay.profile_name.as_mut() {
+                dialog.buffer.push(c);
+            }
+            Action::None
+        }
+        _ => Action::None,
+    }
+}
+
+/// Enter in the profile name dialog (T8.4): validate the trimmed buffer with
+/// `validate_profile_name` against the app's profile list -- an error shows
+/// inside the dialog and keeps it open. Renaming to the unchanged name just
+/// closes (the engine would reject it as "already exists"). Otherwise the
+/// dialog closes and the add or rename command goes out through the engine's
+/// profile command; its rejection shows on the overlay's status line. If
+/// `profile` became overridden while the dialog was open, confirming sends
+/// nothing, closes the dialog and shows the message on the overlay's status
+/// line.
+fn confirm_profile_name(app: &mut App) -> Action {
+    if app.daemon_overrides.contains_key("profile") {
+        close_profile_name(app);
+        app.overlay.status = Some((PROFILE_OVERRIDDEN_MESSAGE.to_string(), StatusLevel::Error));
+        return Action::None;
+    }
+    let Some(dialog) = app.overlay.profile_name.as_ref() else {
+        return Action::None;
+    };
+    let kind = dialog.kind.clone();
+    let name = dialog.buffer.trim().to_string();
+    if let ProfileNameKind::Rename { from } = &kind
+        && name == *from
+    {
+        close_profile_name(app);
+        return Action::None;
+    }
+    match patok_core::settings::validate_profile_name(&name, &app.profiles) {
+        Err(error) => {
+            if let Some(dialog) = app.overlay.profile_name.as_mut() {
+                dialog.status = Some(error);
+            }
+            Action::None
+        }
+        Ok(validated) => {
+            close_profile_name(app);
+            match kind {
+                ProfileNameKind::Add => {
+                    Action::Profile(patok_core::settings::ProfileAction::Add(validated))
+                }
+                ProfileNameKind::Rename { from } => {
+                    Action::Profile(patok_core::settings::ProfileAction::Rename {
+                        from,
+                        to: validated,
+                    })
+                }
+            }
+        }
+    }
+}
+
+/// The profile name dialog's mouse handling (T8.4): the title row's [x] and
+/// the footer's buttons run their keys through the dialog's key path;
+/// everything else is swallowed (the buffer is keyboard-edited).
+fn profile_name_mouse(app: &mut App, mouse: MouseEvent) -> Action {
+    let Some(dialog) = app.overlay.profile_name.as_ref() else {
+        app.modals.pop(Modal::ProfileName);
+        return Action::None;
+    };
+    if close_clicked(&mouse, dialog.close.get()) {
+        return profile_name_key(app, bare(KeyCode::Esc));
+    }
+    let buttons = Modal::ProfileName.buttons(app);
+    if let Some(code) = footer_button_code(&mouse, dialog.footer.get(), &buttons) {
+        return profile_name_key(app, bare(code));
+    }
+    Action::None
+}
+
+/// The profile delete confirmation's keys (T8.4): Up/Down move the selection,
+/// Enter on Delete emits the delete command for the captured name, Enter on
+/// Cancel and Esc close with no effect, and everything else is swallowed. The
+/// shared choice-dialog key handling moves the selection; this owns only the
+/// Enter dispatch.
+fn profile_delete_key(app: &mut App, key: KeyEvent) -> Action {
+    let outcome = {
+        let Some(dialog) = app.overlay.profile_delete.as_mut() else {
+            app.modals.pop(Modal::ProfileDelete);
+            return Action::None;
+        };
+        choice_key(
+            key.code,
+            false,
+            PROFILE_DELETE_CHOICES.len(),
+            &mut dialog.selected,
+        )
+    };
+    match outcome {
+        ChoiceKey::Close => {
+            close_profile_delete(app);
+            Action::None
+        }
+        ChoiceKey::Enter(index) => match PROFILE_DELETE_CHOICES[index] {
+            ProfileDeleteChoice::Delete => confirm_profile_delete(app),
+            ProfileDeleteChoice::Cancel => {
+                close_profile_delete(app);
+                Action::None
+            }
+        },
+        ChoiceKey::Swallowed => Action::None,
+    }
+}
+
+/// Enter on the delete confirmation's Delete choice (T8.4): the dialog closes
+/// and the delete command for the captured name goes out through the engine's
+/// profile command; its rejection shows on the overlay's status line. If
+/// `profile` became overridden while the dialog was open, confirming sends
+/// nothing, closes the dialog and shows the message on the overlay's status
+/// line.
+fn confirm_profile_delete(app: &mut App) -> Action {
+    if app.daemon_overrides.contains_key("profile") {
+        close_profile_delete(app);
+        app.overlay.status = Some((PROFILE_OVERRIDDEN_MESSAGE.to_string(), StatusLevel::Error));
+        return Action::None;
+    }
+    let Some(dialog) = app.overlay.profile_delete.as_ref() else {
+        return Action::None;
+    };
+    let name = dialog.name.clone();
+    close_profile_delete(app);
+    Action::Profile(patok_core::settings::ProfileAction::Delete(name))
+}
+
+/// The profile delete confirmation's mouse handling (T8.4), the delete-task
+/// dialog's: a footer button or the close button runs its key through the
+/// dialog's key path, a pointer move over a choice row moves the highlight,
+/// and a left click on a row is that row's Enter. Everything else is
+/// swallowed.
+fn profile_delete_mouse(app: &mut App, mouse: MouseEvent) -> Action {
+    let Some(dialog) = app.overlay.profile_delete.as_ref() else {
+        app.modals.pop(Modal::ProfileDelete);
+        return Action::None;
+    };
+    let buttons = Modal::ProfileDelete.buttons(app);
+    let outcome = choice_mouse(
+        &mouse,
+        dialog.close.get(),
+        dialog.footer.get(),
+        &buttons,
+        dialog.body.get(),
+        PROFILE_DELETE_CHOICES.len(),
+    );
+    match outcome {
+        ChoiceMouse::Key(code) => profile_delete_key(app, bare(code)),
+        // The move moves only the highlight, never the dispatch.
+        ChoiceMouse::Hover(index) => {
+            if let Some(dialog) = app.overlay.profile_delete.as_mut() {
+                dialog.selected = index;
+            }
+            Action::None
+        }
+        // The click is the row's Enter key verbatim: it moves the selection
+        // to the row, then runs the Enter dispatch.
+        ChoiceMouse::Click(index) => {
+            if let Some(dialog) = app.overlay.profile_delete.as_mut() {
+                dialog.selected = index;
+            }
+            profile_delete_key(app, bare(KeyCode::Enter))
+        }
+        ChoiceMouse::None => Action::None,
+    }
 }
 
 /// The settings overlay's mouse handling (T59.1, T136.1): a click on the
@@ -472,13 +928,22 @@ fn stop_key(app: &mut App, key: KeyEvent) -> Action {
         ChoiceKey::Enter(index) => {
             app.modals.pop(Modal::Stop);
             return match STOP_CHOICES[index] {
+                // A stop is already under way (an interrupt, a pending soft
+                // stop, the idle quit or a restart): a soft stop adds
+                // nothing and must not touch its state or send a request.
+                StopChoice::SoftStop if app.run.stopping => Action::None,
                 StopChoice::SoftStop => {
                     app.run.stopping = true;
+                    // T20.6: the soft-stop buttons show while the stop is
+                    // pending.
+                    app.run.stop_buttons = Some(StopButtons::SoftStop);
                     app.status = Some(SOFT_STOP_PENDING.into());
                     Action::Quit
                 }
                 StopChoice::Interrupt => {
                     app.run.stopping = true;
+                    // T20.6: no state buttons for an interrupt.
+                    app.run.stop_buttons = None;
                     app.status = Some(
                         "Interrupting -- the current task is cancelled and the app keeps running."
                             .into(),
@@ -605,24 +1070,20 @@ fn menu_key(app: &mut App, key: KeyEvent) -> Action {
             app.modals.pop(Modal::Menu);
             return match entries[app.menu.selected.min(entries.len() - 1)] {
                 MenuChoice::Settings => {
-                    app.status = None;
                     app.open_settings();
                     Action::None
                 }
                 MenuChoice::Theme => {
-                    app.status = None;
                     app.open_theme();
                     Action::None
                 }
                 MenuChoice::Detach => Action::Detach,
                 MenuChoice::Quit => app.quit_action(),
                 MenuChoice::Interactive => {
-                    app.status = None;
                     app.open_interactive();
                     Action::None
                 }
                 MenuChoice::StopBuild => {
-                    app.status = None;
                     app.open_stop();
                     Action::None
                 }
@@ -919,7 +1380,7 @@ mod tests {
     use patok_core::pipeline::PipelineState;
 
     /// Every modal, in no meaningful order; the stack test matrix iterates it.
-    const ALL_MODALS: [Modal; 10] = [
+    const ALL_MODALS: [Modal; 14] = [
         Modal::Overlay,
         Modal::Dialog,
         Modal::Menu,
@@ -927,9 +1388,13 @@ mod tests {
         Modal::Delete,
         Modal::Confirm,
         Modal::ModelPicker,
+        Modal::RoleDialog,
+        Modal::ProfileName,
+        Modal::ProfileDelete,
         Modal::Theme,
         Modal::InteractivePicker,
         Modal::Terminal,
+        Modal::Reader,
     ];
 
     /// A minimal idle app, the pattern the other in-crate test modules use.
@@ -945,8 +1410,12 @@ mod tests {
                 provider: "claude".into(),
                 model: String::new(),
                 settings: BTreeMap::new(),
+                overrides: Default::default(),
+                profiles: vec![],
+                profile: None,
                 pipeline: PipelineState::today(),
                 model_catalog: Vec::new(),
+                soft_stop_pending: false,
                 recent: vec![],
             },
             "0.1.0".into(),
@@ -1109,7 +1578,7 @@ mod tests {
         let mut app = app();
         app.open_settings();
         app.overlay.editor = Some(crate::overlay::Editor {
-            field: "builder_model",
+            field: "auto_push_remote",
             kind: crate::overlay::FieldKind::Text,
             buffer: String::new(),
         });
@@ -1150,14 +1619,24 @@ mod tests {
     }
 
     /// Every other pair is refused: the matrix over all first/second
-    /// combinations, with the overlay's confirm and model picker the only stacks.
+    /// combinations, with the overlay's confirm, role dialog, model picker and
+    /// two profile dialogs (over the overlay) and the model picker over the
+    /// role dialog the only stacks.
     #[test]
     fn every_other_pair_is_a_refused_no_op() {
         for first in ALL_MODALS {
-            // The confirm is not a modal of its own: it never opens on an
-            // empty stack.
+            // The confirm, the role dialog, the model picker and the two
+            // profile dialogs are not modals of their own: they never open on
+            // an empty stack.
             let mut stack = ModalStack::new();
-            if matches!(first, Modal::Confirm | Modal::ModelPicker) {
+            if matches!(
+                first,
+                Modal::Confirm
+                    | Modal::ModelPicker
+                    | Modal::RoleDialog
+                    | Modal::ProfileName
+                    | Modal::ProfileDelete
+            ) {
                 assert!(!stack.push(first), "{first:?} never opens alone");
                 continue;
             }
@@ -1166,14 +1645,21 @@ mod tests {
                 "the first modal opens on the empty stack"
             );
             for second in ALL_MODALS {
-                if first == Modal::Overlay && matches!(second, Modal::Confirm | Modal::ModelPicker)
-                {
+                let legitimate = matches!(
+                    (first, second),
+                    (
+                        Modal::Overlay,
+                        Modal::Confirm
+                            | Modal::ModelPicker
+                            | Modal::RoleDialog
+                            | Modal::ProfileName
+                            | Modal::ProfileDelete
+                    ) | (Modal::RoleDialog, Modal::ModelPicker)
+                );
+                if legitimate {
                     assert!(stack.push(second), "a legitimate pair");
                     assert_eq!(stack.top(), Some(second));
-                    assert_eq!(
-                        stack.iter().collect::<Vec<_>>(),
-                        vec![Modal::Overlay, second]
-                    );
+                    assert_eq!(stack.iter().collect::<Vec<_>>(), vec![first, second]);
                     stack.pop(second);
                     continue;
                 }
@@ -1221,26 +1707,18 @@ mod tests {
         // expand on open).
         let mut other = self::app();
         other.open_settings();
-        let row = other
-            .overlay
-            .visible()
-            .into_iter()
-            .find_map(|entry| match entry {
-                Entry::Row(row) if row.key == "builder_model" => Some(row),
-                _ => None,
-            })
-            .unwrap();
-        assert_eq!(app.open_model_picker(row, "claude", "opus"), Action::None);
+        assert_eq!(app.open_model_picker(2, 0, "claude", "opus"), Action::None);
         assert_eq!(app.open_modals(), vec![Modal::Theme]);
         assert!(app.model_picker.is_none());
         assert!(app.overlay.drafts.is_empty());
         assert_eq!(app.menu.selected, 0);
     }
 
-    /// The model picker stacks over the overlay from Enter on a model row,
-    /// and its Esc returns to the overlay with no draft.
+    /// The role dialog stacks over the overlay from Enter on a role row, and
+    /// the model picker stacks over the role dialog from Enter on an agent
+    /// row; each Esc returns to the modal beneath, drafts kept.
     #[test]
-    fn the_model_picker_stacks_over_the_overlay_and_esc_returns_to_it() {
+    fn the_role_dialog_and_the_model_picker_stack_over_the_overlay_in_that_order() {
         let mut app = App::new(
             Snapshot {
                 project_dir: "/home/user/demo".into(),
@@ -1260,21 +1738,35 @@ mod tests {
                 ]
                 .into_iter()
                 .collect(),
+                overrides: Default::default(),
+                profiles: vec![],
+                profile: None,
                 pipeline: PipelineState::today(),
                 model_catalog: Vec::new(),
+                soft_stop_pending: false,
                 recent: vec![],
             },
             "0.1.0".into(),
         );
         app.open_settings();
-        while !matches!(app.overlay.focused(), Entry::Row(row) if row.key == "builder_model") {
+        while !matches!(app.overlay.focused(), Entry::Row(row) if row.key == "builder_provider") {
             assert_eq!(press(&mut app, KeyCode::Down), Action::None);
         }
+        // Enter on the role row opens the dialog.
+        assert_eq!(press(&mut app, KeyCode::Enter), Action::None);
+        assert_eq!(app.open_modals(), vec![Modal::Overlay, Modal::RoleDialog]);
+        // Enter on agent 1 (claude selects models) opens the picker over it.
         assert_eq!(
             press(&mut app, KeyCode::Enter),
             Action::DiscoverModels("claude".into())
         );
-        assert_eq!(app.open_modals(), vec![Modal::Overlay, Modal::ModelPicker]);
+        assert_eq!(
+            app.open_modals(),
+            vec![Modal::Overlay, Modal::RoleDialog, Modal::ModelPicker]
+        );
+        // Esc returns to the dialog, then to the overlay, drafts kept.
+        assert_eq!(press(&mut app, KeyCode::Esc), Action::None);
+        assert_eq!(app.open_modals(), vec![Modal::Overlay, Modal::RoleDialog]);
         assert_eq!(press(&mut app, KeyCode::Esc), Action::None);
         assert_eq!(app.open_modals(), vec![Modal::Overlay]);
         assert!(app.overlay.drafts.is_empty());

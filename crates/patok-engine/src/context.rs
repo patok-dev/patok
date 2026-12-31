@@ -10,8 +10,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use patok_config::DaemonSettings;
-use patok_core::event::{AgentRole, EngineEvent, NoticeLevel, SessionOutcome, TaskOutcome};
+use patok_config::{DaemonSettings, RunMode};
+use patok_core::event::{
+    AgentRole, AgentSlot, EngineEvent, NoticeLevel, SessionOutcome, TaskOutcome,
+};
 use patok_core::pipeline::Stage;
 use patok_core::task::Task;
 use patok_providers::Provider;
@@ -65,6 +67,11 @@ pub(crate) struct SessionContext {
     cancel: CancellationToken,
     /// The session directory path for history logging.
     session_path: Option<std::path::PathBuf>,
+    /// Whether the session's profile is pinned by an explicit per-session
+    /// selection (a headless `--profile` run): the between-task
+    /// `apply_profile_switch` never reverts it to the central profile, and
+    /// the session holds no `build_profile` for the discovery schedule.
+    profile_pinned: bool,
     /// Whether the last agent session was rate limited.
     last_rate_limited: AtomicBool,
     /// Whether an agent has run since the session started or since the last task or cycle pause.
@@ -84,6 +91,7 @@ impl SessionContext {
             settings,
             cancel,
             session_path: None,
+            profile_pinned: false,
             last_rate_limited: AtomicBool::new(false),
             agent_since_pause: AtomicBool::new(false),
         }
@@ -134,6 +142,26 @@ impl SessionContext {
     pub(crate) fn with_session_path(mut self, path: std::path::PathBuf) -> Self {
         self.session_path = Some(path);
         self
+    }
+
+    /// Runs this session in sprint mode whatever the configured run mode is.
+    pub(crate) fn with_sprint_mode(mut self) -> Self {
+        self.settings.run_mode = RunMode::Sprint;
+        self
+    }
+
+    /// Pins this session's profile: an explicit per-session selection (a
+    /// headless `--profile` run) that the between-task `apply_profile_switch`
+    /// must not revert to the central profile.
+    pub(crate) fn with_pinned_profile(mut self) -> Self {
+        self.profile_pinned = true;
+        self
+    }
+
+    /// Whether this session's profile is pinned (see
+    /// [`SessionContext::with_pinned_profile`]).
+    pub(crate) fn profile_pinned(&self) -> bool {
+        self.profile_pinned
     }
 
     /// Returns the session directory path if available.
@@ -204,21 +232,31 @@ impl SessionContext {
         self.engine().notice(level, text);
     }
 
-    /// Announces `role`'s agent as the engine's active agent and returns the
-    /// instant the session's duration is measured from.
+    /// Announces `role`'s agent as the engine's active agent, carrying the
+    /// session's exact user prompt (T12.1), and returns the instant the
+    /// session's duration is measured from.
     pub(crate) fn announce_agent(
         &self,
         role: AgentRole,
         provider: &str,
         model: Option<&str>,
+        prompt: &str,
+        slot: Option<AgentSlot>,
     ) -> Instant {
-        self.engine().announce_session(role, provider, model)
+        self.engine()
+            .announce_session(role, provider, model, prompt, slot)
     }
 
     /// Pushes one agent session's end to the attached shells and the replayed
     /// recent events.
-    pub(crate) fn finish_agent(&self, role: AgentRole, start: Instant, outcome: SessionOutcome) {
-        self.engine().finish_session(role, start, outcome);
+    pub(crate) fn finish_agent(
+        &self,
+        role: AgentRole,
+        start: Instant,
+        outcome: SessionOutcome,
+        slot: Option<AgentSlot>,
+    ) {
+        self.engine().finish_session(role, start, outcome, slot);
     }
 
     /// One stage-tile update followed by the rail refresh -- the single
@@ -244,6 +282,39 @@ impl SessionContext {
         self.inner.task_list.pending_ids()
     }
 
+    /// The pending tasks in the task file, in file order.
+    pub(crate) fn pending_tasks(&self) -> Vec<Task> {
+        self.inner.task_list.pending_tasks()
+    }
+
+    /// The group research report path for the given group number.
+    pub(crate) fn group_research_path(&self, number: &str) -> PathBuf {
+        self.data_dir()
+            .join(format!("group-research-{number}.json"))
+    }
+
+    /// The group plan path for the given group number.
+    pub(crate) fn group_plan_path(&self, number: &str) -> PathBuf {
+        self.data_dir().join(format!("group-plan-{number}.json"))
+    }
+
+    /// The fix-round record path for the given group number.
+    pub(crate) fn group_fix_path(&self, number: &str) -> PathBuf {
+        self.data_dir().join(format!("group-fix-{number}.json"))
+    }
+
+    /// Writes a review's R tasks into the task file and returns their IDs.
+    pub(crate) async fn add_fix_tasks(
+        &self,
+        reviewed: &Task,
+        descriptions: &[String],
+    ) -> std::io::Result<Vec<String>> {
+        self.inner
+            .task_list
+            .add_fix_tasks(reviewed, descriptions)
+            .await
+    }
+
     /// The task file before a gap discovery round, read under the file lock
     /// (T77.1); `None` on a read error.
     pub(crate) async fn read_before(&self) -> Option<String> {
@@ -261,6 +332,12 @@ impl SessionContext {
             .task_list
             .check_appended(before, mode, role)
             .await
+    }
+
+    /// Discards any changes made to the task file beyond the injected chunks.
+    /// Returns true if the file was changed and restored, false if it was already clean.
+    pub(crate) async fn discard_changes(&self, before: &str) -> std::io::Result<bool> {
+        self.inner.task_list.discard_changes(before).await
     }
 
     /// Adds `ids` to the engine run's UI-added task IDs.
@@ -332,13 +409,13 @@ impl SessionContext {
         &self.inner.config.review_confidence
     }
 
-    /// The open-group record (`open-group.json`): the batch-review group open
+    /// The open-group record (`open-group.json`): the groupwise-review group open
     /// across restarts.
     pub(crate) fn open_group_path(&self) -> &Path {
         &self.inner.config.open_group
     }
 
-    /// The leading task-ID number of the current batch-review group.
+    /// The leading task-ID number of the current groupwise-review group.
     pub(crate) fn group_number(&self) -> Option<String> {
         self.inner
             .state
@@ -348,7 +425,7 @@ impl SessionContext {
             .clone()
     }
 
-    /// The full SHA the current batch-review group diffs across.
+    /// The full SHA the current groupwise-review group diffs across.
     pub(crate) fn group_base(&self) -> Option<String> {
         self.inner
             .state
@@ -358,7 +435,7 @@ impl SessionContext {
             .clone()
     }
 
-    /// Writes the batch-review group's number and base in one state update.
+    /// Writes the groupwise-review group's number and base in one state update.
     pub(crate) fn set_group(&self, number: Option<String>, base: Option<String>) {
         let mut state = self.inner.state.lock().expect("engine state lock");
         state.group_number = number;
@@ -436,11 +513,38 @@ impl SessionContext {
 
     /// Ends the build session: nothing is current, the run state returns to
     /// idle through the phase-aware apply, and the rail is refreshed (a
-    /// safety refresh -- the task end already muted its tiles).
+    /// safety refresh -- the task end already muted its tiles). The held
+    /// `build_profile` is released and the discovery schedule catches up with
+    /// the central profile's limits: `apply_profile` when the held profile
+    /// differs from the central one (a switch was deferred to the boundary
+    /// and never applied, or the session ends mid-switch), `reconfigure`
+    /// otherwise (T15.2).
     pub(crate) fn build_ended(&self) {
         let engine = self.engine();
         let mut state = self.inner.state.lock().expect("engine state lock");
+        // The central profile and limits are read while the state lock is
+        // held (state first, central second -- the engine's lock order), so
+        // a concurrent profile switch either lands before this read or its
+        // schedule update runs after the held profile has been released
+        // here. The central guard is dropped before the rail refresh, which
+        // locks central again.
+        let (central_profile, cooldown, cap) = {
+            let central = self.inner.central.lock().expect("engine settings lock");
+            (
+                central.settings.profile.clone(),
+                Duration::from_secs(central.settings.discovery_cooldown_secs),
+                Duration::from_secs(central.settings.discovery_cooldown_cap_secs),
+            )
+        };
         state.current_task = None;
+        let held = state.build_profile.take();
+        if let Some(held) = held
+            && held != central_profile
+        {
+            state.schedule.apply_profile(cooldown, cap);
+        } else {
+            state.schedule.reconfigure(cooldown, cap);
+        }
         let run = state.run.build_ended();
         engine.apply_run_state(&mut state, run);
         engine.refresh_pipeline_locked(&mut state);
@@ -547,10 +651,9 @@ impl SessionContext {
                 self.settings.discovery_provider,
                 &self.settings.discovery_model,
             ),
-            AgentRole::Orchestrator => (
-                self.settings.orchestrator_provider,
-                &self.settings.orchestrator_model,
-            ),
+            // The orchestrator role has no settings of its own; its agent 1 is always
+            // the session's own provider (the builder's provider).
+            AgentRole::Orchestrator => return (self.provider.clone(), None),
         };
         let selectable = name
             .kind()
@@ -591,11 +694,212 @@ impl SessionContext {
     pub(crate) fn reviewer(&self) -> (Arc<dyn Provider>, Option<String>) {
         self.for_role(AgentRole::Reviewer)
     }
+
+    /// Applies a profile switch to this session context at a task or group
+    /// boundary (T15.2, SPEC section 12). `next` is the task about to start,
+    /// or `None` before a scheduled discovery round (the queue is empty, so
+    /// the group is over). A pinned-profile session (a headless `--profile`
+    /// run) returns immediately: its explicitly selected profile stays in
+    /// force for every task and role, and a central profile switch during the
+    /// session changes nothing about it.
+    ///
+    /// The central settings are cloned and the lock released first. When the
+    /// central profile equals the snapshot's, there is no switch -- value
+    /// edits to the same profile are not a switch. When either the snapshot
+    /// or the new settings have a groupwise option on and `next` belongs to
+    /// the current group, the switch is deferred: the snapshot keeps the old
+    /// profile name, so the next boundary checks again. Otherwise the new
+    /// profile's role settings are applied through
+    /// [`DaemonSettings::apply_profile_settings`] -- `run_mode` and the other
+    /// non-profile settings stay as snapshotted -- the builder provider is
+    /// re-resolved from the updated snapshot (a resolver failure keeps the
+    /// old builder provider and model together, so one provider's model name
+    /// never reaches another, and emits a warning notice; the pair stays
+    /// until a later profile switch -- the snapshot already holds the new
+    /// profile name, so no later boundary retries), and under the state lock
+    /// the held `build_profile` is updated and the discovery schedule takes
+    /// the new profile's cooldown limits through `apply_profile`.
+    pub(crate) fn apply_profile_switch(&mut self, next: Option<&Task>) {
+        // A pinned session keeps its explicitly selected profile for every
+        // task and role; the central profile never reverts it.
+        if self.profile_pinned {
+            return;
+        }
+        // Clone the central settings and release the lock before any state
+        // access: the state lock is never taken while holding the central
+        // one (the lock order is state first, central second).
+        let central_settings = {
+            let central = self.inner.central.lock().expect("engine settings lock");
+            central.settings.clone()
+        };
+
+        if central_settings.profile == self.settings.profile {
+            // No profile switch; value edits to the same profile are not one.
+            return;
+        }
+
+        // A groupwise option on in either the running or the new settings
+        // defers the switch to the next group: while `next` belongs to the
+        // current group, the snapshot keeps the old profile name, so the next
+        // boundary checks again.
+        if (self.settings.any_groupwise() || central_settings.any_groupwise())
+            && let Some(task) = next
+            && let Some(group) = task.group_number()
+            && Some(group) == self.group_number()
+        {
+            return;
+        }
+
+        // Capture the old builder pair before the new profile's role settings
+        // overwrite it: a resolver failure below restores both, so the old
+        // provider never receives the new provider's model name.
+        let old_builder_provider = self.settings.builder_provider;
+        let old_builder_model = self.settings.builder_model.clone();
+
+        // Apply the new profile's role settings; run_mode and the other
+        // non-profile settings stay as snapshotted.
+        self.settings.apply_profile_settings(&central_settings);
+
+        // Re-resolve the builder provider from the updated snapshot. A
+        // resolver failure keeps the old provider and model together and
+        // warns; the pair stays until a later profile switch (the snapshot
+        // already holds the new profile name, so no later boundary retries).
+        if let Some(resolver) = self.inner.resolver.as_ref() {
+            match crate::engine::resolve_or_reject(resolver, &self.settings.builder_provider) {
+                Ok(provider) => {
+                    self.provider = provider;
+                }
+                Err(error) => {
+                    // The notice names the unavailable new provider, so emit
+                    // it before restoring the old pair.
+                    self.notice(
+                        NoticeLevel::Warning,
+                        format!(
+                            "the {} provider is unavailable after the profile switch ({error}); keeping the old provider and model",
+                            self.settings.builder_provider
+                        ),
+                    );
+                    self.settings.builder_provider = old_builder_provider;
+                    self.settings.builder_model = old_builder_model;
+                }
+            }
+        }
+
+        // Under the state lock, record the new profile as the held one and
+        // apply its discovery cooldown limits to the schedule.
+        let cooldown = Duration::from_secs(self.settings.discovery_cooldown_secs);
+        let cap = Duration::from_secs(self.settings.discovery_cooldown_cap_secs);
+        let new_profile = self.settings.profile.clone();
+        let mut state = self.inner.state.lock().expect("engine state lock");
+        state.build_profile = Some(new_profile);
+        state.schedule.apply_profile(cooldown, cap);
+    }
+}
+
+/// A member of a multi-agent execution: its index, provider and model.
+#[derive(Clone)]
+pub(crate) struct Member {
+    pub(crate) index: u32,
+    pub(crate) provider: Arc<dyn Provider>,
+    pub(crate) model: Option<String>,
+}
+
+impl SessionContext {
+    /// Returns the members for a multi-agent role: the base agent (index 1) plus
+    /// any extra agents from the role's `*_extra_agents` settings. Returns `None`
+    /// when there are no extras configured for the role.
+    pub(crate) fn members(&self, role: AgentRole) -> Option<Vec<Member>> {
+        let (members, warnings) = self.resolve_members(role);
+        for warning in warnings {
+            self.notice(NoticeLevel::Warning, warning);
+        }
+        members
+    }
+
+    /// Quiet version of members that returns members plus warning strings.
+    /// This is used when we need to check for fan-out without emitting notices.
+    pub(crate) fn resolve_members(&self, role: AgentRole) -> (Option<Vec<Member>>, Vec<String>) {
+        // Get the extra agents list based on the role
+        let extra_agents = match role {
+            AgentRole::Research => &self.settings.research_extra_agents,
+            AgentRole::Planner => &self.settings.planner_extra_agents,
+            AgentRole::Reviewer => &self.settings.reviewer_extra_agents,
+            AgentRole::Discovery => &self.settings.discovery_extra_agents,
+            // Builder and orchestrator don't have multi-agent support in this implementation
+            AgentRole::Builder | AgentRole::Orchestrator => return (None, Vec::new()),
+        };
+
+        // If no extra agents, return None
+        if extra_agents.is_empty() {
+            return (None, Vec::new());
+        }
+
+        let mut warnings = Vec::new();
+
+        // Build the member list starting with the base agent
+        let (base_provider, base_model) = self.for_role(role);
+        let mut members = vec![Member {
+            index: 1,
+            provider: base_provider,
+            model: base_model,
+        }];
+
+        // Add extra agents
+        for (i, extra) in extra_agents.iter().enumerate() {
+            // Try to resolve the extra provider
+            let provider_result = self.inner.resolver.as_ref().and_then(|resolver| {
+                crate::engine::resolve_or_reject(resolver, &extra.provider).ok()
+            });
+
+            match provider_result {
+                Some(provider) => {
+                    // Check if the provider supports model selection
+                    let model = extra
+                        .model
+                        .clone()
+                        .filter(|_m| provider.supports_model_selection());
+                    members.push(Member {
+                        index: (i as u32) + 2, // 2, 3, 4, ...
+                        provider,
+                        model,
+                    });
+                }
+                None => {
+                    // Provider not implemented or unavailable - skip with warning
+                    warnings.push(format!(
+                        "{}: extra agent {} ({}) is unavailable; skipping",
+                        role.as_str(),
+                        i + 2,
+                        extra.provider
+                    ));
+                }
+            }
+        }
+
+        if members.len() < 2 {
+            (None, warnings)
+        } else {
+            (Some(members), warnings)
+        }
+    }
+
+    /// Returns true if the role has fan-out (2 or more resolved members).
+    pub(crate) fn has_fanout(&self, role: AgentRole) -> bool {
+        self.resolve_members(role)
+            .0
+            .as_ref()
+            .is_some_and(|m| m.len() >= 2)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::EngineConfig;
+    use patok_config::DaemonEnv;
+    use patok_core::settings::ProfileAction;
+    use patok_providers::mock::MockProvider;
+    use patok_providers::{ProviderError, ProviderKind};
 
     fn settings(adaptive_pauses: bool) -> DaemonSettings {
         DaemonSettings {
@@ -659,5 +963,198 @@ mod tests {
         for kind in [Pause::Agent, Pause::Task, Pause::Cycle] {
             assert_eq!(pause_duration(&s, kind, false), ADAPTIVE_PAUSE);
         }
+    }
+
+    /// An engine whose central settings come from `config_toml`, written as
+    /// the user-global config file, and whose provider resolver is `resolve`.
+    /// Returns the temp directory together with the engine -- the caller
+    /// keeps it alive, because a profile selection writes to the config files
+    /// under it (T15.2).
+    fn engine_from<F>(config_toml: &str, resolve: F) -> (tempfile::TempDir, Engine)
+    where
+        F: Fn(ProviderKind) -> Result<Arc<dyn Provider>, ProviderError> + Send + Sync + 'static,
+    {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let global = tmp.path().join("config.toml");
+        std::fs::write(&global, config_toml).expect("write config.toml");
+        let config = EngineConfig {
+            project_dir: tmp.path().join("project"),
+            runtime_dir: tmp.path().join("runtime"),
+            data_dir: tmp.path().join("data"),
+            agent_timeout: Duration::from_secs(30),
+            idle_shutdown: Duration::from_secs(3600),
+            discovery_cooldown: EngineConfig::DEFAULT_DISCOVERY_COOLDOWN,
+            discovery_cooldown_cap: EngineConfig::DEFAULT_DISCOVERY_COOLDOWN_CAP,
+            pause_between_tasks: Duration::ZERO,
+            pause_between_agents: Duration::ZERO,
+            pause_between_cycles: Duration::ZERO,
+            plan_enabled: false,
+            run_mode: RunMode::Continuous,
+            skip_research_for_simple: true,
+            review_in_loop: false,
+            review_confidence: tmp.path().join("data/review-history.json"),
+            open_group: tmp.path().join("data/open-group.json"),
+            config_files: patok_config::ConfigFiles {
+                user_global: Some(global),
+                user_local: Some(tmp.path().join("config.local.toml")),
+            },
+        };
+        let engine = Engine::configured_with_env(config, &DaemonEnv::default(), resolve);
+        (tmp, engine)
+    }
+
+    /// An engine whose central settings come from a two-profile config: the
+    /// selected `old` profile holds the cooldown limits (100, 1000) and the
+    /// `new` profile (200, 2000).
+    fn two_profile_engine() -> (tempfile::TempDir, Engine) {
+        let provider = Arc::new(MockProvider::new(vec![]));
+        engine_from(
+            "[daemon]\nprofile = \"old\"\n\n[daemon.profiles.old]\ndiscovery_cooldown_secs = 100\ndiscovery_cooldown_cap_secs = 1000\n\n[daemon.profiles.new]\ndiscovery_cooldown_secs = 200\ndiscovery_cooldown_cap_secs = 2000\n",
+            move |_kind| Ok(provider.clone()),
+        )
+    }
+
+    /// The discovery schedule's configured default and cap, in seconds.
+    fn limits(engine: &Engine) -> (u64, u64) {
+        let state = engine.state();
+        (
+            state.schedule.default_cooldown().as_secs(),
+            state.schedule.cooldown_cap().as_secs(),
+        )
+    }
+
+    /// Selects the `new` profile through the engine's profile action, the path
+    /// a UI selection takes: the choice is persisted and the central settings
+    /// reloaded.
+    fn select_new(engine: &Engine) {
+        engine
+            .apply_profile_action(ProfileAction::Select(Some("new".into())))
+            .expect("select the new profile");
+    }
+
+    /// A session context snapshotted on the `old` profile with a build held
+    /// running on it: the run state is `Running` (so `build_ended`'s
+    /// transition is in order) and `build_profile` holds `old`, the profile
+    /// the session started with (T15.2).
+    fn start_held_build(engine: &Engine) -> SessionContext {
+        let ctx = engine
+            .session_context(CancellationToken::new())
+            .expect("session context");
+        let mut state = engine.state();
+        state.run = state.run.build_started();
+        state.build_profile = Some(Some("old".into()));
+        drop(state);
+        ctx
+    }
+
+    /// T15.2: with a build running on the held `old` profile, selecting the
+    /// `new` profile leaves the discovery schedule's default and cap
+    /// unchanged -- the switch is deferred to the session's task or group
+    /// boundary, so the running session's cooldown is not reconfigured out
+    /// from under it.
+    #[test]
+    fn a_profile_selection_holds_the_schedule_while_a_build_runs() {
+        let (_tmp, engine) = two_profile_engine();
+        let _ctx = start_held_build(&engine);
+        assert_eq!(limits(&engine), (100, 1000));
+        select_new(&engine);
+        assert_eq!(limits(&engine), (100, 1000));
+    }
+
+    /// T15.2: the deferred switch applies at the task boundary:
+    /// `apply_profile_switch` moves the schedule to the new profile's limits
+    /// and records the new profile as the held one.
+    #[test]
+    fn the_task_boundary_applies_the_held_profiles_limits() {
+        let (_tmp, engine) = two_profile_engine();
+        let mut ctx = start_held_build(&engine);
+        select_new(&engine);
+        assert_eq!(limits(&engine), (100, 1000));
+        ctx.apply_profile_switch(None);
+        assert_eq!(limits(&engine), (200, 2000));
+        assert_eq!(engine.state().build_profile, Some(Some("new".into())));
+    }
+
+    /// T15.2: when the new profile's builder provider fails to resolve,
+    /// `apply_profile_switch` keeps the old builder provider and model
+    /// together in the snapshot, so `for_role(Builder)` falls back to the old
+    /// provider with the old model -- the new provider's model name never
+    /// reaches the old provider. The switch itself still applies: the
+    /// snapshot holds the new profile name.
+    #[test]
+    fn an_unresolvable_builder_provider_keeps_the_old_provider_and_model() {
+        let (_tmp, engine) = engine_from(
+            "[daemon]\nprofile = \"old\"\n\n[daemon.profiles.old]\nbuilder_provider = \"claude\"\nbuilder_model = \"old-model\"\n\n[daemon.profiles.new]\nbuilder_provider = \"codex\"\nbuilder_model = \"new-model\"\n",
+            |kind: ProviderKind| -> Result<Arc<dyn Provider>, ProviderError> {
+                match kind {
+                    ProviderKind::Codex => Err(ProviderError::CliNotFound {
+                        cli: "codex".into(),
+                    }),
+                    _ => Ok(Arc::new(
+                        MockProvider::new(vec![])
+                            .with_model_selection(true)
+                            .with_slug("claude"),
+                    )),
+                }
+            },
+        );
+        let mut ctx = start_held_build(&engine);
+        select_new(&engine);
+        ctx.apply_profile_switch(None);
+        let (provider, model) = ctx.for_role(AgentRole::Builder);
+        assert_eq!(provider.slug(), "claude");
+        assert_eq!(model.as_deref(), Some("old-model"));
+        assert_eq!(ctx.settings.profile, Some("new".into()));
+    }
+
+    /// T15.2: the deferred switch also applies when the build session ends:
+    /// `build_ended` releases the held profile and catches the schedule up
+    /// with the central profile's limits.
+    #[test]
+    fn build_ended_applies_the_held_profiles_limits() {
+        let (_tmp, engine) = two_profile_engine();
+        let ctx = start_held_build(&engine);
+        select_new(&engine);
+        assert_eq!(limits(&engine), (100, 1000));
+        ctx.build_ended();
+        assert_eq!(limits(&engine), (200, 2000));
+        assert_eq!(engine.state().build_profile, None);
+    }
+
+    /// T15.2: with no build running, a profile selection updates the schedule
+    /// at once -- there is no held profile to defer the switch to a boundary.
+    #[test]
+    fn a_profile_selection_updates_the_schedule_at_once_with_no_build() {
+        let (_tmp, engine) = two_profile_engine();
+        assert_eq!(limits(&engine), (100, 1000));
+        select_new(&engine);
+        assert_eq!(limits(&engine), (200, 2000));
+    }
+
+    /// T15.2: `build_ended` reads the central profile and limits while
+    /// holding the state lock (state first, central second). The build-ended
+    /// thread blocks on the state lock this test holds, so the central
+    /// settings it reads are the ones written under that lock; with the old
+    /// read-before-lock order it read the stale limits before blocking and
+    /// left the schedule on them.
+    #[test]
+    fn build_ended_reads_the_limits_under_the_state_lock() {
+        let (_tmp, engine) = two_profile_engine();
+        let ctx = start_held_build(&engine);
+        std::thread::scope(|scope| {
+            let state = engine.state();
+            scope.spawn(move || ctx.build_ended());
+            // Let the spawned thread reach the state lock (on the old
+            // ordering, after it has already read the central settings).
+            std::thread::sleep(Duration::from_millis(200));
+            {
+                let mut central = engine.central();
+                central.settings.profile = Some("new".into());
+                central.settings.discovery_cooldown_secs = 300;
+                central.settings.discovery_cooldown_cap_secs = 3000;
+            }
+            drop(state);
+        });
+        assert_eq!(limits(&engine), (300, 3000));
     }
 }

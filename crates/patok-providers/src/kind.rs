@@ -113,7 +113,7 @@ pub fn strip_from_interactive_env(name: &OsStr) -> bool {
 config_enum_aliased! {
     /// A provider name as written in config files:
     /// trimmed, case-insensitive, aliases accepted.
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
     pub enum ProviderName {
         #[default]
         Claude => "claude",

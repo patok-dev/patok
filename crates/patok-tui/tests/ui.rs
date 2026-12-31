@@ -5,25 +5,29 @@ mod support;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use patok_core::event::{AgentEvent, EngineEvent, Phase, SessionOutcome, TaskOutcome, Usage};
+use crossterm::event::{KeyCode, MouseButton, MouseEventKind};
+use patok_core::event::{
+    AgentEvent, AgentSlot, EngineEvent, Phase, SessionOutcome, Snapshot, TaskOutcome, Usage,
+};
 use patok_core::pipeline::PipelineState;
 use patok_core::task;
 use patok_tui::{
-    App, format_elapsed, output_title, output_title_parts, output_title_spans, render,
+    Action, App, FrameFocus, format_elapsed, output_title, output_title_parts, output_title_spans,
+    render,
 };
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
 use support::{ctrl, draw, draw_buffer, draw_buffer_of, mouse, press, snapshot};
 
-const TASKS: &str = "## Phase 1\n- [x] T1.1: scaffold the workspace\n- [ ] T1.2: add the parser for task files\n- [ ] T1.3: wire the engine to the shell\n";
+const TASKS: &str = "## Group 1\n- [x] T1.1: scaffold the workspace\n- [ ] T1.2: add the parser for task files\n- [ ] T1.3: wire the engine to the shell\n";
 
 fn app() -> App {
     support::app(TASKS, "", BTreeMap::new(), None)
 }
 
 fn agent(event: AgentEvent) -> EngineEvent {
-    EngineEvent::Agent { event }
+    EngineEvent::Agent { event, slot: None }
 }
 
 #[test]
@@ -149,6 +153,87 @@ fn tasks_frame_title_counts_and_colours() {
     assert_title(&light, 1, 3, 2, resolved);
 }
 
+/// Renders `app` at 80x24 and returns the buffer with the task list's
+/// content rect, for cell-level row assertions.
+fn rendered_tasks(app: &App) -> (ratatui::buffer::Buffer, ratatui::layout::Rect) {
+    let buffer = draw_buffer(app);
+    (buffer, app.layout.task_rows.get())
+}
+
+/// The symbols of the content row `row`, one per column. Cell-level, because
+/// `draw` concatenates one symbol per cell and the cell following a wide
+/// character carries a padding space, so it cannot measure columns.
+fn row_cells(
+    buffer: &ratatui::buffer::Buffer,
+    content: ratatui::layout::Rect,
+    row: u16,
+) -> Vec<String> {
+    (0..content.width)
+        .map(|i| {
+            buffer[(content.x + i, content.y + row)]
+                .symbol()
+                .to_string()
+        })
+        .collect()
+}
+
+/// A task row whose text does not fit the frame ends in `…` (SPEC section
+/// 13, T18.3), measured in display columns so wide characters count double;
+/// a row that fits keeps its full text.
+#[test]
+fn long_task_rows_end_with_an_ellipsis() {
+    // A long ASCII description overflows the content rect, so the row fills
+    // every column and ends in the ellipsis on the last one.
+    let tasks = format!("- [ ] T1.1: {}\n- [ ] T1.2: short\n", "word ".repeat(40));
+    let app = support::app(&tasks, "", BTreeMap::new(), None);
+    let (buffer, content) = rendered_tasks(&app);
+    let cells = row_cells(&buffer, content, 0);
+    assert_eq!(cells.last().map(String::as_str), Some("…"), "{cells:?}");
+    // Every column is occupied: the kept text fills width - 1 columns.
+    let row: String = cells.concat();
+    assert_eq!(row.chars().count(), content.width as usize, "{row:?}");
+    // The border just past the content is intact: the row never spills.
+    assert_eq!(buffer[(content.x + content.width, content.y)].symbol(), "│");
+    // A short row that fits keeps its full text, with no ellipsis.
+    let cells = row_cells(&buffer, content, 1);
+    let row: String = cells.concat();
+    assert!(row.contains("○ T1.2  short"), "{row:?}");
+    assert!(!row.contains('…'), "{row:?}");
+}
+
+/// A wide character that would cross the row's width boundary is dropped
+/// whole, never halved (SPEC section 13, T18.3).
+#[test]
+fn a_wide_character_at_the_row_boundary_is_dropped_whole() {
+    // A long CJK description: each character is two columns wide, so the
+    // row keeps whole characters up to width - 1 columns and ends in the
+    // ellipsis without ever exceeding the content width.
+    let tasks = format!("- [ ] T1.1: {}\n", "你".repeat(100));
+    let app = support::app(&tasks, "", BTreeMap::new(), None);
+    let (buffer, content) = rendered_tasks(&app);
+    let cells = row_cells(&buffer, content, 0);
+    let ellipsis = cells
+        .iter()
+        .position(|c| c.as_str() == "…")
+        .expect("the row ends in an ellipsis");
+    // Everything after the ellipsis inside the frame is blank, and the
+    // border just past the content is intact: the row never spills.
+    assert!(
+        cells[ellipsis + 1..].iter().all(|c| c.trim().is_empty()),
+        "{cells:?}"
+    );
+    assert_eq!(buffer[(content.x + content.width, content.y)].symbol(), "│");
+    // The kept prefix is the 8-column mark and id plus whole two-column
+    // characters: (width - 1 - 8) / 2 of them, no more, so a character that
+    // would cross the boundary is dropped whole.
+    let kept = cells[..ellipsis]
+        .iter()
+        .filter(|c| c.as_str() == "你")
+        .count();
+    let expected = (content.width as usize).saturating_sub(9) / 2;
+    assert_eq!(kept, expected, "{cells:?}");
+}
+
 #[test]
 fn running_with_streamed_output() {
     let mut app = app();
@@ -254,6 +339,848 @@ fn the_rail_holds_status_and_run_mode_and_the_status_line_only_the_buttons() {
     );
     assert!(!status.contains("builder"));
     assert!(!status.contains("context"));
+}
+
+/// The message frame (SPEC section 14, T20.1) exists only while a message
+/// is set: with no message the layout cache records the zero rect, no
+/// `Message` title is drawn and the frames keep every row.
+#[test]
+fn no_message_frame_without_a_message() {
+    let app = app();
+    let screen = draw(&app, 80, 14);
+    assert_eq!(
+        app.layout.message_area.get(),
+        ratatui::layout::Rect::default()
+    );
+    assert!(!screen.contains("Message"), "{screen}");
+}
+
+/// A long message wraps inside the message frame to at most three text
+/// lines, the last one ending in `…` when there is more (SPEC section 14,
+/// T20.1); the frame sits directly below the task list and directly above
+/// the button bar, which keeps its buttons. At 80x30 the view is roomy --
+/// at 80x24 a message this long puts the view in the compact regime and
+/// the frame collapses to its one line (T20.4), covered below.
+#[test]
+fn the_message_frame_wraps_to_three_lines_and_ends_in_an_ellipsis() {
+    let mut app = app();
+    // Six wrapped lines at the frame's 78-column text width.
+    let message = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty";
+    app.status = Some(message.into());
+    let buffer = draw_buffer_of(&app, 80, 30);
+    let area = app.layout.message_area.get();
+    // Three text rows plus the two border rows.
+    assert_eq!(area.height, 5, "{area:?}");
+    assert_eq!(area.width, 80, "{area:?}");
+    // Directly below the task list, directly above the button bar.
+    assert_eq!(app.layout.tasks_area.get().bottom(), area.y, "{area:?}");
+    assert_eq!(area.bottom(), 29, "{area:?}");
+    let row = |y: u16| -> String {
+        (area.x..area.right())
+            .map(|x| buffer[(x, y)].symbol())
+            .collect()
+    };
+    assert!(row(area.y).contains("Message"), "{area:?}");
+    // The first two text rows are plain wraps; the third ends in the
+    // ellipsis because the text continues past it.
+    assert!(!row(area.y + 1).contains('…'), "{area:?}");
+    assert!(!row(area.y + 2).contains('…'), "{area:?}");
+    assert!(row(area.y + 3).contains('…'), "{area:?}");
+    // The button bar below keeps its buttons while the message shows.
+    let bottom: String = (0..80).map(|x| buffer[(x, 29)].symbol()).collect();
+    assert!(bottom.contains(" [ m ] menu"), "{bottom}");
+}
+
+/// A short message that fits one line takes a three-row frame (one text
+/// row plus its borders), and clearing the message gives the rows back to
+/// the frames (SPEC section 14, T20.1).
+#[test]
+fn a_short_message_takes_three_rows_and_clearing_gives_them_back() {
+    let mut app = app();
+    draw(&app, 80, 24);
+    let tasks_without = app.layout.tasks_area.get();
+    app.status = Some("A short notice.".into());
+    draw(&app, 80, 24);
+    let area = app.layout.message_area.get();
+    assert_eq!(area.height, 3, "{area:?}");
+    assert_eq!(app.layout.tasks_area.get().bottom(), area.y, "{area:?}");
+    assert!(
+        app.layout.tasks_area.get().height < tasks_without.height,
+        "the task list gives up the message's rows"
+    );
+    app.status = None;
+    draw(&app, 80, 24);
+    assert_eq!(
+        app.layout.message_area.get(),
+        ratatui::layout::Rect::default()
+    );
+    assert_eq!(app.layout.tasks_area.get(), tasks_without);
+}
+
+/// Tiny terminals never panic with a message showing (SPEC section 14,
+/// T20.1): the frame collapses to a single borderless line when the rows
+/// run out, and to nothing when even that row is needed elsewhere.
+#[test]
+fn the_message_frame_survives_tiny_terminals() {
+    let mut app = app();
+    app.status = Some("one two three four five six seven eight nine ten".into());
+    for (width, height) in [
+        (80, 24),
+        (40, 10),
+        (20, 6),
+        (10, 4),
+        (10, 3),
+        (6, 2),
+        (3, 1),
+    ] {
+        let buffer = draw_buffer_of(&app, width, height);
+        let area = app.layout.message_area.get();
+        assert!(
+            area.right() <= width && area.bottom() <= height,
+            "the message frame stays on screen at {width}x{height}: {area:?}"
+        );
+        // Whatever the size, the button bar's row is the last one and the
+        // draw produced exactly width x height cells.
+        assert_eq!(buffer.area().width, width);
+        assert_eq!(buffer.area().height, height);
+        // The focused frame takes the room for the whole text (T20.3); the
+        // same sizes must not panic or overflow either.
+        app.focus = FrameFocus::Message;
+        let buffer = draw_buffer_of(&app, width, height);
+        let area = app.layout.message_area.get();
+        assert!(
+            area.right() <= width && area.bottom() <= height,
+            "the focused message frame stays on screen at {width}x{height}: {area:?}"
+        );
+        assert_eq!(buffer.area().width, width);
+        assert_eq!(buffer.area().height, height);
+        app.focus = FrameFocus::Tasks;
+    }
+}
+
+/// The message frame's `[x]` button (SPEC section 14, T20.2) is drawn in
+/// the frame's top-right corner, and the recorded hit rect agrees with the
+/// drawn button by construction.
+#[test]
+fn the_message_frame_draws_its_close_button_in_the_top_right_corner() {
+    let mut app = app();
+    app.status = Some("A short notice.".into());
+    let buffer = draw_buffer_of(&app, 80, 24);
+    let area = app.layout.message_area.get();
+    let close = app.layout.message_close.get();
+    // On the frame's title row, inside its top-right corner.
+    assert_eq!(close.y, area.y, "{close:?} in {area:?}");
+    assert_eq!(close.height, 1, "{close:?}");
+    assert!(close.right() < area.right(), "{close:?} in {area:?}");
+    assert!(close.x > area.x, "{close:?} in {area:?}");
+    // The rect's columns spell the drawn button.
+    let drawn: String = (close.x..close.right())
+        .map(|x| buffer[(x, close.y)].symbol())
+        .collect();
+    assert_eq!(drawn, " [ x ] ", "{drawn:?}");
+    let title_row: String = (area.x..area.right())
+        .map(|x| buffer[(x, area.y)].symbol())
+        .collect();
+    assert!(title_row.starts_with("┌ Message "), "{title_row}");
+    assert!(title_row.ends_with("[ x ] ┐"), "{title_row}");
+}
+
+/// Clicking the message frame's `[x]` button (SPEC section 14, T20.2) hides
+/// the message and changes no other state -- the focus, the run flags and
+/// the open modals stay as they were -- and assigning the same text again
+/// shows the frame again, because hiding is clearing.
+#[test]
+fn the_message_close_button_hides_the_message_and_the_next_one_shows_it_again() {
+    let mut app = app();
+    app.status = Some("A short notice.".into());
+    draw(&app, 80, 24);
+    let close = app.layout.message_close.get();
+    assert!(close.width > 0, "the button is drawn: {close:?}");
+    // The state the click must not touch.
+    let focus = app.focus;
+    let stopping = app.run.stopping;
+    let phase = app.run.phase;
+    let modals = app.open_modals();
+    let action = app.on_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        close.x + 1,
+        close.y,
+    ));
+    assert_eq!(action, patok_tui::Action::None);
+    assert_eq!(app.status, None, "the click hides the message");
+    assert_eq!(app.focus, focus, "the focus is unchanged");
+    assert_eq!(app.run.stopping, stopping, "the run flags are unchanged");
+    assert_eq!(app.run.phase, phase, "the run flags are unchanged");
+    assert_eq!(app.open_modals(), modals, "no modal opened or closed");
+    // The next render records no frame and no button, and draws neither.
+    let screen = draw(&app, 80, 24);
+    assert_eq!(
+        app.layout.message_area.get(),
+        ratatui::layout::Rect::default()
+    );
+    assert_eq!(
+        app.layout.message_close.get(),
+        ratatui::layout::Rect::default()
+    );
+    assert!(!screen.contains("Message"), "{screen}");
+    assert!(!screen.contains("A short notice."), "{screen}");
+    // Assigning the same text shows the frame again, button included.
+    app.status = Some("A short notice.".into());
+    let screen = draw(&app, 80, 24);
+    assert!(app.layout.message_area.get().height > 0);
+    assert!(app.layout.message_close.get().width > 0);
+    assert!(screen.contains("┌ Message "), "{screen}");
+    assert!(screen.contains("A short notice."), "{screen}");
+}
+
+/// A click inside the message frame but off the `[x]` button hides nothing
+/// (T20.2): the button is the frame's only hide control, and it is a mouse
+/// button, not a key binding.
+#[test]
+fn a_click_inside_the_message_frame_off_the_button_hides_nothing() {
+    let mut app = app();
+    app.status = Some("A short notice.".into());
+    draw(&app, 80, 24);
+    let area = app.layout.message_area.get();
+    // The text row, on the far left, away from the button.
+    let action = app.on_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        area.x + 2,
+        area.y + 1,
+    ));
+    assert_eq!(action, patok_tui::Action::None);
+    assert_eq!(app.status.as_deref(), Some("A short notice."));
+}
+
+/// The one-row fallback a tiny terminal picks puts `[ x ]` at the line's
+/// right end with the text shortened before it, and the button hides the
+/// message there too (T20.2).
+#[test]
+fn the_one_row_message_line_carries_the_close_button_at_its_right_end() {
+    let mut app = app();
+    app.status = Some("one two three four five six seven eight nine ten".into());
+    let buffer = draw_buffer_of(&app, 20, 6);
+    let area = app.layout.message_area.get();
+    assert_eq!(area.height, 1, "{area:?}");
+    let close = app.layout.message_close.get();
+    assert_eq!(close.width, 5, "{close:?}");
+    assert_eq!(close.y, area.y, "{close:?} in {area:?}");
+    let drawn: String = (close.x..close.right())
+        .map(|x| buffer[(x, close.y)].symbol())
+        .collect();
+    assert_eq!(drawn, "[ x ]", "{drawn:?}");
+    // The text never runs under the button.
+    let text: String = (area.x..close.x)
+        .map(|x| buffer[(x, area.y)].symbol())
+        .collect();
+    assert!(!text.contains("[ x ]"), "{text:?}");
+    // The button hides the message like the framed one.
+    let action = app.on_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        close.x + 1,
+        close.y,
+    ));
+    assert_eq!(action, patok_tui::Action::None);
+    assert_eq!(app.status, None, "the click hides the message");
+}
+
+/// Tab cycles the frame focus (SPEC section 14, T20.3): output, tasks and --
+/// while a message is visible -- the message frame; without a message it
+/// stays the two-way output/tasks switch.
+#[test]
+fn tab_cycles_output_tasks_and_message_while_a_message_is_visible() {
+    let mut app = app();
+    // Without a message: the two-way switch.
+    assert_eq!(app.focus, FrameFocus::Tasks);
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.focus, FrameFocus::Output);
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.focus, FrameFocus::Tasks);
+    // With a message: Tasks -> Message -> Output -> Tasks.
+    app.status = Some("A short notice.".into());
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.focus, FrameFocus::Message);
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.focus, FrameFocus::Output);
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.focus, FrameFocus::Tasks);
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.focus, FrameFocus::Message);
+    // Hiding the message takes it out of the cycle again.
+    app.status = None;
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.focus, FrameFocus::Output);
+}
+
+/// A click inside the message frame focuses it (SPEC section 14, T20.3),
+/// like a click inside the other frames, and hides nothing; a click on the
+/// output frame takes the focus back.
+#[test]
+fn a_click_inside_the_message_frame_focuses_it() {
+    let mut app = app();
+    app.status = Some("A short notice.".into());
+    draw(&app, 80, 24);
+    let area = app.layout.message_area.get();
+    assert!(area.height >= 3, "{area:?}");
+    // The text row's left end, off the [x] button on the title row.
+    let action = app.on_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        area.x + 2,
+        area.y + 1,
+    ));
+    assert_eq!(action, Action::None);
+    assert_eq!(app.focus, FrameFocus::Message);
+    assert_eq!(
+        app.status.as_deref(),
+        Some("A short notice."),
+        "the click hides nothing"
+    );
+    // With the message focused, `d` stays detach, as with the output focus
+    // (T20.3), and the wheel over the frame scrolls nothing.
+    assert_eq!(press(&mut app, KeyCode::Char('d')), Action::Detach);
+    assert_eq!(app.focus, FrameFocus::Message);
+    let scroll = app.scroll;
+    app.on_mouse(mouse(MouseEventKind::ScrollDown, area.x + 2, area.y + 1));
+    assert_eq!(app.scroll, scroll, "the message frame does not scroll");
+    // A click on the output frame takes the focus back.
+    let output = app.layout.output_area.get();
+    app.on_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        output.x + 2,
+        output.y + 1,
+    ));
+    assert_eq!(app.focus, FrameFocus::Output);
+}
+
+/// A new message never takes the focus (SPEC section 14, T20.3): assigning
+/// `status` moves nothing, and neither a key dispatch nor an event
+/// application moves the focus towards the message frame.
+#[test]
+fn a_new_message_never_takes_the_focus() {
+    let mut app = app();
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.focus, FrameFocus::Output);
+    app.status = Some("A short notice.".into());
+    assert_eq!(app.focus, FrameFocus::Output, "assigning moves nothing");
+    press(&mut app, KeyCode::End);
+    assert_eq!(
+        app.focus,
+        FrameFocus::Output,
+        "a key dispatch moves nothing"
+    );
+    app.apply(EngineEvent::TaskStarted {
+        id: "T1.2".into(),
+        description: String::new(),
+    });
+    assert_eq!(app.focus, FrameFocus::Output, "an event moves nothing");
+    // A second message while the message frame holds the focus keeps it
+    // there and leaves the return frame untouched.
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.focus, FrameFocus::Message);
+    let return_frame = app.message_return;
+    app.status = Some("A newer notice.".into());
+    assert_eq!(app.focus, FrameFocus::Message);
+    assert_eq!(app.message_return, return_frame);
+}
+
+/// When a focused message frame disappears, the focus returns to the frame
+/// that held it before (SPEC section 14, T20.3): after the `[x]` click,
+/// after Enter clears the message and after the planning run it describes
+/// ends.
+#[test]
+fn the_focus_returns_to_the_previous_frame_when_the_message_frame_disappears() {
+    // After [x]: tab into the message from the task list, then click.
+    let mut hidden = app();
+    hidden.status = Some("A short notice.".into());
+    press(&mut hidden, KeyCode::Tab);
+    assert_eq!(hidden.focus, FrameFocus::Message);
+    draw(&hidden, 80, 24);
+    let close = hidden.layout.message_close.get();
+    hidden.on_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        close.x + 1,
+        close.y,
+    ));
+    assert_eq!(hidden.status, None);
+    assert_eq!(
+        hidden.focus,
+        FrameFocus::Tasks,
+        "the focus returns after [x]"
+    );
+
+    // After Enter: click into the message from the output frame, then
+    // press Enter, which clears the message on its way to the build start.
+    let mut entered = app();
+    press(&mut entered, KeyCode::Tab);
+    assert_eq!(entered.focus, FrameFocus::Output);
+    entered.status = Some("A short notice.".into());
+    draw(&entered, 80, 24);
+    let area = entered.layout.message_area.get();
+    entered.on_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        area.x + 2,
+        area.y + 1,
+    ));
+    assert_eq!(entered.focus, FrameFocus::Message);
+    assert_eq!(entered.message_return, FrameFocus::Output);
+    assert_eq!(press(&mut entered, KeyCode::Enter), Action::StartBuild);
+    assert_eq!(entered.status, None, "Enter cleared the message");
+    assert_eq!(
+        entered.focus,
+        FrameFocus::Output,
+        "the focus returns after Enter"
+    );
+
+    // After the planning end: the PlanningChanged event clears the message
+    // and flips the engine back to idle.
+    let mut planned = app();
+    planned.apply(EngineEvent::PlanningChanged { planning: true });
+    assert_eq!(planned.focus, FrameFocus::Output);
+    planned.status = Some("The planner is already running.".into());
+    press(&mut planned, KeyCode::Tab);
+    press(&mut planned, KeyCode::Tab);
+    assert_eq!(planned.focus, FrameFocus::Message);
+    planned.apply(EngineEvent::PlanningChanged { planning: false });
+    assert_eq!(planned.status, None, "the planning end clears the message");
+    assert_eq!(
+        planned.focus,
+        FrameFocus::Tasks,
+        "the focus returns after the planning end"
+    );
+}
+
+/// Opening and closing a window keeps the message (SPEC section 14, T20.5):
+/// a preset message survives the menu, settings, theme, stop dialog,
+/// interactive picker, add dialog, edit dialog, delete confirmation and task
+/// reader, each opened and closed by key, and the menu's entries too. The
+/// message stays until it is hidden, replaced or what it describes ends.
+#[test]
+fn a_message_survives_opening_and_closing_windows_by_key() {
+    const NOTICE: &str = "A short notice.";
+    fn noticed() -> App {
+        let mut app = app();
+        app.status = Some(NOTICE.into());
+        app
+    }
+    fn kept(app: &App) -> bool {
+        app.status.as_deref() == Some(NOTICE)
+    }
+
+    // The m menu, opened and closed with its own keys.
+    let mut app = noticed();
+    press(&mut app, KeyCode::Char('m'));
+    assert!(app.menu_open());
+    assert!(kept(&app));
+    press(&mut app, KeyCode::Esc);
+    assert!(!app.menu_open());
+    assert!(kept(&app));
+
+    // The menu's entries open their windows without clearing the message
+    // either: Interactive (the first row), Settings and Theme.
+    for (downs, open) in [
+        (0, App::picker_open as fn(&App) -> bool),
+        (1, App::settings_open),
+        (2, App::theme_open),
+    ] {
+        let mut app = noticed();
+        press(&mut app, KeyCode::Char('m'));
+        for _ in 0..downs {
+            press(&mut app, KeyCode::Down);
+        }
+        press(&mut app, KeyCode::Enter);
+        assert!(open(&app), "menu entry {downs} opens its window");
+        assert!(kept(&app));
+        press(&mut app, KeyCode::Esc);
+        assert!(!open(&app));
+        assert!(kept(&app));
+    }
+
+    // The settings overlay (?), the theme picker (t) and the interactive
+    // picker (I), each opened and closed by its own key.
+    for (key, open) in [
+        (KeyCode::Char('?'), App::settings_open as fn(&App) -> bool),
+        (KeyCode::Char('t'), App::theme_open),
+        (KeyCode::Char('I'), App::picker_open),
+    ] {
+        let mut app = noticed();
+        press(&mut app, key);
+        assert!(open(&app));
+        assert!(kept(&app));
+        press(&mut app, KeyCode::Esc);
+        assert!(!open(&app));
+        assert!(kept(&app));
+    }
+
+    // The stop dialog (Esc while a build runs), opened and closed by Esc.
+    let mut app = noticed();
+    app.apply(EngineEvent::PhaseChanged {
+        phase: Phase::Running,
+    });
+    press(&mut app, KeyCode::Esc);
+    assert!(app.stop_open());
+    assert!(kept(&app));
+    press(&mut app, KeyCode::Esc);
+    assert!(!app.stop_open());
+    assert!(kept(&app));
+
+    // The task-list windows -- the add dialog (a), the edit dialog (e), the
+    // delete confirmation (d) and the reader (Space) -- from the default
+    // Tasks focus with the cursor on the pending T1.2 row.
+    let mut app = noticed();
+    press(&mut app, KeyCode::Char('a'));
+    assert!(app.dialog_open());
+    assert!(kept(&app));
+    press(&mut app, KeyCode::Esc);
+    assert!(!app.dialog_open());
+    assert!(kept(&app));
+
+    let mut app = noticed();
+    app.task_cursor = Some(1);
+    press(&mut app, KeyCode::Char('e'));
+    assert!(app.dialog_open());
+    assert!(kept(&app));
+    press(&mut app, KeyCode::Esc);
+    assert!(!app.dialog_open());
+    assert!(kept(&app));
+
+    let mut app = noticed();
+    app.task_cursor = Some(1);
+    press(&mut app, KeyCode::Char('d'));
+    assert!(app.delete_open());
+    assert!(kept(&app));
+    press(&mut app, KeyCode::Esc);
+    assert!(!app.delete_open());
+    assert!(kept(&app));
+
+    let mut app = noticed();
+    app.task_cursor = Some(1);
+    press(&mut app, KeyCode::Char(' '));
+    assert!(app.open_modals().contains(&patok_tui::Modal::Reader));
+    assert!(kept(&app));
+    press(&mut app, KeyCode::Esc);
+    assert!(!app.open_modals().contains(&patok_tui::Modal::Reader));
+    assert!(kept(&app));
+}
+
+/// A state flip while a focused message still shows keeps the focus on the
+/// message frame and moves the return frame to the state's frame (T20.3),
+/// so a later disappearance lands on the current state's frame.
+#[test]
+fn a_state_flip_keeps_the_message_focus_and_moves_the_return_frame() {
+    let mut app = app();
+    app.status = Some("A short notice.".into());
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.focus, FrameFocus::Message);
+    assert_eq!(app.message_return, FrameFocus::Tasks);
+    app.apply(EngineEvent::PlanningChanged { planning: true });
+    assert_eq!(app.focus, FrameFocus::Message, "the flip keeps the focus");
+    assert_eq!(
+        app.message_return,
+        FrameFocus::Output,
+        "the return frame follows the state"
+    );
+    // When the message then disappears, the focus lands on the state's frame.
+    app.status = None;
+    app.settle_focus();
+    assert_eq!(app.focus, FrameFocus::Output);
+}
+
+/// The focused message frame takes the room for the whole text (SPEC
+/// section 14, T20.3): a long message the unfocused frame cuts at three
+/// lines shows in full when focused, and still ends in `…` when even the
+/// focused frame cannot hold it. At 80x30 the view is roomy -- at 80x24 a
+/// message this long is the compact view, where focusing opens the frame
+/// to all the free space instead (T20.4), covered below.
+#[test]
+fn the_focused_message_frame_shows_the_whole_text() {
+    let mut fit = app();
+    // Five or six wrapped lines at the frame's 78-column text width.
+    let message = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty";
+    fit.status = Some(message.into());
+    draw(&fit, 80, 30);
+    let unfocused = fit.layout.message_area.get();
+    assert_eq!(
+        unfocused.height, 5,
+        "three text lines plus borders: {unfocused:?}"
+    );
+    // Tab into the message: Tasks -> Message.
+    press(&mut fit, KeyCode::Tab);
+    assert_eq!(fit.focus, FrameFocus::Message);
+    let buffer = draw_buffer_of(&fit, 80, 30);
+    let area = fit.layout.message_area.get();
+    assert!(
+        area.height > unfocused.height,
+        "the focused frame grows: {area:?} vs {unfocused:?}"
+    );
+    // Every wrapped line of the text appears inside the frame, with no
+    // ellipsis: the whole text fits.
+    let text: String = (area.y + 1..area.bottom() - 1)
+        .map(|y| {
+            (area.x + 1..area.right() - 1)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(text.contains("twenty"), "the tail shows: {text:?}");
+    assert!(!text.contains('…'), "nothing is cut off: {text:?}");
+    // A message too long even for the focused frame still ends in `…`.
+    let mut huge = app();
+    huge.status = Some(message.repeat(8));
+    press(&mut huge, KeyCode::Tab);
+    assert_eq!(huge.focus, FrameFocus::Message);
+    let buffer = draw_buffer_of(&huge, 80, 30);
+    let area = huge.layout.message_area.get();
+    let last: String = (area.x + 1..area.right() - 1)
+        .map(|x| buffer[(x, area.bottom() - 2)].symbol())
+        .collect();
+    assert!(last.contains('…'), "the focused frame still cuts: {last:?}");
+}
+
+/// A message long enough to wrap past three lines at the frame's
+/// 78-column text width, for the compact-view tests (T20.4).
+const LONG_MESSAGE: &str = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty";
+
+/// The compact view (SPEC section 14, T20.4): when the frames collapse to
+/// single lines, the unfocused message frame is one rule line with the
+/// start of the text and the `[x]` button at its right end. At 80x24 a
+/// message longer than one wrapped line puts the view in the compact
+/// regime -- the frames would collapse under its full five-row height --
+/// while a one-line message still gets its three-row frame.
+#[test]
+fn the_compact_view_collapses_the_unfocused_message_to_one_line() {
+    let mut messaged = app();
+    messaged.status = Some(LONG_MESSAGE.into());
+    let buffer = draw_buffer_of(&messaged, 80, 24);
+    let area = messaged.layout.message_area.get();
+    assert_eq!(area.height, 1, "{area:?}");
+    // One borderless rule line: the text's start, ellipsized, then the
+    // button at the right end.
+    let line: String = (area.x..area.right())
+        .map(|x| buffer[(x, area.y)].symbol())
+        .collect();
+    assert!(line.starts_with("─ one two three four"), "{line:?}");
+    assert!(line.contains('…'), "{line:?}");
+    assert!(line.ends_with("─ [ x ] ─"), "{line:?}");
+    assert_eq!(line.chars().count(), 80, "{line:?}");
+    assert!(!line.contains('│'), "{line:?}");
+    // The button's hit rect is the line's right end.
+    let close = messaged.layout.message_close.get();
+    assert_eq!(close.y, area.y, "{close:?} in {area:?}");
+    assert_eq!(close.width, 5, "{close:?}");
+    assert_eq!(close.right(), area.right() - 2, "{close:?} in {area:?}");
+    // The frames above still collapse: the unfocused output frame is one
+    // line, the focused task list takes the rest.
+    assert_eq!(messaged.layout.output_area.get().height, 1);
+    assert_eq!(messaged.layout.tasks_area.get().height, 20);
+    // A one-line message at the same size is not compact: three frame rows
+    // beside it stay roomy.
+    let mut short = app();
+    short.status = Some("A short notice.".into());
+    draw(&short, 80, 24);
+    assert_eq!(short.layout.message_area.get().height, 3);
+}
+
+/// Clicking the compact message line, off its `[x]` button, opens the
+/// frame (SPEC section 14, T20.4): the focused message takes all the free
+/// space and the output and task frames collapse to one line each.
+#[test]
+fn clicking_the_compact_message_line_opens_the_frame() {
+    let mut app = app();
+    app.status = Some(LONG_MESSAGE.into());
+    draw(&app, 80, 24);
+    let area = app.layout.message_area.get();
+    assert_eq!(area.height, 1, "{area:?}");
+    // The line's left end, far from the button at the right end.
+    let action = app.on_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        area.x + 2,
+        area.y,
+    ));
+    assert_eq!(action, Action::None);
+    assert_eq!(app.focus, FrameFocus::Message);
+    assert_eq!(
+        app.status.as_deref(),
+        Some(LONG_MESSAGE),
+        "the click hides nothing"
+    );
+    draw(&app, 80, 24);
+    // The opened frame takes all the free space (avail - 2 = 20 rows);
+    // both other frames are single lines.
+    assert_eq!(app.layout.message_area.get().height, 20);
+    assert_eq!(app.layout.output_area.get().height, 1);
+    assert_eq!(app.layout.tasks_area.get().height, 1);
+}
+
+/// Tabbing to the compact message line opens it the same way a click does
+/// (SPEC section 14, T20.4), and tabbing away collapses it back to its
+/// line.
+#[test]
+fn tabbing_to_the_compact_message_line_opens_it() {
+    let mut app = app();
+    app.status = Some(LONG_MESSAGE.into());
+    draw(&app, 80, 24);
+    assert_eq!(app.focus, FrameFocus::Tasks);
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.focus, FrameFocus::Message);
+    draw(&app, 80, 24);
+    assert_eq!(app.layout.message_area.get().height, 20);
+    assert_eq!(app.layout.output_area.get().height, 1);
+    assert_eq!(app.layout.tasks_area.get().height, 1);
+    // Tab on to the output frame: the message collapses back to its line.
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.focus, FrameFocus::Output);
+    draw(&app, 80, 24);
+    assert_eq!(app.layout.message_area.get().height, 1);
+    assert_eq!(app.layout.output_area.get().height, 20);
+    assert_eq!(app.layout.tasks_area.get().height, 1);
+}
+
+/// A frame left with a single row is drawn as its collapsed line whatever
+/// the layout focus says (T20.3/T20.4): with the message frame focused both
+/// the output and the task frames get one row each, and neither may render
+/// as a bordered block squashed into that row -- the full task path would
+/// also rewrite the stored follow position, so the task list's scrolled view
+/// must survive the opened message untouched.
+#[test]
+fn one_row_frames_draw_as_collapsed_lines_and_keep_the_task_view() {
+    // A queue long enough to scroll at 80x24.
+    let mut queue = String::new();
+    for n in 1..=40 {
+        queue.push_str(&format!("- [ ] T9.{n}: pending thing {n}\n"));
+    }
+    let mut app = support::app(&queue, "", BTreeMap::new(), None);
+    // The task list's content rows as drawn, for the view comparisons.
+    let visible_rows = |app: &App| {
+        let buffer = draw_buffer_of(app, 80, 24);
+        let content = app.layout.task_rows.get();
+        (content.y..content.bottom())
+            .map(|y| {
+                (content.x..content.right())
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+    };
+    // The drawn row at `area`'s line must be the collapsed rule line, not a
+    // squashed bordered block.
+    let check_line = |app: &App, area: ratatui::layout::Rect, arrow: &str| {
+        let screen = draw(app, 80, 24);
+        let line = screen.lines().nth(usize::from(area.y)).unwrap();
+        assert!(line.starts_with("─ "), "{line:?}");
+        assert!(line.ends_with(&format!("─ [ {arrow} ] ─")), "{line:?}");
+        assert!(!line.contains('┌') && !line.contains('│'), "{line:?}");
+    };
+    // No message, the task list focused: scroll the cursor down the queue.
+    draw(&app, 80, 24);
+    for _ in 0..15 {
+        press(&mut app, KeyCode::Down);
+    }
+    draw(&app, 80, 24);
+    let follow = app.layout.task_follow.get();
+    let rows = visible_rows(&app);
+    assert!(follow > 0, "the list scrolled: follow = {follow}");
+
+    // The focused message takes all the free rows, leaving one row each for
+    // the output and task frames, with the layout focus on the task list.
+    app.status = Some(LONG_MESSAGE.into());
+    app.focus = FrameFocus::Message;
+    app.message_return = FrameFocus::Tasks;
+    draw(&app, 80, 24);
+    let output = app.layout.output_area.get();
+    let tasks = app.layout.tasks_area.get();
+    assert_eq!(output.height, 1, "{output:?}");
+    assert_eq!(tasks.height, 1, "{tasks:?}");
+    check_line(&app, output, "↓");
+    check_line(&app, tasks, "↑");
+
+    // The same one-row split with the layout focus on the output frame.
+    app.message_return = FrameFocus::Output;
+    draw(&app, 80, 24);
+    let output = app.layout.output_area.get();
+    let tasks = app.layout.tasks_area.get();
+    assert_eq!(output.height, 1, "{output:?}");
+    assert_eq!(tasks.height, 1, "{tasks:?}");
+    check_line(&app, output, "↓");
+    check_line(&app, tasks, "↑");
+
+    // Closing the message restores the task list's exact view: the collapsed
+    // draws moved neither the follow position nor the visible rows.
+    app.status = None;
+    app.focus = FrameFocus::Tasks;
+    draw(&app, 80, 24);
+    assert_eq!(app.layout.task_follow.get(), follow);
+    assert_eq!(visible_rows(&app), rows);
+}
+
+/// The `[x]` button on the compact line hides the message and changes no
+/// other state (SPEC section 14, T20.4) -- the focus stays where it was.
+#[test]
+fn the_compact_line_close_button_hides_the_message() {
+    let mut app = app();
+    app.status = Some(LONG_MESSAGE.into());
+    draw(&app, 80, 24);
+    let close = app.layout.message_close.get();
+    assert_eq!(close.width, 5, "{close:?}");
+    let focus = app.focus;
+    let action = app.on_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        close.x + 1,
+        close.y,
+    ));
+    assert_eq!(action, Action::None);
+    assert_eq!(app.status, None, "the click hides the message");
+    assert_eq!(app.focus, focus, "the focus is unchanged");
+    let screen = draw(&app, 80, 24);
+    assert_eq!(
+        app.layout.message_area.get(),
+        ratatui::layout::Rect::default()
+    );
+    assert_eq!(
+        app.layout.message_close.get(),
+        ratatui::layout::Rect::default()
+    );
+    assert!(!screen.contains("one two three four"), "{screen}");
+}
+
+/// The compact decision sits at the height where the frames would collapse
+/// under the message's full unfocused height (SPEC section 14, T20.4), and
+/// it does not depend on the focus: with a message needing five rows, 23
+/// frame rows (18 beside the message) collapse it to one line while 24
+/// (19 beside) keep the framed three-line form; a one-line message
+/// collapses one row earlier, at 21 frame rows.
+#[test]
+fn the_compact_threshold_sits_at_the_frames_collapse_height() {
+    let mut messaged = app();
+    messaged.status = Some(LONG_MESSAGE.into());
+    // 80x25: 23 frame rows, 18 beside the message's full 5 -- compact.
+    draw(&messaged, 80, 25);
+    assert_eq!(messaged.layout.message_area.get().height, 1);
+    // 80x26: 24 frame rows, 19 beside -- roomy, the framed form returns.
+    draw(&messaged, 80, 26);
+    assert_eq!(messaged.layout.message_area.get().height, 5);
+    // The decision is focus-independent: focusing at 80x25 opens the frame
+    // to all the free space without flipping the view out of compact...
+    messaged.focus = FrameFocus::Message;
+    messaged.message_return = FrameFocus::Tasks;
+    draw(&messaged, 80, 25);
+    assert_eq!(messaged.layout.message_area.get().height, 21);
+    assert_eq!(messaged.layout.output_area.get().height, 1);
+    assert_eq!(messaged.layout.tasks_area.get().height, 1);
+    // ...and returning the focus to the task list brings the one-line form
+    // back at the same size.
+    messaged.focus = FrameFocus::Tasks;
+    draw(&messaged, 80, 25);
+    assert_eq!(messaged.layout.message_area.get().height, 1);
+    // A one-line message (full height 3) collapses one row earlier:
+    // compact at 80x22 (17 rows beside), roomy at 80x24 (19 beside).
+    let mut short = app();
+    short.status = Some("A short notice.".into());
+    draw(&short, 80, 22);
+    assert_eq!(short.layout.message_area.get().height, 1);
+    draw(&short, 80, 24);
+    assert_eq!(short.layout.message_area.get().height, 3);
 }
 
 #[test]
@@ -400,6 +1327,8 @@ fn a_reviewer_session_started_switches_the_frame_title_to_its_provider_and_model
         agent: "reviewer".into(),
         provider: "claude".into(),
         model: Some("opus".into()),
+        prompt: String::new(),
+        slot: None,
     });
     app.apply(EngineEvent::AgentChanged {
         agent: "reviewer".into(),
@@ -422,6 +1351,7 @@ fn a_reviewer_session_started_switches_the_frame_title_to_its_provider_and_model
         agent: "reviewer".into(),
         outcome: SessionOutcome::Finished,
         duration_ms: 45_000,
+        slot: None,
     });
     let screen = draw(&app, 80, 14);
     assert!(!screen.contains("Claude Code - opus"), "{screen}");
@@ -432,6 +1362,8 @@ fn a_reviewer_session_started_switches_the_frame_title_to_its_provider_and_model
         agent: "builder".into(),
         provider: "vibe".into(),
         model: Some("mistral-small".into()),
+        prompt: String::new(),
+        slot: None,
     });
     app.apply(EngineEvent::AgentChanged {
         agent: "builder".into(),
@@ -557,6 +1489,111 @@ fn the_rail_follows_the_terminal_width() {
     }
     // The line only clips below the minimum.
     assert_eq!(first(30), "─ Stopped ─── R > P > B > R");
+}
+
+/// A snapshot profile starts the first row with the profile segment.
+#[test]
+fn a_snapshot_profile_starts_the_first_row_with_profile() {
+    let app = App::new(
+        support::snapshot("## Group 1\n- [ ] T1.1: x\n")
+            .profile(Some("cheap"))
+            .build(),
+        "0.1.0".into(),
+    );
+    let drawn = draw(&app, 80, 14);
+    let first_line = drawn.lines().next().unwrap();
+    assert!(first_line.starts_with("─ Stopped ─ sprint ─ cheap ───"));
+}
+
+/// A 12-character profile name shows as truncated (9 chars + …).
+#[test]
+fn a_twelve_char_profile_shows_as_truncated() {
+    let app = App::new(
+        support::snapshot("## Group 1\n- [ ] T1.1: x\n")
+            .profile(Some("twelve-chars"))
+            .build(),
+        "0.1.0".into(),
+    );
+    let drawn = draw(&app, 80, 14);
+    let first_line = drawn.lines().next().unwrap();
+    assert!(first_line.contains("twelve-ch…"));
+}
+
+/// A ProfilesChanged event with active profile updates the rail.
+#[test]
+fn profiles_changed_with_active_updates_the_rail() {
+    let mut app = app();
+    // Initially no profile
+    let drawn = draw(&app, 80, 14);
+    let first_line = drawn.lines().next().unwrap();
+    assert!(!first_line.contains("cheap"));
+
+    // Apply ProfilesChanged with active profile
+    app.apply(EngineEvent::ProfilesChanged {
+        profiles: vec!["alpha".into(), "cheap".into()],
+        active: Some("cheap".into()),
+    });
+    let drawn = draw(&app, 80, 14);
+    let first_line = drawn.lines().next().unwrap();
+    assert!(first_line.contains("─ cheap"));
+}
+
+/// A ProfilesChanged event with active None removes the profile segment.
+#[test]
+fn profiles_changed_with_none_removes_the_profile_segment() {
+    let mut app = App::new(
+        support::snapshot("## Group 1\n- [ ] T1.1: x\n")
+            .profile(Some("cheap"))
+            .build(),
+        "0.1.0".into(),
+    );
+    // Initially has profile
+    let drawn = draw(&app, 80, 14);
+    let first_line = drawn.lines().next().unwrap();
+    assert!(first_line.contains("─ cheap"));
+
+    // Apply ProfilesChanged with no active profile
+    app.apply(EngineEvent::ProfilesChanged {
+        profiles: vec!["alpha".into(), "cheap".into()],
+        active: None,
+    });
+    let drawn = draw(&app, 80, 14);
+    let first_line = drawn.lines().next().unwrap();
+    assert!(!first_line.contains("cheap"));
+}
+
+/// A snapshot profile wins over a different one in a replayed recent event.
+#[test]
+fn a_snapshot_profile_wins_over_replayed_event() {
+    let app = App::new(
+        Snapshot {
+            project_dir: "/home/user/demo".into(),
+            phase: Phase::Startup,
+            tasks: task::parse("## Group 1\n- [ ] T1.1: x\n"),
+            current_task: None,
+            planning: false,
+            discovering: false,
+            provider: String::new(),
+            model: String::new(),
+            settings: BTreeMap::new(),
+            overrides: BTreeMap::new(),
+            profiles: vec!["old".into(), "new".into()],
+            profile: Some("new".into()),
+            pipeline: PipelineState::today(),
+            model_catalog: Vec::new(),
+            soft_stop_pending: false,
+            recent: vec![EngineEvent::ProfilesChanged {
+                profiles: vec!["old".into(), "new".into()],
+                active: Some("old".into()),
+            }],
+        },
+        "0.1.0".into(),
+    );
+    // The snapshot profile should win, not the replayed event's old profile
+    let drawn = draw(&app, 80, 14);
+    let first_line = drawn.lines().next().unwrap();
+    assert!(first_line.contains("─ new"));
+    assert!(!first_line.contains("─ old"));
 }
 
 #[test]
@@ -968,6 +2005,7 @@ fn finished_run(agent_name: &str, outcome: SessionOutcome, duration_ms: u64) -> 
         agent: agent_name.into(),
         outcome,
         duration_ms,
+        slot: None,
     });
     app.apply(EngineEvent::TaskFinished {
         id: "T1.2".into(),
@@ -994,6 +2032,8 @@ fn a_started_builder_session_leaves_the_starting_line_before_the_finished_line()
         agent: "builder".into(),
         provider: "mock".into(),
         model: None,
+        prompt: String::new(),
+        slot: None,
     });
     app.apply(EngineEvent::AgentChanged {
         agent: "builder".into(),
@@ -1006,6 +2046,7 @@ fn a_started_builder_session_leaves_the_starting_line_before_the_finished_line()
         agent: "builder".into(),
         outcome: SessionOutcome::Finished,
         duration_ms: 125_000,
+        slot: None,
     });
     // The starting line pairs with the finished line: the pane shows it first
     // (T78.1), exactly once, with no model because none is configured.
@@ -1058,6 +2099,8 @@ fn a_started_line_with_a_model_shows_it() {
         agent: "builder".into(),
         provider: "mock".into(),
         model: Some("m-brand".into()),
+        prompt: String::new(),
+        slot: None,
     });
     let screen = draw(&app, 80, 14);
     assert!(
@@ -1102,6 +2145,7 @@ fn a_finished_plan_stage_planner_line_precedes_the_builder_announcement() {
         agent: "planner".into(),
         outcome: SessionOutcome::Finished,
         duration_ms: 45_000,
+        slot: None,
     });
     let planner_screen = draw(&app, 80, 14);
     assert!(
@@ -1169,6 +2213,7 @@ fn a_discovery_run_leaves_its_own_finished_line() {
         agent: "discovery".into(),
         outcome: SessionOutcome::Finished,
         duration_ms: 45_000,
+        slot: None,
     });
     app.apply(EngineEvent::DiscoveryChanged { discovering: false });
     let screen = draw(&app, 80, 24);
@@ -1241,6 +2286,8 @@ fn the_lifecycle_status_lines_carry_the_status_colour_in_full() {
             agent: "builder".into(),
             provider: "mock".into(),
             model: Some("m-brand".into()),
+            prompt: String::new(),
+            slot: None,
         });
         app.apply(EngineEvent::AgentChanged {
             agent: "builder".into(),
@@ -1274,6 +2321,7 @@ fn a_reattaching_shell_shows_the_finished_line_from_the_replayed_events() {
                 agent: "builder".into(),
                 outcome: SessionOutcome::Finished,
                 duration_ms: 125_000,
+                slot: None,
             },
             EngineEvent::TaskFinished {
                 id: "T1.2".into(),
@@ -1311,6 +2359,8 @@ fn a_reattaching_shell_shows_the_starting_line_from_the_replayed_events() {
                 agent: "builder".into(),
                 provider: "mock".into(),
                 model: Some("m-brand".into()),
+                prompt: String::new(),
+                slot: None,
             },
             EngineEvent::AgentChanged {
                 agent: "builder".into(),
@@ -1323,6 +2373,7 @@ fn a_reattaching_shell_shows_the_starting_line_from_the_replayed_events() {
                 agent: "builder".into(),
                 outcome: SessionOutcome::Finished,
                 duration_ms: 125_000,
+                slot: None,
             },
             EngineEvent::TaskFinished {
                 id: "T1.2".into(),
@@ -1437,7 +2488,7 @@ fn reattach_replays_recent_output_without_counting_it() {
 
 #[test]
 fn keys_map_to_actions() {
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use crossterm::event::{KeyEvent, KeyModifiers};
     use patok_tui::Action;
     let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
 
@@ -1473,8 +2524,9 @@ fn keys_map_to_actions() {
     );
     assert_eq!(app.on_key(key('q')), Action::Quit);
     assert!(app.run.stopping);
-    // Once quitting, nothing but detach, a second q (the NOW interrupt) and
-    // Esc (the cancel) does anything.
+    // A pending soft stop keeps the navigation keys working (D23.1); the
+    // second q turns it into a NOW interrupt, after which only detach, q
+    // and Esc act.
     assert_eq!(app.on_key(key('q')), Action::Interrupt);
     assert_eq!(app.on_key(key('s')), Action::None);
     assert_eq!(app.on_key(key('d')), Action::Detach);
@@ -1484,7 +2536,7 @@ fn keys_map_to_actions() {
 /// message in any engine state.
 #[test]
 fn the_s_key_triggers_nothing_in_any_state() {
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use crossterm::event::{KeyEvent, KeyModifiers};
     use patok_tui::Action;
     let s = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE);
 
@@ -1754,7 +2806,7 @@ fn only_the_interactive_chips_wear_the_button_accent() {
 
 #[test]
 fn second_q_interrupts_the_soft_stop() {
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use crossterm::event::{KeyEvent, KeyModifiers};
     use patok_tui::Action;
     let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
 
@@ -1765,13 +2817,15 @@ fn second_q_interrupts_the_soft_stop() {
 
     assert_eq!(app.on_key(key('q')), Action::Quit);
     assert!(app.run.stopping);
+    // T20.6: the message says only what is happening; the keys that act on
+    // the pending stop are button-bar buttons, not instructions in the text.
+    assert_eq!(app.run.stop_buttons, Some(patok_tui::StopButtons::SoftStop));
     let status = app.status.as_deref().unwrap();
     assert!(status.contains("stops after the current task"));
-    assert!(status.contains("press Esc"));
-    assert!(status.contains("q to cancel the current task"));
-    assert!(status.contains("[d] detach instead"));
+    assert!(status.contains("the app keeps running"));
 
     assert_eq!(app.on_key(key('q')), Action::Interrupt);
+    assert_eq!(app.run.stop_buttons, None);
     // Every other key stays swallowed while stopping.
     assert_eq!(app.on_key(key('a')), Action::None);
     assert_eq!(
@@ -1783,7 +2837,7 @@ fn second_q_interrupts_the_soft_stop() {
 
 #[test]
 fn esc_cancels_a_pending_soft_stop() {
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use crossterm::event::{KeyEvent, KeyModifiers};
     use patok_proto::{ShutdownUpdate, shutdown_request, shutdown_update};
     use patok_tui::Action;
     let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
@@ -1828,7 +2882,7 @@ fn esc_cancels_a_pending_soft_stop() {
 
 #[test]
 fn s_during_a_pending_soft_stop_does_nothing() {
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use crossterm::event::{KeyEvent, KeyModifiers};
     use patok_tui::Action;
     let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
 
@@ -1844,6 +2898,125 @@ fn s_during_a_pending_soft_stop_does_nothing() {
     assert_eq!(app.on_key(key('s')), Action::None);
     assert!(!app.stop_open(), "the stop dialog must not open");
     assert!(app.run.stopping);
+}
+
+/// D22.1: a shell that attaches while a soft stop is pending shows the same
+/// pending message and soft-stop buttons as the shell that requested it.
+#[test]
+fn an_attach_during_a_pending_soft_stop_shows_the_pending_state() {
+    use patok_tui::{SOFT_STOP_PENDING, StopButtons};
+
+    let app = App::new(
+        snapshot(TASKS)
+            .phase(Phase::Running)
+            .soft_stop_pending()
+            .build(),
+        "0.1.0".into(),
+    );
+    assert!(app.run.stopping);
+    assert!(app.run.soft_stop_pending);
+    assert_eq!(app.run.stop_buttons, Some(StopButtons::SoftStop));
+    assert_eq!(app.status.as_deref(), Some(SOFT_STOP_PENDING));
+
+    // The snapshot's stop state wins over the replayed events: a replayed
+    // planner run that ended cleared the status during the replay, and the
+    // pending stop puts its message back.
+    let app = App::new(
+        snapshot(TASKS)
+            .phase(Phase::Running)
+            .soft_stop_pending()
+            .recent(vec![
+                EngineEvent::PlanningChanged { planning: true },
+                EngineEvent::PlanningChanged { planning: false },
+            ])
+            .build(),
+        "0.1.0".into(),
+    );
+    assert!(app.run.stopping);
+    assert!(app.run.soft_stop_pending);
+    assert_eq!(app.run.stop_buttons, Some(StopButtons::SoftStop));
+    assert_eq!(app.status.as_deref(), Some(SOFT_STOP_PENDING));
+
+    // The converse: a snapshot without a pending stop wins over a replayed
+    // start event -- the stop already ended before the attach.
+    let app = App::new(
+        snapshot(TASKS)
+            .phase(Phase::Running)
+            .recent(vec![EngineEvent::SoftStopChanged { pending: true }])
+            .build(),
+        "0.1.0".into(),
+    );
+    assert!(!app.run.stopping);
+    assert!(!app.run.soft_stop_pending);
+    assert_eq!(app.run.stop_buttons, None);
+    assert_eq!(app.status, None);
+}
+
+/// D22.1: on a shell that attached during a pending soft stop, `q`
+/// interrupts (it does not request the soft stop again) and Esc cancels the
+/// stop instead of opening the stop dialog.
+#[test]
+fn an_attached_shells_keys_act_on_the_pending_soft_stop() {
+    use crossterm::event::{KeyEvent, KeyModifiers};
+    use patok_tui::Action;
+    let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+
+    let mut app = App::new(
+        snapshot(TASKS)
+            .phase(Phase::Running)
+            .soft_stop_pending()
+            .build(),
+        "0.1.0".into(),
+    );
+
+    // q interrupts the pending stop; it does not request a soft stop again.
+    assert_eq!(app.on_key(key('q')), Action::Interrupt);
+
+    // Esc cancels the stop: no stop dialog, and the cancelled status stays.
+    let mut app = App::new(
+        snapshot(TASKS)
+            .phase(Phase::Running)
+            .soft_stop_pending()
+            .build(),
+        "0.1.0".into(),
+    );
+    assert_eq!(
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+        Action::CancelSoftStop
+    );
+    assert!(!app.stop_open(), "the stop dialog must not open");
+    assert!(!app.run.stopping);
+    let status = app.status.as_deref().unwrap();
+    assert!(status.contains("Soft stop cancelled"), "status: {status}");
+}
+
+/// D22.1: a `SoftStopChanged` event shows the pending state on a running
+/// shell and clears it when the stop ends -- even without this shell's own
+/// shutdown stream.
+#[test]
+fn a_soft_stop_changed_event_shows_and_clears_the_pending_state() {
+    use patok_tui::{SOFT_STOP_PENDING, StopButtons};
+
+    let mut app = app();
+    app.apply(EngineEvent::PhaseChanged {
+        phase: Phase::Running,
+    });
+
+    // The stop starts on the engine (another shell requested it): the
+    // pending message and buttons show.
+    app.apply(EngineEvent::SoftStopChanged { pending: true });
+    assert!(app.run.stopping);
+    assert!(app.run.soft_stop_pending);
+    assert_eq!(app.run.stop_buttons, Some(StopButtons::SoftStop));
+    assert_eq!(app.status.as_deref(), Some(SOFT_STOP_PENDING));
+
+    // The stop ends -- cancelled or completed -- and this shell holds no
+    // shutdown stream of its own, so the event clears everything.
+    app.apply(EngineEvent::SoftStopChanged { pending: false });
+    assert!(!app.run.stopping);
+    assert!(!app.run.soft_stop_pending);
+    assert_eq!(app.run.stop_buttons, None);
+    assert_eq!(app.status, None);
 }
 
 #[test]
@@ -1953,7 +3126,7 @@ fn discovery_chip_shows_while_a_round_runs() {
 
 #[test]
 fn discovery_blocks_keys_and_its_tasks_reuse_the_new_task_highlight() {
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use crossterm::event::{KeyEvent, KeyModifiers};
     use patok_tui::Action;
     let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
 
@@ -1973,7 +3146,12 @@ fn discovery_blocks_keys_and_its_tasks_reuse_the_new_task_highlight() {
     app.on_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
     assert_eq!(app.on_key(key('a')), Action::None);
     assert!(app.dialog_open());
-    assert!(app.status.is_none());
+    // Opening the dialog keeps the busy refusal message (SPEC section 14,
+    // T20.5): it stays until hidden, replaced or the run it describes ends.
+    assert_eq!(
+        app.status.as_deref(),
+        Some("A discovery round is running; wait for it to finish.")
+    );
     app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
     assert!(!app.dialog_open());
 
@@ -2076,7 +3254,7 @@ fn thinking_renders_the_same_regardless_of_provider() {
 
 mod dialog {
     use super::*;
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use crossterm::event::{KeyEvent, KeyModifiers};
     use patok_core::event::NoticeLevel;
     use patok_tui::{Action, DialogKind};
 
@@ -2573,7 +3751,7 @@ mod dialog {
         });
         app.apply(EngineEvent::TasksChanged {
             tasks: task::parse(&format!(
-                "{TASKS}## Phase 2\n- [ ] T2.1: login page\n- [ ] T2.2: logout button\n"
+                "{TASKS}## Group 2\n- [ ] T2.1: login page\n- [ ] T2.2: logout button\n"
             )),
         });
         app.apply(EngineEvent::PlanningChanged { planning: false });
@@ -2611,24 +3789,26 @@ mod dialog {
         insta::assert_snapshot!(screen);
     }
 
-    /// The other bottom status messages keep rendering: the busy refusal during a
-    /// run and the quit message after it (T29.1).
+    /// The other status messages keep rendering in the message frame above
+    /// the button bar: the busy refusal during a run and the quit message
+    /// after it (T29.1, T20.1) -- and the button bar keeps its buttons while
+    /// a message shows.
     #[test]
-    fn other_status_messages_still_render_at_the_bottom() {
+    fn other_status_messages_render_in_the_message_frame() {
         let mut app = planner_running();
-        // Enter while the planner runs refuses with a message on the last line.
+        // Enter while the planner runs refuses with a message in the frame
+        // above the button bar, which keeps its buttons.
         assert_eq!(press(&mut app, KeyCode::Enter), Action::None);
         let screen = draw(&app, 80, 24);
         assert!(
-            screen
-                .lines()
-                .last()
-                .unwrap()
-                .contains("The planner is already running."),
+            screen.contains("The planner is already running."),
             "{screen}"
         );
-        // Once the run ends the bottom line is the key-hint strip again, not
-        // the run's outcome.
+        assert!(screen.contains("┌ Message "), "{screen}");
+        let bottom = screen.lines().last().unwrap();
+        assert!(bottom.contains(" [ m ] menu"), "{screen}");
+        // Once the run ends the message frame is gone and the bottom line is
+        // the key-hint strip again, not the run's outcome.
         app.apply(EngineEvent::Notice {
             level: NoticeLevel::Info,
             text: "1 task added.".into(),
@@ -2636,22 +3816,19 @@ mod dialog {
         app.apply(EngineEvent::PlanningChanged { planning: false });
         assert_eq!(app.status, None);
         let screen = draw(&app, 80, 24);
+        assert!(!screen.contains("┌ Message "), "{screen}");
         let bottom = screen.lines().last().unwrap();
         assert!(bottom.contains(" menu"), "{screen}");
         assert!(!bottom.contains(" a add "), "{screen}");
         assert!(!bottom.contains("1 task added."), "{screen}");
-        // The quit message still lands on the last line (a quit from idle uses
-        // the NOW scope: the engine stops and the app exits).
+        // The quit message lands in the message frame too (a quit from idle
+        // uses the NOW scope: the engine stops and the app exits).
         assert_eq!(press(&mut app, KeyCode::Char('q')), Action::Interrupt);
         let screen = draw(&app, 80, 24);
-        assert!(
-            screen
-                .lines()
-                .last()
-                .unwrap()
-                .contains("Stopping the engine..."),
-            "{screen}"
-        );
+        assert!(screen.contains("Stopping the engine..."), "{screen}");
+        assert!(screen.contains("┌ Message "), "{screen}");
+        let bottom = screen.lines().last().unwrap();
+        assert!(bottom.contains(" [ m ] menu"), "{screen}");
     }
 
     #[test]
@@ -3239,8 +4416,16 @@ mod explore {
             !screen.contains("Current task queue is complete."),
             "{screen}"
         );
-        // The transient warning keeps its place in the status bar.
+        // The transient warning shows in the message frame above the button
+        // bar (T20.1) -- at 14 rows the view is compact, so the unfocused
+        // message frame is its one rule line with the start of the text and
+        // the [x] button at the right end (T20.4).
         assert!(screen.contains("transient warning"), "{screen}");
+        let area = app.layout.message_area.get();
+        assert_eq!(area.height, 1, "{area:?}");
+        let line = screen.lines().nth(area.y as usize).unwrap();
+        assert!(line.contains("transient warning"), "{line:?}");
+        assert!(line.ends_with("[ x ] ─"), "{line:?}");
         insta::assert_snapshot!(screen);
     }
 
@@ -3281,6 +4466,10 @@ mod explore {
         );
         assert_eq!(app.status.as_deref(), Some("Run mode switched to sprint."));
         // A plain Tab keeps switching the frame focus only, never the run mode.
+        // The run-mode message is cleared first: while a message is visible
+        // Tab cycles through the message frame too (T20.3), which this
+        // two-way assertion is not about.
+        app.status = None;
         assert_eq!(app.focus, FrameFocus::Tasks);
         assert_eq!(app.on_key(key(KeyCode::Tab)), Action::None);
         assert_eq!(app.focus, FrameFocus::Output);
@@ -3752,7 +4941,8 @@ mod explore {
             app.on_key(key(KeyCode::Tab));
             app.on_key(key(KeyCode::Char('a')));
             assert!(app.dialog_open());
-            assert!(app.status.is_none());
+            // Opening the dialog keeps the busy refusal message (T20.5).
+            assert_eq!(app.status.as_deref(), Some(message));
             for c in "busy add".chars() {
                 app.on_key(key(KeyCode::Char(c)));
             }
@@ -3780,6 +4970,7 @@ mod view {
         KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
     };
     use patok_tui::FrameFocus;
+    use ratatui::layout::{Position, Rect};
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
@@ -3811,6 +5002,16 @@ mod view {
         }
         for n in 21..=40 {
             text.push_str(&format!("- [ ] T9.{n}: later thing {n}\n"));
+        }
+        text
+    }
+
+    /// 40 pending tasks and none done, so the auto view sits at the top and
+    /// only a scroll bar click reaches the rows below it (T19.1).
+    fn pending_tasks() -> String {
+        let mut text = String::new();
+        for n in 1..=40 {
+            text.push_str(&format!("- [ ] T9.{n}: pending thing {n}\n"));
         }
         text
     }
@@ -4451,6 +5652,199 @@ mod view {
         assert!(!screen.contains("SPEC.md"));
         insta::assert_snapshot!(screen);
     }
+
+    /// The scroll bars of T19.1 sit on the frame border's own column, one
+    /// column wide, with a `┃` thumb on a `│` track; at the live bottom the
+    /// output thumb reaches the track's last row.
+    #[test]
+    fn overflowing_frames_draw_a_bar_on_the_right_border_column() {
+        let app = long_app();
+        draw(&app, 80, 24);
+        let output = app.layout.output_area.get();
+        let tasks = app.layout.tasks_area.get();
+        let output_bar = app.layout.output_bar.get();
+        let task_bar = app.layout.task_bar.get();
+        assert_eq!(output_bar.x, output.right() - 1);
+        assert_eq!(task_bar.x, tasks.right() - 1);
+        assert_eq!(output_bar.width, 1);
+        assert_eq!(task_bar.width, 1);
+        let buffer = draw_buffer(&app);
+        let track = |bar: Rect| {
+            (bar.y..bar.bottom())
+                .map(|y| buffer[(bar.x, y)].symbol())
+                .collect::<String>()
+        };
+        assert!(track(output_bar).contains('┃'), "the output thumb");
+        assert!(track(task_bar).contains('┃'), "the task list thumb");
+        assert!(track(output_bar).contains('│'), "the output rail");
+        assert!(track(task_bar).contains('│'), "the task list rail");
+        // The live bottom pins the output thumb to the track's bottom row.
+        assert_eq!(
+            buffer[(output_bar.x, output_bar.bottom() - 1)].symbol(),
+            "┃"
+        );
+    }
+
+    /// Content that fits draws no bar: both rects are zero and the frames'
+    /// right border columns stay the plain `│` (T19.1).
+    #[test]
+    fn frames_whose_content_fits_show_no_bar() {
+        let app = app();
+        let screen = draw(&app, 80, 24);
+        assert_eq!(app.layout.output_bar.get(), Rect::default());
+        assert_eq!(app.layout.task_bar.get(), Rect::default());
+        assert!(!screen.contains('┃'), "{screen}");
+        let buffer = draw_buffer(&app);
+        for area in [app.layout.output_area.get(), app.layout.tasks_area.get()] {
+            for y in area.y + 1..area.bottom() - 1 {
+                assert_eq!(buffer[(area.right() - 1, y)].symbol(), "│");
+            }
+        }
+    }
+
+    /// On a short terminal the unfocused frame collapses to a single line and
+    /// shows no bar, whichever frame holds the focus (T19.1).
+    #[test]
+    fn a_collapsed_frame_shows_no_bar() {
+        for focus in [FrameFocus::Tasks, FrameFocus::Output] {
+            let mut app = long_app();
+            app.focus = focus;
+            draw(&app, 80, 20);
+            let (area, bar) = if focus == FrameFocus::Tasks {
+                (app.layout.output_area.get(), app.layout.output_bar.get())
+            } else {
+                (app.layout.tasks_area.get(), app.layout.task_bar.get())
+            };
+            assert_eq!(area.height, 1, "{focus:?} collapses to one line");
+            assert_eq!(bar, Rect::default(), "{focus:?} collapsed bar rect");
+            let buffer = draw_buffer_of(&app, 80, 20);
+            let line: String = (0..80).map(|x| buffer[(x, area.y)].symbol()).collect();
+            assert!(!line.contains('┃'), "{focus:?} collapsed line: {line}");
+        }
+    }
+
+    /// With the output focused and agent tabs present, the bar's track covers
+    /// the content rows only: the tab row and the focused frame's hints row
+    /// keep the plain border (T19.1).
+    #[test]
+    fn the_output_bar_excludes_the_tab_row_and_the_hints_row() {
+        let one = AgentSlot::Agent(1);
+        let two = AgentSlot::Agent(2);
+        let mut app = app();
+        app.apply(EngineEvent::DiscoveryChanged { discovering: true });
+        app.apply(started("claude", Some("claude-sonnet-5-5"), one));
+        app.apply(started("vibe", None, two));
+        let selected = app.run.tabs.as_ref().unwrap().selected;
+        for n in 1..=30 {
+            app.apply(EngineEvent::Agent {
+                event: AgentEvent::Text {
+                    text: format!("tab line {n}"),
+                },
+                slot: Some(selected),
+            });
+        }
+        assert_eq!(app.focus, FrameFocus::Output);
+        draw(&app, 80, 24);
+        let output = app.layout.output_area.get();
+        let bar = app.layout.output_bar.get();
+        assert_eq!(bar.x, output.right() - 1);
+        // Below the top border and the tab row...
+        assert_eq!(bar.y, output.y + 2);
+        // ...and above the hints row and the bottom border.
+        assert_eq!(bar.bottom(), output.bottom() - 2);
+        assert!(!bar.contains(Position::new(bar.x, output.y + 1)));
+        assert!(!bar.contains(Position::new(bar.x, output.bottom() - 2)));
+        let buffer = draw_buffer(&app);
+        assert_eq!(buffer[(bar.x, output.y + 1)].symbol(), "│", "the tab row");
+        assert_eq!(
+            buffer[(bar.x, output.bottom() - 2)].symbol(),
+            "│",
+            "the hints row"
+        );
+        assert!(
+            (bar.y..bar.bottom()).any(|y| buffer[(bar.x, y)].symbol() == "┃"),
+            "the overflowing pane still shows its thumb"
+        );
+    }
+
+    /// A click on the output bar jumps proportionally -- the top row to the
+    /// oldest line, the bottom row to the live bottom -- without moving the
+    /// focus (T19.1).
+    #[test]
+    fn a_click_on_the_output_bar_jumps_without_moving_the_focus() {
+        let mut app = long_app();
+        draw(&app, 80, 24);
+        let bar = app.layout.output_bar.get();
+        let max_scroll = app.layout.max_scroll.get();
+        assert!(max_scroll > 0);
+        assert!(bar.height > 1);
+        assert_eq!(app.focus, FrameFocus::Tasks);
+        app.on_mouse(click(bar.x, bar.y));
+        assert_eq!(
+            app.scroll, max_scroll,
+            "the top row reaches the oldest line"
+        );
+        assert_eq!(app.focus, FrameFocus::Tasks);
+        app.on_mouse(click(bar.x, bar.bottom() - 1));
+        assert_eq!(app.scroll, 0, "the bottom row reaches the live bottom");
+        assert_eq!(app.focus, FrameFocus::Tasks);
+    }
+
+    /// On a fresh all-pending queue longer than the frame the follow view is
+    /// the top, so only the bar reaches the rows below it (T19.1): a
+    /// bottom-row click shows the last task, the wheel moves one row from
+    /// there, a row click keeps the same rows on screen without
+    /// underflowing, and a cursor key resets the below-follow scroll.
+    #[test]
+    fn the_task_list_bar_scrolls_below_the_follow_view() {
+        let mut app = app_with(&pending_tasks());
+        draw(&app, 80, 24);
+        assert_eq!(app.layout.task_follow.get(), 0);
+        let bar = app.layout.task_bar.get();
+        assert!(bar.height > 1);
+        let rows = app.layout.task_rows.get();
+        let last_offset = 40 - usize::from(rows.height);
+
+        // A bottom-row click jumps past the follow view to the last task.
+        app.on_mouse(click(bar.x, bar.bottom() - 1));
+        assert_eq!(app.task_scroll, 0);
+        assert_eq!(app.task_below, app.layout.task_below_max.get());
+        draw(&app, 80, 24);
+        assert_eq!(app.layout.task_offset.get(), last_offset);
+        assert!(draw(&app, 80, 24).contains("T9.40"));
+
+        // A wheel step up from there moves exactly one row.
+        app.on_mouse(wheel(MouseEventKind::ScrollUp, bar.x, bar.y));
+        draw(&app, 80, 24);
+        assert_eq!(app.layout.task_offset.get(), last_offset - 1);
+
+        // A row click keeps the same rows on screen and never underflows.
+        let rows = app.layout.task_rows.get();
+        let offset = app.layout.task_offset.get();
+        app.on_mouse(click(rows.x + 2, rows.y + 1));
+        draw(&app, 80, 24);
+        assert_eq!(app.layout.task_offset.get(), offset);
+
+        // A cursor key resets the below-follow scroll.
+        app.on_mouse(click(bar.x, bar.bottom() - 1));
+        assert!(app.task_below > 0);
+        app.on_key(key(KeyCode::Down));
+        assert_eq!(app.task_below, 0);
+    }
+
+    /// A click on the right border of a frame whose content fits -- no bar
+    /// drawn -- still focuses the frame like any border click (T19.1).
+    #[test]
+    fn a_border_click_without_a_bar_still_focuses_the_frame() {
+        let mut app = app();
+        draw(&app, 80, 24);
+        assert_eq!(app.layout.output_bar.get(), Rect::default());
+        assert_eq!(app.layout.task_bar.get(), Rect::default());
+        assert_eq!(app.focus, FrameFocus::Tasks);
+        let output = app.layout.output_area.get();
+        app.on_mouse(click(output.right() - 1, output.y + 2));
+        assert_eq!(app.focus, FrameFocus::Output);
+    }
 }
 
 /// The focused dashboard frame's key hints strip (T71.1): the frame that owns
@@ -4463,9 +5857,9 @@ mod view {
 /// without ever touching the borders.
 mod hints {
     use super::*;
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use crossterm::event::{KeyEvent, KeyModifiers};
     use patok_config::Theme as ThemeKey;
-    use patok_tui::{Action, FrameFocus, TaskChange, Theme, fitted_hints};
+    use patok_tui::{Action, FrameFocus, Modal, TaskChange, Theme, fitted_hints};
     use ratatui::layout::Rect;
 
     const W: u16 = 80;
@@ -4531,9 +5925,11 @@ mod hints {
 
     /// The idle task list strip with every hint that fits the 80-column
     /// frame (T75.1 dropped the idle `q quit` entry; T4.4 shortened the labels
-    /// and added the edit, delete, select and move hints).
+    /// and added the edit, delete, select and move hints; T18.1 added the
+    /// reader's Space hint, which pushes the trailing `Tab output` off the
+    /// strip at this width).
     const TASKS_STRIP: &str =
-        " a add · e edit · d delete · Enter start · ↑↓ select · HJKL move · Tab output";
+        " a add · e edit · Space read · d delete · Enter start · ↑↓ select · HJKL move";
     /// The focused output frame's strip with every hint that fits the
     /// 80-column frame (T124.1 dropped the leading `v rail view` entry,
     /// which makes the trailing `Tab tasks` hint fit; T125.1 removed the
@@ -4560,8 +5956,9 @@ mod hints {
             !rendered.contains("quit"),
             "the tasks strip lists no quit label"
         );
-        // The tasks strip advertises the task edit keys (T4.4)...
-        for hint in ["e edit", "d delete", "HJKL move"] {
+        // The tasks strip advertises the task edit keys (T4.4) and the
+        // reader's key (T18.1)...
+        for hint in ["e edit", "Space read", "d delete", "HJKL move"] {
             assert!(rendered.contains(hint), "the tasks strip lists {hint}");
         }
         // ...and the removed inject key (T5.4) is advertised nowhere.
@@ -4678,6 +6075,15 @@ mod hints {
             app.on_key(key(KeyCode::Esc));
             assert!(!app.dialog_open());
         }
+        // `Space` opens the task reader on the selected task (T18.1), and
+        // Esc closes it again.
+        {
+            let mut app = app();
+            assert_eq!(app.on_key(key(KeyCode::Char(' '))), Action::None);
+            assert!(app.open_modals().contains(&Modal::Reader));
+            app.on_key(key(KeyCode::Esc));
+            assert!(!app.open_modals().contains(&Modal::Reader));
+        }
         {
             let mut app = app();
             assert_eq!(app.on_key(key(KeyCode::Enter)), Action::StartBuild);
@@ -4768,19 +6174,31 @@ mod hints {
     }
 
     #[test]
-    fn a_pending_soft_stop_drops_the_delete_hint() {
+    fn a_pending_soft_stop_keeps_the_add_and_delete_hints() {
         let mut app = running();
         app.on_key(key(KeyCode::Tab));
         assert_eq!(app.focus, FrameFocus::Tasks);
         assert_eq!(app.on_key(key(KeyCode::Char('q'))), Action::Quit);
         assert!(app.run.stopping);
-        let buffer = buffer(&app);
-        let rendered = row_text(&buffer, bottom_row(app.layout.tasks_area.get()));
-        assert!(!rendered.contains("d delete"), "{rendered}");
+        let pending = buffer(&app);
+        let rendered = row_text(&pending, bottom_row(app.layout.tasks_area.get()));
+        // T27.1: `a` opens the add dialog during a pending soft stop too, so
+        // its hint stays; T27.2: `d` deletes there too (detach lives in the
+        // m menu), so its hint stays as well.
+        assert!(rendered.contains("a add"), "{rendered}");
+        assert!(rendered.contains("d delete"), "{rendered}");
         assert!(
-            rendered.starts_with(" a add · e edit · ↑↓ select"),
+            rendered.starts_with(" a add · e edit · Space read · d delete"),
             "{rendered}"
         );
+        // Esc cancels the stop: the add hint stays.
+        assert_eq!(
+            app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+            Action::CancelSoftStop
+        );
+        let after = buffer(&app);
+        let rendered = row_text(&after, bottom_row(app.layout.tasks_area.get()));
+        assert!(rendered.contains("a add"), "{rendered}");
     }
 
     #[test]
@@ -4816,7 +6234,7 @@ mod hints {
     #[test]
     fn a_narrow_frame_drops_trailing_hints_inside_its_borders() {
         // 50 columns leave the focused task list 48 inner columns: the first
-        // four hints fit and everything from `↑↓ select` drops.
+        // four hints fit and everything from `Enter start` drops.
         let app = app();
         let mut terminal = Terminal::new(TestBackend::new(50, H)).unwrap();
         terminal.draw(|frame| render(frame, &app)).unwrap();
@@ -4826,7 +6244,7 @@ mod hints {
         let rendered = row_text(buffer, row);
         assert_eq!(
             rendered.trim_end(),
-            " a add · e edit · d delete · Enter start"
+            " a add · e edit · Space read · d delete"
         );
         // The strip never reaches the frame's borders.
         assert_eq!(buffer[(tasks.x, row.y)].symbol(), "│");
@@ -5078,6 +6496,35 @@ mod stop_dialog {
             status.contains("cancelled") && status.contains("keeps running"),
             "status: {status}"
         );
+    }
+
+    /// D24.1: choosing the soft stop while a NOW interrupt is already
+    /// winding down changes no state or message and sends no request -- the
+    /// interrupt stays an interrupt.
+    #[test]
+    fn soft_stop_choice_during_an_interrupt_changes_nothing() {
+        let mut app = open();
+        press(&mut app, KeyCode::Down);
+        assert_eq!(press(&mut app, KeyCode::Enter), Action::Interrupt);
+        let status = app.status.clone();
+
+        // Esc is swallowed while stopping, so reopen the dialog through the
+        // m menu's Stop entry (index 4 while a build runs).
+        press(&mut app, KeyCode::Char('m'));
+        for _ in 0..4 {
+            press(&mut app, KeyCode::Down);
+        }
+        assert_eq!(press(&mut app, KeyCode::Enter), Action::None);
+        assert!(app.stop_open());
+        assert_eq!(app.stop.selected, 0);
+
+        // The soft stop choice is inert while a stop is under way.
+        assert_eq!(press(&mut app, KeyCode::Enter), Action::None);
+        assert!(!app.stop_open());
+        assert!(app.run.stopping);
+        assert_eq!(app.run.stop_buttons, None);
+        assert!(!app.run.soft_stop_pending);
+        assert_eq!(app.status, status);
     }
 
     #[test]
@@ -6705,41 +8152,62 @@ mod pipeline {
         assert!(rail_tile_rects(&app, Rect::new(0, 0, 30, 1)).len() < 5);
     }
 
-    /// The status word wears its state's colour on the rail: Running in green
-    /// while the engine is busy (session, planner, discovery round or a stop
-    /// winding down), Stopped in neutral otherwise.
+    /// The status word wears its state's colour on the rail: Stopping in
+    /// green while a stop or restart winds down (the engine is still busy),
+    /// Running in green while the engine is busy (session, planner or
+    /// discovery round), Stopped in neutral otherwise.
     #[test]
     fn the_rail_status_word_wears_the_state_colour() {
         let theme = Theme::DARK;
+        // The whole status word on the rail's row, after the leading "─ ",
+        // and the foreground every one of its cells wears.
         let word = |app: &App| {
             let buffer = draw_buffer(app);
-            // After the leading "─ ".
-            (
-                buffer[(2, 0)].symbol().to_string(),
-                buffer[(2, 0)].style().fg,
-            )
+            let mut text = String::new();
+            let mut fg = None;
+            for x in 2u16..80 {
+                let cell = &buffer[(x, 0)];
+                if cell.symbol() == " " {
+                    break;
+                }
+                text.push_str(cell.symbol());
+                let cell_fg = cell.style().fg;
+                assert!(fg.is_none() || fg == cell_fg, "one word, one colour");
+                fg = cell_fg;
+            }
+            (text, fg)
         };
         let mut app = app();
-        assert_eq!(word(&app), ("S".into(), Some(theme.chip_neutral)));
+        assert_eq!(word(&app), ("Stopped".into(), Some(theme.chip_neutral)));
         app.apply(EngineEvent::PhaseChanged {
             phase: Phase::Running,
         });
-        assert_eq!(word(&app), ("R".into(), Some(theme.success)));
+        assert_eq!(word(&app), ("Running".into(), Some(theme.success)));
         app.apply(EngineEvent::PlanningChanged { planning: true });
-        assert_eq!(word(&app), ("R".into(), Some(theme.success)));
+        assert_eq!(word(&app), ("Running".into(), Some(theme.success)));
         app.apply(EngineEvent::PlanningChanged { planning: false });
         app.apply(EngineEvent::PhaseChanged {
             phase: Phase::Startup,
         });
         // A discovery round on an idle Startup engine.
         app.apply(EngineEvent::DiscoveryChanged { discovering: true });
-        assert_eq!(word(&app), ("R".into(), Some(theme.success)));
+        assert_eq!(word(&app), ("Running".into(), Some(theme.success)));
         app.apply(EngineEvent::DiscoveryChanged { discovering: false });
-        // A stop still winding down keeps the loop running.
+        // A stop still winding down reads Stopping, in the busy colour.
         app.run.stopping = true;
-        assert_eq!(word(&app), ("R".into(), Some(theme.success)));
+        assert_eq!(word(&app), ("Stopping".into(), Some(theme.success)));
+        // The phase reading Running again (a second q, an interrupt) does not
+        // flip the word back while the stop winds down.
+        app.apply(EngineEvent::PhaseChanged {
+            phase: Phase::Running,
+        });
+        assert_eq!(word(&app), ("Stopping".into(), Some(theme.success)));
         app.run.stopping = false;
-        assert_eq!(word(&app), ("S".into(), Some(theme.chip_neutral)));
+        assert_eq!(word(&app), ("Running".into(), Some(theme.success)));
+        app.apply(EngineEvent::PhaseChanged {
+            phase: Phase::Startup,
+        });
+        assert_eq!(word(&app), ("Stopped".into(), Some(theme.chip_neutral)));
     }
 
     /// The smallest window the layout is designed for -- 43 columns by 10
@@ -6852,5 +8320,197 @@ mod pipeline {
             },
         });
         insta::assert_snapshot!(draw(&app, 80, 24));
+    }
+}
+
+fn started(provider: &str, model: Option<&str>, slot: AgentSlot) -> EngineEvent {
+    EngineEvent::AgentStarted {
+        agent: "discovery".into(),
+        provider: provider.into(),
+        model: model.map(str::to_string),
+        prompt: String::new(),
+        slot: Some(slot),
+    }
+}
+
+fn delta(text: &str, slot: AgentSlot) -> EngineEvent {
+    EngineEvent::Agent {
+        event: AgentEvent::TextDelta { text: text.into() },
+        slot: Some(slot),
+    }
+}
+
+/// Two agents streaming at once get a tab each plus the orchestrator's; keys and
+/// clicks switch, and the view follows the orchestrator only until a pick.
+#[test]
+fn agent_tabs_switch_by_key_click_and_orchestrator_start() {
+    let one = AgentSlot::Agent(1);
+    let two = AgentSlot::Agent(2);
+    let mut app = app();
+    app.apply(EngineEvent::DiscoveryChanged { discovering: true });
+    app.apply(started("claude", Some("claude-sonnet-5-5"), one));
+    app.apply(started("vibe", None, two));
+    app.apply(delta("alpha ", one));
+    app.apply(delta("beta", two));
+    app.apply(delta("gamma", one));
+
+    let screen = draw(&app, 80, 14);
+    assert!(
+        screen.contains(" 1 claude-sonnet  2 vibe  orchestrator "),
+        "{screen}"
+    );
+    assert!(screen.contains("alpha gamma"), "{screen}");
+    assert!(!screen.contains("beta"), "{screen}");
+
+    press(&mut app, KeyCode::Right);
+    let screen = draw(&app, 80, 14);
+    assert!(screen.contains("beta"), "{screen}");
+    assert!(!screen.contains("alpha"), "{screen}");
+
+    // The user picked a tab, so the orchestrator's start leaves the view.
+    app.apply(started("claude", None, AgentSlot::Orchestrator));
+    assert_eq!(app.run.tabs.as_ref().unwrap().selected, two);
+
+    draw(&app, 80, 14);
+    let area = app.layout.tab_areas.borrow()[0].1;
+    app.on_mouse(mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        area.x,
+        area.y,
+    ));
+    assert_eq!(app.run.tabs.as_ref().unwrap().selected, one);
+
+    // A single-agent run has no tabs.
+    app.apply(EngineEvent::AgentStarted {
+        agent: "builder".into(),
+        provider: "claude".into(),
+        model: None,
+        prompt: String::new(),
+        slot: None,
+    });
+    assert!(app.run.tabs.is_none());
+    draw(&app, 80, 14);
+    assert!(app.layout.tab_areas.borrow().is_empty());
+}
+
+#[test]
+fn the_view_moves_to_the_orchestrator_and_a_new_run_opens_new_tabs() {
+    let mut app = app();
+    app.apply(started("claude", None, AgentSlot::Agent(1)));
+    app.apply(started("vibe", None, AgentSlot::Agent(2)));
+    app.apply(started("claude", None, AgentSlot::Orchestrator));
+    assert_eq!(
+        app.run.tabs.as_ref().unwrap().selected,
+        AgentSlot::Orchestrator
+    );
+    app.apply(EngineEvent::DiscoveryChanged { discovering: false });
+    app.apply(started("vibe", None, AgentSlot::Agent(1)));
+    let tabs = app.run.tabs.as_ref().unwrap();
+    assert_eq!(tabs.tabs.len(), 2);
+    assert_eq!(tabs.selected, AgentSlot::Agent(1));
+}
+
+/// The shared pane, which headless prints, keeps each agent's lines whole and
+/// labelled however their deltas interleave.
+#[test]
+fn interleaved_agents_make_whole_labelled_lines() {
+    let mut app = app();
+    app.apply(delta("one ", AgentSlot::Agent(1)));
+    app.apply(delta("two\n", AgentSlot::Agent(2)));
+    app.apply(delta("done\nrest", AgentSlot::Agent(1)));
+    app.run.output.flush_partial();
+    let lines: Vec<&str> = app
+        .run
+        .output
+        .lines
+        .iter()
+        .map(|l| l.text.as_str())
+        .collect();
+    assert_eq!(lines, ["[2] two", "[1] one done", "[1] rest"]);
+}
+
+/// T12.1: in a two-agent run each tab shows its own prompt after its started
+/// line and not the other agent's. Prompt cells render in the notice colour.
+#[test]
+fn agent_tabs_show_each_agents_own_prompt_after_its_started_line() {
+    let one = AgentSlot::Agent(1);
+    let two = AgentSlot::Agent(2);
+    let mut app = app();
+    app.apply(EngineEvent::DiscoveryChanged { discovering: true });
+
+    // Agent 1 starts with its prompt.
+    app.apply(EngineEvent::AgentStarted {
+        agent: "discovery".into(),
+        provider: "claude".into(),
+        model: None,
+        prompt: "alpha prompt line".into(),
+        slot: Some(one),
+    });
+    // Agent 2 starts with its own prompt.
+    app.apply(EngineEvent::AgentStarted {
+        agent: "discovery".into(),
+        provider: "vibe".into(),
+        model: None,
+        prompt: "beta prompt line".into(),
+        slot: Some(two),
+    });
+
+    let tabs = app.run.tabs.as_ref().expect("two agents make tabs");
+    // Three tabs: the orchestrator (created first), then agents 1 and 2.
+    assert_eq!(tabs.tabs.len(), 3);
+
+    // Find the tabs for agents 1 and 2 by slot.
+    let tab1 = tabs
+        .tabs
+        .iter()
+        .find(|t| t.slot == one)
+        .expect("agent 1 tab exists");
+    let tab2 = tabs
+        .tabs
+        .iter()
+        .find(|t| t.slot == two)
+        .expect("agent 2 tab exists");
+
+    // Tab 1 shows its own prompt after its started line, not agent 2's.
+    let tab1_lines: Vec<&str> = tab1.pane.lines.iter().map(|l| l.text.as_str()).collect();
+    let started1 = tab1_lines
+        .iter()
+        .position(|l| l.contains("started"))
+        .expect("tab 1 has a started line");
+    assert!(
+        tab1_lines[started1 + 1..].contains(&"alpha prompt line"),
+        "tab 1 shows its own prompt: {tab1_lines:?}"
+    );
+    assert!(
+        !tab1_lines.contains(&"beta prompt line"),
+        "tab 1 does not show agent 2's prompt: {tab1_lines:?}"
+    );
+
+    // Tab 2 shows its own prompt after its started line, not agent 1's.
+    let tab2_lines: Vec<&str> = tab2.pane.lines.iter().map(|l| l.text.as_str()).collect();
+    let started2 = tab2_lines
+        .iter()
+        .position(|l| l.contains("started"))
+        .expect("tab 2 has a started line");
+    assert!(
+        tab2_lines[started2 + 1..].contains(&"beta prompt line"),
+        "tab 2 shows its own prompt: {tab2_lines:?}"
+    );
+    assert!(
+        !tab2_lines.contains(&"alpha prompt line"),
+        "tab 2 does not show agent 1's prompt: {tab2_lines:?}"
+    );
+
+    // The prompt lines carry the Notice kind (the yellow notice colour).
+    for tab in &tabs.tabs {
+        for line in &tab.pane.lines {
+            if line.text.contains("prompt line") {
+                assert_eq!(
+                    line.kind,
+                    patok_core::output::LineKind::Notice,
+                    "prompt lines are Notice kind: {line:?}"
+                );
+            }
+        }
     }
 }

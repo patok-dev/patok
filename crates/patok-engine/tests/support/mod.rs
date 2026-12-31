@@ -123,7 +123,10 @@ impl Fixture {
             review_in_loop: false,
             review_confidence: self.data.path().join("review-history.json"),
             open_group: self.data.path().join("open-group.json"),
-            config_files: patok_config::ConfigFiles::default(),
+            config_files: patok_config::ConfigFiles {
+                user_global: Some(self.user_config()),
+                user_local: Some(self.local_config()),
+            },
         }
     }
 
@@ -153,18 +156,18 @@ impl Fixture {
         Engine::new(self.config_review(), Arc::new(provider))
     }
 
-    /// An engine whose daemon settings come from a written project-local
-    /// `patok.config.toml` (the layered configuration of T13.1, in the project's slot
-    /// of the projects dir), with the
-    /// given `[daemon]` table; the provider resolves to the mock whatever the
+    /// An engine whose daemon settings come from a written user-wide `config.toml`
+    /// (the lower file layer settings changes override from `config.local.toml`),
+    /// with the given `[daemon]` table; the provider resolves to the mock whatever the
     /// kind. The review stage is on.
     pub fn engine_configured(
         &self,
         provider: impl Provider + 'static,
         daemon_toml: &str,
     ) -> Engine {
+        std::fs::create_dir_all(self.user_config().parent().unwrap()).unwrap();
         std::fs::write(
-            self.project_config(),
+            self.user_config(),
             format!("[daemon]\nplan_enabled = false\nrun_mode = \"sprint\"\nreview_in_loop = true\npause_between_tasks_secs = 0\npause_between_agents_secs = 0\npause_between_cycles_secs = 0\n{daemon_toml}"),
         )
         .unwrap();
@@ -175,9 +178,64 @@ impl Fixture {
         })
     }
 
+    /// An engine with plan enabled, groupwise plan enabled, sprint mode, review off,
+    /// and zero pauses, for groupwise plan integration tests.
+    pub fn engine_groupwise_plan(&self, provider: impl Provider + 'static) -> Engine {
+        std::fs::create_dir_all(self.user_config().parent().unwrap()).unwrap();
+        std::fs::write(
+            self.user_config(),
+            "[daemon]\nplan_enabled = true\ngroupwise_plan = true\nrun_mode = \"sprint\"\nreview_in_loop = false\npause_between_tasks_secs = 0\npause_between_agents_secs = 0\npause_between_cycles_secs = 0\n",
+        )
+        .unwrap();
+        let config = self.config_review();
+        let provider = Arc::new(provider);
+        Engine::configured_with_env(config, &patok_config::DaemonEnv::default(), move |_kind| {
+            Ok(provider.clone())
+        })
+    }
+
+    /// An engine with the review stage on, with per-provider-kind mock providers.
+    /// Each provider kind (claude, codex, vibe) gets its own MockProvider with a different slug.
+    pub fn engine_multi_agent_review(
+        &self,
+        claude_script: patok_providers::mock::MockProvider,
+        codex_script: patok_providers::mock::MockProvider,
+        plan_enabled: bool,
+    ) -> Engine {
+        std::fs::create_dir_all(self.user_config().parent().unwrap()).unwrap();
+        std::fs::write(
+            self.user_config(),
+            format!(
+                "[daemon]\nplan_enabled = {plan_enabled}\nrun_mode = \"sprint\"\nreview_in_loop = true\nskip_review_for_simple = false\nbuilder_provider = \"claude\"\nreviewer_provider = \"claude\"\nreviewer_extra_agents = [{{ provider = \"codex\" }}]\npause_between_tasks_secs = 0\npause_between_agents_secs = 0\npause_between_cycles_secs = 0\n"
+            ),
+        )
+        .unwrap();
+        let config = self.config_review();
+        let claude_provider = Arc::new(claude_script.with_slug("claude"));
+        let codex_provider = Arc::new(codex_script.with_slug("codex"));
+        Engine::configured_with_env(config, &patok_config::DaemonEnv::default(), move |kind| {
+            use patok_providers::ProviderKind;
+            match kind {
+                ProviderKind::Claude => Ok(claude_provider.clone()),
+                ProviderKind::Codex => Ok(codex_provider.clone()),
+                ProviderKind::Vibe => Ok(claude_provider.clone()),
+            }
+        })
+    }
+
     /// The project-local config file, in the project's slot of the projects dir.
     pub fn project_config(&self) -> PathBuf {
         self.data.path().join("patok.config.toml")
+    }
+
+    /// The user-wide config file, the lower file layer tests seed baselines into.
+    pub fn user_config(&self) -> PathBuf {
+        self.data.path().join("user/patok/config.toml")
+    }
+
+    /// The user-local config file, the target of every settings change.
+    pub fn local_config(&self) -> PathBuf {
+        self.data.path().join("user/patok/config.local.toml")
     }
 
     /// The project data directory's artifact folders (claims, reviews).

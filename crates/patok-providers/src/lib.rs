@@ -47,6 +47,11 @@ pub struct SessionRequest {
     /// The tools the session may use, provider-neutral; the provider maps each
     /// to its own CLI's tool name(s).
     pub allowed_tools: Vec<Tool>,
+    /// Whether the session must not change anything. Separate from the
+    /// allowlist, and each provider applies it in its own way: Claude denies
+    /// the writing tools, Codex runs its read-only sandbox, and Vibe ignores
+    /// it and enforces only the allowlist.
+    pub read_only: bool,
 }
 
 /// One tool an agent role's allowlist may name, provider-neutral: each provider
@@ -115,8 +120,8 @@ pub trait Provider: Send + Sync {
     fn slug(&self) -> &'static str;
 
     /// Whether the harness accepts a model choice, i.e. whether the engine passes
-    /// a role's configured model to sessions on this provider. Claude (`--model`)
-    /// and Codex (`-m`) do; Vibe has no model flag.
+    /// a role's configured model to sessions on this provider. Claude (`--model`),
+    /// Codex (`-m`) and Vibe (`--model`) do.
     fn supports_model_selection(&self) -> bool;
 
     /// The availability check: `Err(CliNotFound)` when the CLI is not on PATH.
@@ -168,21 +173,15 @@ pub const BUILDER_TOOLS: &[Tool] = &[
 /// The Planner role's tool allowlist: read-only exploration plus file writes, no shell or web.
 pub const PLANNER_TOOLS: &[Tool] = &[Tool::Read, Tool::Glob, Tool::Grep, Tool::Edit, Tool::Write];
 
-/// The Discovery role's tool allowlist: the same read-only exploration as the
-/// Plan role.
-pub use PLAN_TOOLS as DISCOVERY_TOOLS;
+/// The Discovery role's tool allowlist for the sessions that write the task
+/// file (solo and orchestrator): read, search, edit and write, no shell or
+/// web. Discovery proposers stay read-only on [`PLAN_TOOLS`].
+pub use PLANNER_TOOLS as DISCOVERY_TOOLS;
 
-/// The Reviewer role's tool allowlist: read and search
-/// the project, run shell commands, edit and write files -- the combined
-/// review-and-fix agent of the review stage.
-pub const REVIEWER_TOOLS: &[Tool] = &[
-    Tool::Read,
-    Tool::Glob,
-    Tool::Grep,
-    Tool::Bash,
-    Tool::Edit,
-    Tool::Write,
-];
+/// The Reviewer role's tool allowlist: read-only exploration -- Read, Glob, Grep only.
+/// Reviewers no longer run shell commands, edit or write files; the engine turns
+/// qualifying findings into R tasks instead (SPEC section 5).
+pub const REVIEWER_TOOLS: &[Tool] = &[Tool::Read, Tool::Glob, Tool::Grep];
 
 /// The Plan role's tool allowlist: read-only exploration, no edits, writes, shell or web.
 pub const PLAN_TOOLS: &[Tool] = &[Tool::Read, Tool::Glob, Tool::Grep];
@@ -207,25 +206,16 @@ mod tests {
 
     #[test]
     fn the_reviewer_allowlist_is_the_spec_reviewer_row() {
-        assert_eq!(
-            REVIEWER_TOOLS,
-            &[
-                Tool::Read,
-                Tool::Glob,
-                Tool::Grep,
-                Tool::Bash,
-                Tool::Edit,
-                Tool::Write
-            ]
-        );
+        // Reviewers are read-only: Read, Glob, Grep only (SPEC section 5).
+        assert_eq!(REVIEWER_TOOLS, &[Tool::Read, Tool::Glob, Tool::Grep]);
     }
 
-    /// Claude and Codex accept a model choice; Vibe and the default mock do not.
+    /// Every catalog provider accepts a model choice; the default mock does not.
     #[test]
-    fn claude_and_codex_support_model_selection() {
+    fn all_catalog_providers_support_model_selection() {
         assert!(claude::Claude.supports_model_selection());
         assert!(codex::Codex.supports_model_selection());
-        assert!(!vibe::Vibe.supports_model_selection());
+        assert!(vibe::Vibe.supports_model_selection());
         assert!(!mock::MockProvider::new(vec![]).supports_model_selection());
         assert!(
             mock::MockProvider::new(vec![])
@@ -234,15 +224,44 @@ mod tests {
         );
     }
 
-    /// Vibe never implements discovery, so it keeps the trait default.
+    /// A provider that overrides neither discovery method keeps the trait
+    /// defaults, which report `DiscoveryUnsupported`.
+    struct NoDiscovery;
+
+    #[async_trait]
+    impl Provider for NoDiscovery {
+        fn slug(&self) -> &'static str {
+            "nodiscovery"
+        }
+
+        fn supports_model_selection(&self) -> bool {
+            false
+        }
+
+        fn check_available(&self) -> Result<(), ProviderError> {
+            Ok(())
+        }
+
+        async fn run_session(
+            &self,
+            _request: SessionRequest,
+        ) -> Result<SessionResult, ProviderError> {
+            unreachable!("no session runs in this test")
+        }
+    }
+
     #[tokio::test]
     async fn discovery_is_unsupported_by_default() {
-        match vibe::Vibe.discover_models().await {
-            Err(ProviderError::DiscoveryUnsupported { provider }) => assert_eq!(provider, "vibe"),
+        match NoDiscovery.discover_models().await {
+            Err(ProviderError::DiscoveryUnsupported { provider }) => {
+                assert_eq!(provider, "nodiscovery")
+            }
             other => panic!("unexpected result: {other:?}"),
         }
-        match vibe::Vibe.harness_version().await {
-            Err(ProviderError::DiscoveryUnsupported { provider }) => assert_eq!(provider, "vibe"),
+        match NoDiscovery.harness_version().await {
+            Err(ProviderError::DiscoveryUnsupported { provider }) => {
+                assert_eq!(provider, "nodiscovery")
+            }
             other => panic!("unexpected result: {other:?}"),
         }
     }

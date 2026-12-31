@@ -13,11 +13,14 @@ use ratatui::widgets::{Block, Borders, Paragraph};
 use std::time::Duration;
 
 use super::common::{
-    collapsed_title_width, fitted_prefix, render_collapsed, render_hints_strip, split_hints_row,
+    collapsed_title_width, fitted_prefix, render_collapsed, render_frame_scrollbar,
+    render_hints_strip, split_hints_row,
 };
 use crate::app::App;
-use crate::geom::wrap_chunks;
+use crate::geom::{clusters, wrap_widths};
 use crate::markdown::markdown_lines;
+use crate::selection::{Glyph, PaneKey, RowRef, View, merge_runs, part_runs};
+use crate::tabs::AgentTabs;
 use crate::theme::Theme;
 use crate::view::FrameFocus;
 
@@ -197,6 +200,25 @@ pub fn format_elapsed(elapsed: Duration) -> String {
 
 pub(super) fn render_output(frame: &mut Frame, app: &App, area: Rect, collapsed: bool) {
     let theme = app.theme();
+    app.layout.tab_areas.borrow_mut().clear();
+    let tabs = app.run.tabs.as_ref();
+    let tab = tabs.and_then(|group| group.selected_tab());
+    // T23.1: which pane the frame shows, for the mouse selection -- the
+    // run's own output, or the selected tab of the group (a replaced group
+    // restarts line numbers, so the group's unique id is part of the key).
+    let pane_key: PaneKey = match (tabs, tab) {
+        (Some(group), Some(tab)) => Some((group.id, tab.slot)),
+        _ => None,
+    };
+    // The title names the selected tab's agent; an orchestrator that has not
+    // started yet has none, so the run's readout stands in.
+    let (provider, model) = match tab {
+        Some(tab) if !tab.provider.is_empty() => (
+            tab.provider.as_str(),
+            tab.model.as_deref().unwrap_or_default(),
+        ),
+        _ => (app.run.provider.as_str(), app.run.model.as_str()),
+    };
     let timer = app.session_elapsed().map(format_elapsed);
     // The agent type name keeps its fixed agent colour in every theme (T11.1,
     // T24.1, T110.1); the frame title is the one surface that keeps the
@@ -210,8 +232,8 @@ pub(super) fn render_output(frame: &mut Frame, app: &App, area: Rect, collapsed:
     };
     let (left, right) = output_title_spans(
         &agent_display(&app.run.agent),
-        provider_display_name(&app.run.provider),
-        &app.run.model,
+        provider_display_name(provider),
+        model,
         timer.as_deref(),
         title_width,
         title_colour,
@@ -220,6 +242,9 @@ pub(super) fn render_output(frame: &mut Frame, app: &App, area: Rect, collapsed:
     if collapsed {
         // A single line has no pane: nothing to scroll while it is hidden.
         app.layout.max_scroll.set(0);
+        app.layout.output_bar.set(Rect::default());
+        // T23.1: a collapsed frame records an empty view.
+        record_view(frame, app, theme, pane_key, Rect::default(), Vec::new());
         render_collapsed(frame, area, left, right, "↓", theme);
         return;
     }
@@ -234,20 +259,131 @@ pub(super) fn render_output(frame: &mut Frame, app: &App, area: Rect, collapsed:
     frame.render_widget(block, area);
     // The focused frame reserves its bottom inner row for the key hints strip
     // (T71.1); the unfocused frame keeps the full inner area and no strip.
-    let (content, hints_row) = split_hints_row(inner, app.focus == FrameFocus::Output);
-    let max_scroll = render_pane(
+    // T23.2: the focus read is `view_focus`, so a press-held drag keeps the
+    // pre-press row -- a hints row appearing would shift the text by one row.
+    let (mut content, hints_row) = split_hints_row(inner, app.view_focus() == FrameFocus::Output);
+    if let Some(group) = tabs
+        && content.height > 1
+    {
+        render_tabs(
+            frame,
+            app,
+            group,
+            Rect {
+                height: 1,
+                ..content
+            },
+        );
+        content.y += 1;
+        content.height -= 1;
+    }
+    let (max_scroll, rows) = render_pane(
         frame,
         theme,
-        &app.run.output,
+        tab.map_or(&app.run.output, |tab| &tab.pane),
         app.scroll,
         "no output yet",
         content,
     );
     app.layout.max_scroll.set(max_scroll);
-    render_hints_strip(frame, hints_row, &output_hints(), theme);
+    // T23.1: record the view the render drew, drop a stale selection and
+    // paint the highlight of the one that survives.
+    record_view(frame, app, theme, pane_key, content, rows);
+    // The scroll bar on the frame's right border column (T19.1), over the
+    // content rows only -- the tab row and the hints row keep the plain
+    // border -- recorded for the mouse hit-testing.
+    let start = max_scroll - app.scroll.min(max_scroll);
+    let bar = render_frame_scrollbar(frame, theme, area, content, start, max_scroll);
+    app.layout.output_bar.set(bar);
+    let mut hints = output_hints();
+    if tabs.is_some() {
+        hints.insert(0, "←→ agents");
+    }
+    render_hints_strip(frame, hints_row, &hints, theme);
 }
 
-/// Draws agent output scrolled up `scroll` visual lines from the bottom; returns the largest useful scroll.
+/// T23.1: records the output text the last render drew and drops a stored
+/// selection whose pane or whole-screen rect no longer matches -- a tab
+/// switch (by key, click or engine event) or a terminal resize. Frame rects
+/// are deliberately not compared: the focus change and the "Copied" message
+/// resize the frame, and the highlight has to survive them. Paints the
+/// surviving selection's highlight over the drawn text.
+fn record_view(
+    frame: &mut Frame,
+    app: &App,
+    theme: Theme,
+    pane_key: PaneKey,
+    rect: Rect,
+    rows: Vec<RowRef>,
+) {
+    let mut state = app.selection.borrow_mut();
+    if let Some(selection) = state.selection.as_ref()
+        && (selection.pane != pane_key || selection.screen != app.layout.screen.get())
+    {
+        state.selection = None;
+    }
+    state.view = View {
+        rect,
+        pane: pane_key,
+        rows,
+    };
+    if let Some(range) = state
+        .selection
+        .as_ref()
+        .and_then(|selection| selection.range())
+    {
+        // The existing "selected" look (ui/tasks.rs): the theme's
+        // highlighted text on reversed cells.
+        let style = Style::new()
+            .fg(theme.highlighted_text)
+            .add_modifier(Modifier::REVERSED);
+        crate::selection::highlight(frame.buffer_mut(), &state.view, range, style);
+    }
+}
+
+/// Draws the one-row tab strip and records each drawn tab's rect. Leading tabs
+/// scroll off until the selected one fits.
+fn render_tabs(frame: &mut Frame, app: &App, group: &AgentTabs, row: Rect) {
+    let theme = app.theme();
+    let labels: Vec<String> = group
+        .tabs
+        .iter()
+        .map(|tab| format!(" {} ", tab.label()))
+        .collect();
+    let widths: Vec<usize> = labels.iter().map(|l| l.chars().count()).collect();
+    let selected = group
+        .tabs
+        .iter()
+        .position(|tab| tab.slot == group.selected)
+        .unwrap_or(0);
+    let mut first = 0;
+    while first < selected && widths[first..=selected].iter().sum::<usize>() > row.width.into() {
+        first += 1;
+    }
+    let mut x = row.x;
+    for (tab, label) in group.tabs.iter().zip(labels).skip(first) {
+        let left = row.right().saturating_sub(x);
+        if left == 0 {
+            break;
+        }
+        let width = u16::try_from(label.chars().count())
+            .unwrap_or(u16::MAX)
+            .min(left);
+        let area = Rect { x, width, ..row };
+        let style = if tab.slot == group.selected {
+            Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+        } else {
+            Style::new().fg(theme.muted_text)
+        };
+        frame.render_widget(Paragraph::new(Line::styled(label, style)), area);
+        app.layout.tab_areas.borrow_mut().push((tab.slot, area));
+        x += width;
+    }
+}
+
+/// Draws agent output scrolled up `scroll` visual lines from the bottom;
+/// returns the largest useful scroll and the visible rows' content refs
+/// (T23.1), which the mouse selection hit-tests and highlights against.
 pub(super) fn render_pane(
     frame: &mut Frame,
     theme: Theme,
@@ -255,7 +391,7 @@ pub(super) fn render_pane(
     scroll: usize,
     empty: &str,
     inner: Rect,
-) -> usize {
+) -> (usize, Vec<RowRef>) {
     if pane.is_empty() {
         frame.render_widget(
             Paragraph::new(Line::styled(
@@ -264,7 +400,7 @@ pub(super) fn render_pane(
             )),
             inner,
         );
-        return 0;
+        return (0, Vec::new());
     }
 
     let width = usize::from(inner.width.max(1));
@@ -279,7 +415,54 @@ pub(super) fn render_pane(
     let end = visual.len() - scroll;
     let start = end.saturating_sub(height);
     frame.render_widget(Paragraph::new(visual[start..end].to_vec()), inner);
-    max_scroll
+    let rows = row_refs(pane, width, start..end);
+    debug_assert_eq!(
+        rows.len(),
+        end - start,
+        "the row walk matches the rendered rows"
+    );
+    (max_scroll, rows)
+}
+
+/// The [`RowRef`]s of the visual rows in `range`, in render order (T23.1,
+/// T23.3): one pass over the pane's lines, the parts computed once per line.
+/// Each part's runs segment into grapheme clusters and wrap by display
+/// columns exactly like [`wrap`] and [`wrap_line`], so a row's `start` is the
+/// summed char count of the clusters before it and its `glyphs` the row's own
+/// clusters; an empty part is one empty row, matching them.
+fn row_refs(pane: &Pane, width: usize, range: std::ops::Range<usize>) -> Vec<RowRef> {
+    let mut rows = Vec::new();
+    let mut index = 0usize;
+    let width = u16::try_from(width).unwrap_or(u16::MAX);
+    'lines: for (line_index, line) in pane.lines.iter().enumerate() {
+        let abs = pane.evicted() + line_index;
+        for (part, runs) in part_runs(line).iter().enumerate() {
+            let mut glyphs: Vec<Glyph> = Vec::new();
+            for run in runs {
+                glyphs.extend(clusters(run).map(|(cluster, w)| Glyph {
+                    chars: cluster.chars().count(),
+                    width: w,
+                }));
+            }
+            let widths: Vec<u16> = glyphs.iter().map(|glyph| glyph.width).collect();
+            for chunk in wrap_widths(&widths, width) {
+                if index >= range.end {
+                    break 'lines;
+                }
+                if index >= range.start {
+                    let start: usize = glyphs[..chunk.start].iter().map(|g| g.chars).sum();
+                    rows.push(RowRef {
+                        line: abs,
+                        part,
+                        start,
+                        glyphs: glyphs[chunk].to_vec(),
+                    });
+                }
+                index += 1;
+            }
+        }
+    }
+    rows
 }
 
 /// One logical output line as visual rows: plain text hard-wraps; thinking renders
@@ -301,23 +484,28 @@ pub(super) fn visual_lines(theme: Theme, line: &OutLine, width: usize) -> Vec<Li
     }
 }
 
-/// Wraps a styled line at `width` columns, keeping each span's style.
+/// Wraps a styled line at `width` display columns, keeping each span's style
+/// (T23.3). Adjacent equal-style spans merge into one run first -- ratatui
+/// never joins a grapheme cluster across spans -- and each run segments into
+/// whole clusters that never split across two rows.
 pub(super) fn wrap_line(line: &Line<'_>, width: usize) -> Vec<Line<'static>> {
-    let cells: Vec<(char, Style)> = line
-        .spans
+    let runs = merge_runs(line);
+    let cells: Vec<(&str, u16, Style)> = runs
         .iter()
-        .flat_map(|span| span.content.chars().map(move |c| (c, span.style)))
+        .flat_map(|(style, text)| clusters(text).map(move |(cluster, w)| (cluster, w, *style)))
         .collect();
     if cells.is_empty() {
         return vec![Line::default()];
     }
-    wrap_chunks(cells.len(), width.max(1))
+    let widths: Vec<u16> = cells.iter().map(|(_, w, _)| *w).collect();
+    wrap_widths(&widths, u16::try_from(width).unwrap_or(u16::MAX))
+        .into_iter()
         .map(|range| {
             let mut spans: Vec<Span> = Vec::new();
-            for (c, style) in &cells[range] {
+            for (cluster, _, style) in &cells[range] {
                 match spans.last_mut() {
-                    Some(last) if last.style == *style => last.content.to_mut().push(*c),
-                    _ => spans.push(Span::styled(c.to_string(), *style)),
+                    Some(last) if last.style == *style => last.content.to_mut().push_str(cluster),
+                    _ => spans.push(Span::styled(cluster.to_string(), *style)),
                 }
             }
             Line::from(spans)
@@ -339,13 +527,16 @@ pub(super) fn style_of(theme: Theme, kind: LineKind) -> Style {
     }
 }
 
-/// Hard-wraps at `width` characters; an empty line stays one empty line.
+/// Hard-wraps at `width` display columns in whole grapheme clusters (T23.3),
+/// the way ratatui draws them; an empty line stays one empty line.
 pub(super) fn wrap(text: &str, width: usize) -> Vec<String> {
-    let chars: Vec<char> = text.chars().collect();
-    if chars.is_empty() {
+    let glyphs: Vec<(&str, u16)> = clusters(text).collect();
+    if glyphs.is_empty() {
         return vec![String::new()];
     }
-    wrap_chunks(chars.len(), width)
-        .map(|range| chars[range].iter().collect())
+    let widths: Vec<u16> = glyphs.iter().map(|(_, w)| *w).collect();
+    wrap_widths(&widths, u16::try_from(width).unwrap_or(u16::MAX))
+        .into_iter()
+        .map(|range| glyphs[range].iter().map(|(cluster, _)| *cluster).collect())
         .collect()
 }

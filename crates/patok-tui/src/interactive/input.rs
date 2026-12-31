@@ -39,6 +39,8 @@ impl InputModes {
 pub(crate) enum KeyInput {
     /// The exit chord: close the terminal modal.
     Exit,
+    /// The minimize chord: hide the window into the minimized line.
+    Minimize,
     /// Write these bytes to the child.
     Forward(Vec<u8>),
     /// Nothing to send.
@@ -62,7 +64,6 @@ fn ctrl_byte(c: char) -> Option<u8> {
         'a'..='z' | 'A'..='Z' => Some(c as u8 & 0x1f),
         '@' | ' ' | '2' => Some(0x00),
         '[' | '3' => Some(0x1b),
-        '\\' | '4' => Some(0x1c),
         '^' | '6' => Some(0x1e),
         '_' | '/' | '7' => Some(0x1f),
         '?' | '8' => Some(0x7f),
@@ -128,6 +129,16 @@ pub(crate) fn encode_key(key: &KeyEvent, modes: &InputModes) -> KeyInput {
     // 0x1D, which crossterm reports as `Char('5')` + CONTROL.
     if ctrl && matches!(key.code, KeyCode::Char(']' | '5')) {
         return KeyInput::Exit;
+    }
+
+    // `Ctrl+\` is the minimize chord (T26.1). Like the exit chord it reaches
+    // us two ways: as `Char('\\')` + CONTROL from kitty or modifyOtherKeys
+    // terminals, and as the legacy byte 0x1C, which crossterm reports as
+    // `Char('4')` + CONTROL -- so `Ctrl+4` minimizes too, which helps layouts
+    // where `\` needs AltGr. The child can no longer receive `Ctrl+\`
+    // (SIGQUIT in a cooked tty); it is rarely bound by agent CLIs.
+    if ctrl && matches!(key.code, KeyCode::Char('\\' | '4')) {
+        return KeyInput::Minimize;
     }
 
     let m = csi_mod(mods);
@@ -329,6 +340,14 @@ mod tests {
         assert_eq!(fwd(KeyCode::Char('5'), CTRL), KeyInput::Exit);
         assert_eq!(fwd(KeyCode::Char(']'), NONE), bytes(b"]"));
         assert_eq!(fwd(KeyCode::Char('5'), NONE), bytes(b"5"));
+    }
+
+    #[test]
+    fn minimize_chord_both_forms() {
+        assert_eq!(fwd(KeyCode::Char('\\'), CTRL), KeyInput::Minimize);
+        assert_eq!(fwd(KeyCode::Char('4'), CTRL), KeyInput::Minimize);
+        assert_eq!(fwd(KeyCode::Char('\\'), NONE), bytes(b"\\"));
+        assert_eq!(fwd(KeyCode::Char('4'), NONE), bytes(b"4"));
     }
 
     #[test]
@@ -572,7 +591,11 @@ mod tests {
 
     #[test]
     fn modes_from_screen() {
-        let mut parser = vt100::Parser::new(24, 80, 0);
+        let mut parser = vt100::Parser::new(
+            std::num::NonZeroU16::new(24).unwrap(),
+            std::num::NonZeroU16::new(80).unwrap(),
+            0,
+        );
         parser.process(b"\x1b[?1h\x1b=\x1b[?2004h\x1b[?1002h\x1b[?1006h");
         assert_eq!(
             InputModes::from_screen(parser.screen()),

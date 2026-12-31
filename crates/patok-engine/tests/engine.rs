@@ -5,9 +5,11 @@ mod support;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use std::sync::Arc;
+
 use patok_core::event::{AgentEvent, EngineEvent, NoticeLevel, Phase, SessionOutcome, TaskOutcome};
 use patok_core::pipeline::{PipelineState, Stage, Tile, TileStatus};
-use patok_engine::{QueueCreation, TASK_FILE};
+use patok_engine::{Engine, QueueCreation, TASK_FILE};
 use patok_providers::ExitKind;
 use patok_providers::RESEARCH_TOOLS;
 use patok_providers::Tool;
@@ -15,7 +17,7 @@ use patok_providers::mock::{MockProvider, Step};
 use support::{Fixture, collect_until, is_phase_startup};
 
 const TASKS: &str =
-    "# Tasks\n\n## Phase 1\n- [ ] T1.1: add the greeting file\n- [ ] T1.2: fix the second task\n";
+    "# Tasks\n\n## Group 1\n- [ ] T1.1: add the greeting file\n- [ ] T1.2: fix the second task\n";
 
 /// A plan that passes the plan gate (T9.1).
 const VALID_PLAN: &str = "## File Operations\nCreate greeting.txt with hello.\n\n## Verification\nThe file contains hello.";
@@ -180,7 +182,8 @@ async fn the_session_loop_builds_every_task_then_runs_one_discovery_round() {
     assert!(events.iter().any(|e| matches!(
         e,
         EngineEvent::Agent {
-            event: AgentEvent::Result { .. }
+            event: AgentEvent::Result { .. },
+            ..
         }
     )));
 
@@ -911,7 +914,8 @@ async fn the_active_agent_is_announced_and_replayed_for_a_reattaching_shell() {
             matches!(
                 e,
                 EngineEvent::Agent {
-                    event: AgentEvent::Result { text }
+                    event: AgentEvent::Result { text },
+                    ..
                 } if text.contains("File Operations")
             )
         })
@@ -943,6 +947,7 @@ fn started(events: &[EngineEvent]) -> Vec<(String, String, Option<String>)> {
                 agent,
                 provider,
                 model,
+                ..
             } => Some((agent.clone(), provider.clone(), model.clone())),
             _ => None,
         })
@@ -958,6 +963,7 @@ fn finished(events: &[EngineEvent]) -> Vec<(String, SessionOutcome, u64)> {
                 agent,
                 outcome,
                 duration_ms,
+                slot: _,
             } => Some((agent.clone(), *outcome, *duration_ms)),
             _ => None,
         })
@@ -1031,6 +1037,7 @@ async fn a_builder_session_end_carries_the_agent_type_and_duration_to_an_attache
                     agent,
                     outcome: SessionOutcome::Finished,
                     duration_ms,
+                    slot: _,
                 } if agent == "builder" && *duration_ms >= 100
             )
         })
@@ -1042,7 +1049,7 @@ async fn a_builder_session_end_carries_the_agent_type_and_duration_to_an_attache
 async fn planner_and_discovery_runs_push_their_own_finished_events() {
     // The append-tasks planner: one finished event before the planning end.
     let fixture = Fixture::new(TASKS);
-    let after = format!("{TASKS}\n## Phase 2\n- [ ] T2.1: first added\n");
+    let after = format!("{TASKS}\n## Group 2\n- [ ] T2.1: first added\n");
     let provider = planner_writing(&after);
     let engine = fixture.engine(provider);
     let mut attachment = engine.attach().unwrap();
@@ -1204,13 +1211,14 @@ async fn agent_runs_push_their_starting_event_before_any_output() {
             agent,
             provider,
             model,
+            ..
         } if agent == "builder" && provider == "mock" && model.is_none()
     )));
 
     // The append-tasks planner run: its starting line lands before the
     // planning flag flips and before any planner output.
     let fixture = Fixture::new(TASKS);
-    let after = format!("{TASKS}\n## Phase 2\n- [ ] T2.1: first added\n");
+    let after = format!("{TASKS}\n## Group 2\n- [ ] T2.1: first added\n");
     let provider = planner_writing(&after);
     let engine = fixture.engine(provider);
     let mut attachment = engine.attach().unwrap();
@@ -1541,7 +1549,7 @@ async fn remove_task_refuses_the_running_task_and_removes_a_pending_one_mid_buil
     );
 }
 
-const THREE_TASKS: &str = "# Tasks\n\n## Phase 1\n- [ ] T1.1: add the greeting file\n- [ ] T1.2: fix the second task\n- [ ] T1.3: polish the third task\n";
+const THREE_TASKS: &str = "# Tasks\n\n## Group 1\n- [ ] T1.1: add the greeting file\n- [ ] T1.2: fix the second task\n- [ ] T1.3: polish the third task\n";
 
 /// The description of task `id` in the last `TasksChanged` of `events`.
 fn changed_description(events: &[EngineEvent], id: &str) -> String {
@@ -1724,7 +1732,7 @@ async fn move_task_refuses_completed_and_missing_tasks() {
     assert_eq!(fixture.tasks_file(), original);
 }
 
-const GROUPS: &str = "# Tasks\n\n## Phase 1\n- [ ] T1.1: add the greeting file\n\n## Phase 2\n- [ ] T2.1: fix the second task\n- [ ] T2.2: polish the third task\n\n## Phase 3\n- [ ] T3.1: write the fourth task\n";
+const GROUPS: &str = "# Tasks\n\n## Group 1\n- [ ] T1.1: add the greeting file\n\n## Group 2\n- [ ] T2.1: fix the second task\n- [ ] T2.2: polish the third task\n\n## Group 3\n- [ ] T3.1: write the fourth task\n";
 
 /// The (id, description) pairs, in order, of the last `TasksChanged` of `events`.
 fn changed_tasks(events: &[EngineEvent]) -> Vec<(String, String)> {
@@ -1797,7 +1805,7 @@ async fn indent_and_outdent_renumber_pending_tasks_and_refuse_the_running_group_
     assert!(
         after.contains("- [ ] T3.1: polish the third task\n- [ ] T3.2: write the fourth task\n")
     );
-    assert!(!after.contains("## Phase 3"));
+    assert!(!after.contains("## Group 3"));
     let events = collect_until(&mut attachment.events, |e| {
         matches!(e, EngineEvent::TasksChanged { .. })
     })
@@ -1819,7 +1827,7 @@ async fn indent_and_outdent_renumber_pending_tasks_and_refuse_the_running_group_
 #[tokio::test]
 async fn indent_and_outdent_refuse_completed_first_group_missing_and_empty_ids() {
     let original =
-        "# Tasks\n\n## Phase 1\n- [x] T1.1: a\n- [ ] T1.2: b\n\n## Phase 2\n- [ ] T2.1: c\n";
+        "# Tasks\n\n## Group 1\n- [x] T1.1: a\n- [ ] T1.2: b\n\n## Group 2\n- [ ] T2.1: c\n";
     let fixture = Fixture::new(original);
     let engine = fixture.engine(MockProvider::new(vec![]));
 
@@ -1856,7 +1864,7 @@ async fn indent_and_outdent_refuse_completed_first_group_missing_and_empty_ids()
 #[tokio::test]
 async fn indent_task_refuses_joining_a_completed_group() {
     let original =
-        "# Tasks\n\n## Phase 1\n- [x] T1.1: a\n\n## Phase 2\n- [ ] T2.1: b\n- [ ] T2.2: c\n";
+        "# Tasks\n\n## Group 1\n- [x] T1.1: a\n\n## Group 2\n- [ ] T2.1: b\n- [ ] T2.2: c\n";
     let fixture = Fixture::new(original);
     let engine = fixture.engine(MockProvider::new(vec![]));
 
@@ -2197,6 +2205,170 @@ async fn a_cancel_soft_stop_without_a_pending_stop_is_a_command_error() {
     );
 }
 
+/// D22.1: a shell that attaches while a soft stop is pending sees the stop in
+/// its snapshot, and every attached shell receives the stop's start and end
+/// as `SoftStopChanged` events.
+#[tokio::test]
+async fn an_attach_during_a_pending_soft_stop_sees_the_stop() {
+    let fixture = Fixture::new(TASKS);
+    // The session sleeps first, so the stop is requested mid-task.
+    let provider = MockProvider::new(vec![
+        Step::Sleep(Duration::from_millis(400)),
+        Step::Event(AgentEvent::Result {
+            text: "done".into(),
+        }),
+    ]);
+    let engine = fixture.engine(provider.clone());
+    let mut first = engine.attach().unwrap();
+    assert!(!first.snapshot.soft_stop_pending);
+
+    engine.start_build().unwrap();
+    engine.request_stop(false);
+
+    // The requesting shell is told the soft stop started.
+    collect_until(&mut first.events, |event| {
+        matches!(event, EngineEvent::SoftStopChanged { pending: true })
+    })
+    .await;
+
+    // A second shell attaching while the stop is pending sees it in its
+    // snapshot, with the start event replayed in the recent events.
+    let mut second = engine.attach().unwrap();
+    assert!(second.snapshot.soft_stop_pending);
+    assert!(
+        second
+            .snapshot
+            .recent
+            .iter()
+            .any(|event| matches!(event, EngineEvent::SoftStopChanged { pending: true }))
+    );
+
+    // The running task finishes and the loop winds down, but the stop is
+    // held until the shutdown handshake releases it.
+    collect_until(&mut first.events, is_phase_startup).await;
+    assert!(engine.attach().unwrap().snapshot.soft_stop_pending);
+
+    // Releasing the stop broadcasts its end to every attached shell.
+    engine.end_stop();
+    for events in [&mut first.events, &mut second.events] {
+        collect_until(events, |event| {
+            matches!(event, EngineEvent::SoftStopChanged { pending: false })
+        })
+        .await;
+    }
+
+    // A later attach reports no pending stop.
+    assert!(!engine.attach().unwrap().snapshot.soft_stop_pending);
+}
+
+/// D22.1: `SoftStopChanged` fires exactly on the soft-stop flips: a repeated
+/// soft request and a NOW stop with no soft stop pending emit nothing, a NOW
+/// request that replaces a pending soft stop ends it, and a cancel emits the
+/// end plus its existing notice.
+#[tokio::test]
+async fn soft_stop_events_fire_exactly_on_the_soft_transitions() {
+    let fixture = Fixture::new(TASKS);
+    let engine = fixture.engine(scripted());
+    let mut attachment = engine.attach().unwrap();
+
+    /// Drains every event emitted so far; the stop calls emit synchronously.
+    fn drain(rx: &mut tokio::sync::broadcast::Receiver<EngineEvent>) -> Vec<EngineEvent> {
+        let mut seen = vec![];
+        while let Ok(event) = rx.try_recv() {
+            seen.push(event);
+        }
+        seen
+    }
+
+    // soft, soft, NOW, end_stop: exactly true, then false.
+    engine.request_stop(false);
+    engine.request_stop(false);
+    engine.request_stop(true);
+    engine.end_stop();
+    assert_eq!(
+        drain(&mut attachment.events),
+        vec![
+            EngineEvent::SoftStopChanged { pending: true },
+            EngineEvent::SoftStopChanged { pending: false },
+        ]
+    );
+
+    // A soft request followed by a cancel: true, false, and the notice.
+    engine.request_stop(false);
+    engine.cancel_soft_stop().unwrap();
+    assert_eq!(
+        drain(&mut attachment.events),
+        vec![
+            EngineEvent::SoftStopChanged { pending: true },
+            EngineEvent::SoftStopChanged { pending: false },
+            EngineEvent::Notice {
+                level: NoticeLevel::Info,
+                text: "Soft stop cancelled -- the build loop continues with the next task.".into(),
+            },
+        ]
+    );
+
+    // A NOW request alone emits no stop event.
+    engine.request_stop(true);
+    engine.end_stop();
+    assert_eq!(drain(&mut attachment.events), vec![]);
+}
+
+/// D24.1: a soft stop request after a NOW stop does not downgrade it: the
+/// stop stays NOW until `end_stop`, no `SoftStopChanged` fires and
+/// `cancel_soft_stop` keeps being rejected, so the interrupted loop cannot
+/// be resumed into the next task.
+#[tokio::test]
+async fn a_soft_request_after_a_now_stop_does_not_downgrade_it() {
+    let fixture = Fixture::new(TASKS);
+    let engine = fixture.engine(MockProvider::new(vec![Step::Sleep(Duration::from_secs(
+        60,
+    ))]));
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    engine.request_stop(true);
+    // A soft request during the NOW stop changes nothing.
+    engine.request_stop(false);
+
+    // The stop is still NOW: not cancellable and not a pending soft stop.
+    assert_eq!(
+        engine.cancel_soft_stop().unwrap_err(),
+        "no soft stop is pending"
+    );
+    assert!(!engine.attach().unwrap().snapshot.soft_stop_pending);
+
+    // The wind-down emits no soft-stop event and no cancel notice.
+    let events = collect_until(&mut attachment.events, is_phase_startup).await;
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::SoftStopChanged { .. }))
+    );
+    assert!(!events.iter().any(|e| matches!(
+        e,
+        EngineEvent::Notice { text, .. } if text.contains("Soft stop cancelled")
+    )));
+
+    // The stop is still held: new work is refused while it lasts.
+    assert_eq!(
+        engine.start_build().unwrap_err(),
+        "the engine is shutting down"
+    );
+
+    // Releasing the stop emits no soft-stop event either.
+    engine.end_stop();
+    let mut drained = vec![];
+    while let Ok(event) = attachment.events.try_recv() {
+        drained.push(event);
+    }
+    assert!(
+        !drained
+            .iter()
+            .any(|e| matches!(e, EngineEvent::SoftStopChanged { .. }))
+    );
+}
+
 #[tokio::test]
 async fn two_attached_shells_coexist_and_idle_requires_zero() {
     let fixture = Fixture::new("- [ ] T1.1: fix the only task\n");
@@ -2269,10 +2441,10 @@ async fn an_edited_task_file_is_picked_up_and_broadcast() {
 async fn startup_cleanup_prunes_old_completed_tasks_and_broadcasts_the_list() {
     // Groups 1 to 4 are finished (seven checked lines), group 5 is pending
     // and last: the two oldest checked lines go, the newest five stay.
-    let seed = "# Tasks\n\n## Phase 1\n- [x] T1.1: old one\n- [x] T1.2: old two\n\
-                ## Phase 2\n- [x] T2.1: old three\n- [x] T2.2: old four\n- [x] T3.1: old five\n\
-                ## Phase 3\n- [x] T4.1: old six\n- [x] T4.2: old seven\n\
-                ## Phase 4\n- [ ] T5.1: still to do\n";
+    let seed = "# Tasks\n\n## Group 1\n- [x] T1.1: old one\n- [x] T1.2: old two\n\
+                ## Group 2\n- [x] T2.1: old three\n- [x] T2.2: old four\n- [x] T3.1: old five\n\
+                ## Group 3\n- [x] T4.1: old six\n- [x] T4.2: old seven\n\
+                ## Group 4\n- [ ] T5.1: still to do\n";
     let fixture = Fixture::new(seed);
     let engine = fixture.engine(MockProvider::new(vec![]));
     let mut attachment = engine.attach().unwrap();
@@ -2291,14 +2463,14 @@ async fn startup_cleanup_prunes_old_completed_tasks_and_broadcasts_the_list() {
     assert_eq!(ids, ["T2.1", "T2.2", "T3.1", "T4.1", "T4.2", "T5.1"]);
     // The file on disk: only the newest five completed lines plus the group
     // headers and the pending tail group, every kept line byte-identical.
-    // Phase 1 lost all its task lines, so its heading goes too (T79.1): no
+    // Group 1 lost all its task lines, so its heading goes too (T79.1): no
     // dangling heading over an empty section.
     let file = fixture.tasks_file();
     assert_eq!(
         file,
-        "# Tasks\n\n## Phase 2\n- [x] T2.1: old three\n- [x] T2.2: old four\n- [x] T3.1: old five\n\
-          ## Phase 3\n- [x] T4.1: old six\n- [x] T4.2: old seven\n\
-          ## Phase 4\n- [ ] T5.1: still to do\n"
+        "# Tasks\n\n## Group 2\n- [x] T2.1: old three\n- [x] T2.2: old four\n- [x] T3.1: old five\n\
+          ## Group 3\n- [x] T4.1: old six\n- [x] T4.2: old seven\n\
+          ## Group 4\n- [ ] T5.1: still to do\n"
     );
     // A second run on the cleaned file rewrites nothing and emits no event.
     engine.cleanup_completed_tasks().await;
@@ -2446,7 +2618,7 @@ async fn a_planner_session_appends_valid_tasks_and_the_queue_reconciles() {
         Step::WriteFile {
             path: PathBuf::from("TASKS.md"),
             contents: format!(
-                "{TASKS}\n## Phase 2\n- [ ] T2.1: first added\n- [ ] T2.2: second added\n"
+                "{TASKS}\n## Group 2\n- [ ] T2.1: first added\n- [ ] T2.2: second added\n"
             ),
         },
     ]);
@@ -2512,7 +2684,7 @@ async fn a_planner_session_appends_valid_tasks_and_the_queue_reconciles() {
 async fn a_planner_may_append_t_tasks_to_a_file_with_h_and_d_lines() {
     let tasks = "# Tasks\n- [x] H1.1: human task\n- [ ] D1.1: discovery\n- [ ] T1.1: build\n";
     let fixture = Fixture::new(tasks);
-    let after = format!("{tasks}\n## Phase 2\n- [ ] T2.1: added\n");
+    let after = format!("{tasks}\n## Group 2\n- [ ] T2.1: added\n");
     let engine = fixture.engine(planner_writing(&after));
     let mut attachment = engine.attach().unwrap();
 
@@ -2541,7 +2713,7 @@ async fn a_planner_may_append_t_tasks_to_a_file_with_h_and_d_lines() {
 /// task the planner appends there is accepted without opening a new group.
 #[tokio::test]
 async fn a_planner_joins_a_partly_done_last_group() {
-    let tasks = "# Tasks\n\n## Phase 1\n- [x] T1.1: setup\n\n## Phase 2\n- [x] T2.1: done part\n- [ ] T2.2: pending part\n";
+    let tasks = "# Tasks\n\n## Group 1\n- [x] T1.1: setup\n\n## Group 2\n- [x] T2.1: done part\n- [ ] T2.2: pending part\n";
     let fixture = Fixture::new(tasks);
     let after = format!("{tasks}- [ ] T2.3: joins the group\n");
     let provider = planner_writing(&after);
@@ -2580,9 +2752,9 @@ async fn a_planner_joins_a_partly_done_last_group() {
 /// and the task the planner appends under that new group is accepted.
 #[tokio::test]
 async fn a_planner_opens_a_new_group_after_a_fully_done_last_group() {
-    let tasks = "# Tasks\n\n## Phase 1\n- [x] T1.1: setup\n\n## Phase 2\n- [x] T2.1: done\n- [x] T2.2: also done\n";
+    let tasks = "# Tasks\n\n## Group 1\n- [x] T1.1: setup\n\n## Group 2\n- [x] T2.1: done\n- [x] T2.2: also done\n";
     let fixture = Fixture::new(tasks);
-    let after = format!("{tasks}\n## Phase 3\n- [ ] T3.1: opens a new group\n");
+    let after = format!("{tasks}\n## Group 3\n- [ ] T3.1: opens a new group\n");
     let provider = planner_writing(&after);
     let engine = fixture.engine(provider.clone());
     let mut attachment = engine.attach().unwrap();
@@ -2762,7 +2934,7 @@ fn research_report_file(fixture: &Fixture, stem: &str) -> String {
 async fn a_bootstrap_queue_creation_run_is_a_research_session_whose_tasks_validate() {
     let fixture = Fixture::new(TASKS);
     let provider = queue_research_writing(
-        &format!("{TASKS}\n## Phase 2\n- [ ] T2.1: first added\n- [ ] T2.2: second added\n"),
+        &format!("{TASKS}\n## Group 2\n- [ ] T2.1: first added\n- [ ] T2.2: second added\n"),
         "1. What does the project build?\nIt builds the greeting file.",
     );
     let engine = fixture.engine(provider.clone());
@@ -2985,10 +3157,17 @@ async fn a_discovery_round_appends_valid_d_tasks_and_the_queue_reconciles() {
             .as_deref()
             .is_some_and(|s| s.contains("Discovery agent"))
     );
-    // The read-only Discovery allowlist.
+    // The Discovery allowlist for the session that writes the task file.
     assert_eq!(
         sessions[0].allowed_tools,
-        [Tool::Read, Tool::Glob, Tool::Grep]
+        [Tool::Read, Tool::Glob, Tool::Grep, Tool::Edit, Tool::Write]
+    );
+    assert!(!sessions[0].read_only);
+    assert!(
+        sessions[0]
+            .system_prompt
+            .as_deref()
+            .is_some_and(|s| !s.contains("cannot edit or write"))
     );
     // The raw stream is written to the history log like a planner session.
     assert!(
@@ -3000,6 +3179,54 @@ async fn a_discovery_round_appends_valid_d_tasks_and_the_queue_reconciles() {
     tokio::time::timeout(Duration::from_secs(5), engine.wait_until_idle())
         .await
         .unwrap();
+}
+
+/// A multi-agent discovery round: the proposers stay read-only while the
+/// orchestrator, the session that writes the task file, gets Edit and Write.
+#[tokio::test]
+async fn a_multi_agent_discovery_round_gives_write_tools_only_to_the_orchestrator() {
+    let fixture = Fixture::new(TASKS);
+    // Every session replays this one script: the proposers return non-blank
+    // text so the orchestrator runs, and the orchestrator appends nothing.
+    let provider = MockProvider::new(vec![Step::Event(AgentEvent::Result {
+        text: "- [ ] D2.1: x".into(),
+    })]);
+    let engine = fixture.engine_configured(
+        provider.clone(),
+        "discovery_extra_agents = [{ provider = \"codex\" }]\n",
+    );
+
+    engine.start_discovery().unwrap();
+    tokio::time::timeout(Duration::from_secs(5), engine.wait_until_idle())
+        .await
+        .unwrap();
+
+    // The two proposers run in parallel, so pick them out by read_only
+    // rather than by index.
+    let sessions = provider.sessions();
+    assert_eq!(sessions.len(), 3, "{sessions:#?}");
+    let proposers: Vec<_> = sessions.iter().filter(|s| s.read_only).collect();
+    assert_eq!(proposers.len(), 2, "{sessions:#?}");
+    for proposer in &proposers {
+        assert_eq!(
+            proposer.allowed_tools,
+            [Tool::Read, Tool::Glob, Tool::Grep],
+            "{sessions:#?}"
+        );
+    }
+    let orchestrators: Vec<_> = sessions.iter().filter(|s| !s.read_only).collect();
+    assert_eq!(orchestrators.len(), 1, "{sessions:#?}");
+    let orchestrator = orchestrators[0];
+    assert_eq!(
+        orchestrator.allowed_tools,
+        [Tool::Read, Tool::Glob, Tool::Grep, Tool::Edit, Tool::Write]
+    );
+    assert!(
+        orchestrator
+            .system_prompt
+            .as_deref()
+            .is_some_and(|s| !s.contains("cannot edit or write"))
+    );
 }
 
 #[tokio::test]
@@ -3042,6 +3269,191 @@ async fn an_invalid_discovery_result_is_rolled_back_with_an_error() {
         assert_eq!(fixture.tasks_file(), TASKS);
         assert!(engine.ui_added_task_ids().is_empty());
     }
+}
+
+/// A discovery round whose session rewrites an existing task line and then
+/// fails: the failed round still runs the append check, so the rewritten
+/// line is restored and the rejection is reported, while the round still
+/// returns `None` (no tasks counted, the cooldown schedule unchanged).
+#[tokio::test]
+async fn a_failed_discovery_round_restores_a_rewritten_task_line() {
+    let fixture = Fixture::new(TASKS);
+    let provider = discovery_writing(&TASKS.replace("- [ ] T1.1: add", "- [x] T1.1: add"))
+        .ending_with(ExitKind::Failed);
+    let engine = fixture.engine(provider);
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_discovery().unwrap();
+    // Collect up to the end of the round, not the first Error notice: the
+    // session's own "discovery: …" failure notice comes before the rejection.
+    let events = collect_until(&mut attachment.events, |e| {
+        matches!(e, EngineEvent::DiscoveryChanged { discovering: false })
+    })
+    .await;
+
+    assert_eq!(fixture.tasks_file(), TASKS);
+    let rejections: Vec<_> = notices(&events)
+        .into_iter()
+        .filter(|(level, text)| {
+            *level == NoticeLevel::Error
+                && text.contains("discovery result rejected")
+                && text.contains("restored")
+        })
+        .collect();
+    assert_eq!(rejections.len(), 1, "{rejections:?}");
+    assert!(
+        !notices(&events)
+            .iter()
+            .any(|(_, text)| text.contains("No tasks added")),
+        "a failed round with a rejected file stays quiet on a pass wording"
+    );
+}
+
+/// A discovery round whose session appends a valid task and then fails: the
+/// append check keeps the valid line and reports nothing.
+#[tokio::test]
+async fn a_failed_discovery_round_keeps_valid_appended_tasks() {
+    let fixture = Fixture::new(TASKS);
+    let written = format!("{TASKS}- [ ] D2.1: follow-up\n");
+    let provider = discovery_writing(&written).ending_with(ExitKind::Failed);
+    let engine = fixture.engine(provider);
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_discovery().unwrap();
+    let events = collect_until(&mut attachment.events, |e| {
+        matches!(e, EngineEvent::DiscoveryChanged { discovering: false })
+    })
+    .await;
+
+    assert_eq!(fixture.tasks_file(), written);
+    assert!(
+        !notices(&events).iter().any(|(_, text)| {
+            text.contains("rejected") || text.contains("tasks added") || text.contains("task added")
+        }),
+        "{}",
+        notices(&events)
+            .iter()
+            .map(|(_, text)| text.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ")
+    );
+}
+
+/// A pending task removed through the engine while a discovery round runs
+/// survives the round's post-session check: the round then fails, and the
+/// check -- which used to reject the file as changed, restore the removed
+/// line and lose the round's valid append -- now accounts for the removal in
+/// its rebased baseline.
+#[tokio::test]
+async fn a_removal_during_a_failed_discovery_round_survives() {
+    let fixture = Fixture::new(TASKS);
+    let written = format!("{TASKS}- [ ] D2.1: follow-up\n");
+    // The mock writes its append, then sleeps so the removal lands mid-round,
+    // then the session fails. Nothing is written after the removal: a later
+    // WriteFile would bring the removed line back.
+    let provider = MockProvider::new(vec![
+        Step::WriteFile {
+            path: PathBuf::from("TASKS.md"),
+            contents: written,
+        },
+        Step::Sleep(Duration::from_secs(1)),
+    ])
+    .ending_with(ExitKind::Failed);
+    let engine = fixture.engine(provider);
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_discovery().unwrap();
+    // Wait for the mock's write, then remove a pending task mid-round.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if fixture.tasks_file().contains("D2.1") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the mock wrote the task file");
+    engine.remove_task("T1.2").await.unwrap();
+
+    let events = collect_until(&mut attachment.events, |e| {
+        matches!(e, EngineEvent::DiscoveryChanged { discovering: false })
+    })
+    .await;
+
+    // The removal survives and the round's valid append is kept.
+    assert_eq!(
+        fixture.tasks_file(),
+        "# Tasks\n\n## Group 1\n- [ ] T1.1: add the greeting file\n- [ ] D2.1: follow-up\n"
+    );
+    assert!(
+        !notices(&events)
+            .iter()
+            .any(|(_, text)| text.contains("rejected")),
+        "{}",
+        notices(&events)
+            .iter()
+            .map(|(_, text)| text.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ")
+    );
+}
+
+/// The same mid-round removal, but the round's write also rewrote an existing
+/// line: the agent's own edit is still rejected and restored, while the
+/// accepted removal survives the restore.
+#[tokio::test]
+async fn a_removal_during_a_failed_discovery_round_survives_the_restore() {
+    let fixture = Fixture::new(TASKS);
+    // The mock ticks T1.1 (an edit of an existing line) and appends D2.1.
+    let written = format!(
+        "{}- [ ] D2.1: follow-up\n",
+        TASKS.replace("- [ ] T1.1", "- [x] T1.1")
+    );
+    let provider = MockProvider::new(vec![
+        Step::WriteFile {
+            path: PathBuf::from("TASKS.md"),
+            contents: written,
+        },
+        Step::Sleep(Duration::from_secs(1)),
+    ])
+    .ending_with(ExitKind::Failed);
+    let engine = fixture.engine(provider);
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_discovery().unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if fixture.tasks_file().contains("- [x] T1.1") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the mock wrote the task file");
+    engine.remove_task("T1.2").await.unwrap();
+
+    let events = collect_until(&mut attachment.events, |e| {
+        matches!(e, EngineEvent::DiscoveryChanged { discovering: false })
+    })
+    .await;
+
+    // The agent's edit is rejected and restored, but the removed task stays
+    // removed: the restore's baseline accounts for the removal.
+    let rejections: Vec<_> = notices(&events)
+        .into_iter()
+        .filter(|(level, text)| {
+            *level == NoticeLevel::Error
+                && text.contains("discovery result rejected")
+                && text.contains("restored")
+        })
+        .collect();
+    assert_eq!(rejections.len(), 1, "{rejections:?}");
+    assert_eq!(
+        fixture.tasks_file(),
+        "# Tasks\n\n## Group 1\n- [ ] T1.1: add the greeting file\n"
+    );
 }
 
 #[tokio::test]
@@ -3922,15 +4334,10 @@ async fn a_passing_review_validates_the_task_and_commits_feat() {
     assert_eq!(labels, ["T1.1", "review"]);
     assert_eq!(
         sessions[1].allowed_tools,
-        [
-            Tool::Read,
-            Tool::Glob,
-            Tool::Grep,
-            Tool::Bash,
-            Tool::Edit,
-            Tool::Write
-        ]
+        [Tool::Read, Tool::Glob, Tool::Grep]
     );
+    assert!(sessions[1].read_only);
+    assert!(!sessions[0].read_only);
     // The reviewer prompt carries the task, the claims, the changed files
     // (the diff is empty for an untracked file) and the pass number.
     assert!(
@@ -4083,7 +4490,7 @@ async fn reviewer_provider_claude_runs_the_reviewer_on_the_claude_provider_with_
     );
     // The starting events name each session's actual provider and model:
     // the reviewer runs on claude with the reviewer model, the builder on
-    // the configured vibe with no model.
+    // the configured vibe (no `builder_model` is set).
     assert!(
         started(&events).contains(&("reviewer".into(), "claude".into(), Some("opus".into()))),
         "{:#?}",
@@ -4109,10 +4516,10 @@ async fn reviewer_provider_claude_runs_the_reviewer_on_the_claude_provider_with_
     assert!(build.model.is_none());
 }
 
-/// A role on a provider without model selection never receives its model, even
-/// when the resolved mock claims to accept one: the catalog gate drops it.
+/// A vibe role receives its configured model when the resolved provider accepts
+/// one: since T9.1 the catalog gate passes vibe through like the other providers.
 #[tokio::test]
-async fn a_vibe_role_never_receives_its_model_even_when_the_mock_accepts_one() {
+async fn a_vibe_role_receives_its_model_when_the_provider_accepts_one() {
     let fixture = Fixture::new("- [ ] T1.1: add the greeting file\n");
     let provider = MockProvider::per_session(vec![
         builder_with_claims("greeting.txt", "hello\n", "none"),
@@ -4142,7 +4549,11 @@ async fn a_vibe_role_never_receives_its_model_even_when_the_mock_accepts_one() {
     let events = collect_until(&mut attachment.events, is_phase_startup).await;
 
     assert!(
-        started(&events).contains(&("builder".into(), "vibe".into(), None)),
+        started(&events).contains(&(
+            "builder".into(),
+            "vibe".into(),
+            Some("mistral-small".into())
+        )),
         "{:#?}",
         started(&events)
     );
@@ -4151,7 +4562,7 @@ async fn a_vibe_role_never_receives_its_model_even_when_the_mock_accepts_one() {
         .iter()
         .find(|s| s.label == "T1.1")
         .expect("the builder session ran");
-    assert!(build.model.is_none());
+    assert_eq!(build.model.as_deref(), Some("mistral-small"));
     let review = sessions
         .iter()
         .find(|s| s.label == "review")
@@ -4210,8 +4621,7 @@ async fn a_codex_role_receives_its_model() {
 }
 
 /// The vibe reviewer provider (including its `mistral` alias spelling) routes
-/// the reviewer onto the vibe provider with no model (the provider picks
-/// its default).
+/// the reviewer onto the vibe provider with the reviewer's model.
 #[tokio::test]
 async fn reviewer_provider_vibe_runs_the_reviewer_on_the_vibe_provider() {
     use patok_providers::ProviderKind;
@@ -4235,7 +4645,10 @@ async fn reviewer_provider_vibe_runs_the_reviewer_on_the_vibe_provider() {
         move |kind| {
             resolver_picked.lock().unwrap().push(kind);
             Ok(std::sync::Arc::new(
-                provider.clone().with_slug(kind.as_str()),
+                provider
+                    .clone()
+                    .with_slug(kind.as_str())
+                    .with_model_selection(true),
             ))
         },
     );
@@ -4250,7 +4663,7 @@ async fn reviewer_provider_vibe_runs_the_reviewer_on_the_vibe_provider() {
         picked.lock().unwrap()
     );
     assert!(
-        started(&events).contains(&("reviewer".into(), "vibe".into(), None)),
+        started(&events).contains(&("reviewer".into(), "vibe".into(), Some("opus".into()))),
         "{:#?}",
         started(&events)
     );
@@ -4259,7 +4672,7 @@ async fn reviewer_provider_vibe_runs_the_reviewer_on_the_vibe_provider() {
         .iter()
         .find(|s| s.label == "review")
         .expect("the review session ran");
-    assert!(review.model.is_none());
+    assert_eq!(review.model.as_deref(), Some("opus"));
 }
 
 /// A stored config carrying a daemon key the schema no longer knows keeps
@@ -4335,7 +4748,10 @@ async fn a_fail_verdict_produces_a_wip_commit_with_the_task_not_validated() {
         builder_with_claims("greeting.txt", "hello\n", "none"),
         review_fail(),
     ]);
-    let engine = fixture.engine_configured(provider.clone(), "skip_review_for_simple = false\n");
+    let engine = fixture.engine_configured(
+        provider.clone(),
+        "skip_review_for_simple = false\nreview_fix_rounds = 0\n",
+    );
     let mut attachment = engine.attach().unwrap();
 
     engine.start_build().unwrap();
@@ -4345,7 +4761,7 @@ async fn a_fail_verdict_produces_a_wip_commit_with_the_task_not_validated() {
     assert!(notices(&events).iter().any(|(level, text)| {
         *level == NoticeLevel::Error
             && text
-                .starts_with("review failed for T1.1: HIGH/MEDIUM issues remain, check report at ")
+                .starts_with("review failed for T1.1: qualifying findings remain, check report at ")
     }));
     assert!(events.iter().any(|e| matches!(
         e,
@@ -4577,7 +4993,7 @@ async fn a_disabled_review_stage_skips_the_review() {
 }
 
 #[tokio::test]
-async fn batch_review_defers_every_task_but_the_last_and_the_last_diff_spans_the_group() {
+async fn groupwise_review_defers_every_task_but_the_last_and_the_last_diff_spans_the_group() {
     let tasks = "- [ ] T1.1: add the first file\n- [ ] T1.2: add the second file\n- [ ] T1.3: add the third file\n";
     let fixture = Fixture::new(tasks);
     let provider = MockProvider::per_session(vec![
@@ -4586,7 +5002,7 @@ async fn batch_review_defers_every_task_but_the_last_and_the_last_diff_spans_the
         builder_with_claims("third.txt", "third\n", "none"),
         review_pass(),
     ]);
-    // The simple-skip rule is off, so only the batch rule defers; the tasks'
+    // The simple-skip rule is off, so only the groupwise rule defers; the tasks'
     // clean builds would otherwise skip their reviews.
     let engine = fixture.engine_configured(provider.clone(), "skip_review_for_simple = false\n");
     let mut attachment = engine.attach().unwrap();
@@ -4596,9 +5012,9 @@ async fn batch_review_defers_every_task_but_the_last_and_the_last_diff_spans_the
 
     // The first two tasks defer their reviews with the recorded reason.
     let deferred =
-        "Review skipped for T1.1: batch review defers the review to the group's last task.";
+        "Review skipped for T1.1: groupwise review defers the review to the group's last task.";
     let deferred2 =
-        "Review skipped for T1.2: batch review defers the review to the group's last task.";
+        "Review skipped for T1.2: groupwise review defers the review to the group's last task.";
     assert!(
         notices(&events)
             .iter()
@@ -4644,12 +5060,76 @@ async fn batch_review_defers_every_task_but_the_last_and_the_last_diff_spans_the
     assert!(reviewer_prompt.contains("third.txt"), "{reviewer_prompt}");
     // The last task's claims ride along.
     assert!(reviewer_prompt.contains("## Build Claims"));
+    // The review covers the whole group (SPEC section 10): every covered
+    // task's ID and description, and each task's build claims.
+    assert!(
+        reviewer_prompt.contains("covers the whole group"),
+        "{reviewer_prompt}"
+    );
+    for (id, description, file) in [
+        ("T1.1", "add the first file", "first.txt"),
+        ("T1.2", "add the second file", "second.txt"),
+        ("T1.3", "add the third file", "third.txt"),
+    ] {
+        assert!(
+            reviewer_prompt.contains(&format!("Task {id}: {description}")),
+            "the group review should list {id}: {reviewer_prompt}"
+        );
+        assert!(
+            reviewer_prompt.contains(&format!("CREATE {file}")),
+            "the group review should carry {id}'s build claims: {reviewer_prompt}"
+        );
+    }
 }
 
-/// T107.1: the batch review passes the group's last task, ticks it, and the
+/// T11.4 (SPEC section 10): with groupwise review on and the default
+/// `skip_review_for_simple`, the group's last task's review covers the
+/// deferred tasks, so it is never skipped as simple; a lone simple task's
+/// review still is (covered by
+/// `a_simple_task_with_a_passing_build_skips_the_review`).
+#[tokio::test]
+async fn a_group_review_covering_deferred_tasks_is_not_skipped_as_simple() {
+    let tasks = "- [ ] T1.1: add the first file\n- [ ] T1.2: add the second file\n";
+    let fixture = Fixture::new(tasks);
+    let provider = MockProvider::per_session(vec![
+        builder_with_claims("first.txt", "first\n", "none"),
+        builder_with_claims("second.txt", "second\n", "none"),
+        review_pass(),
+    ]);
+    // The default settings: skip_review_for_simple is on, so each task's clean
+    // simple build would skip its review but for the group rules.
+    let engine = fixture.engine_configured(provider.clone(), "");
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    let events = collect_until(&mut attachment.events, is_phase_startup).await;
+
+    // T1.1 defers with the groupwise reason.
+    assert!(
+        notices(&events).iter().any(|(level, text)| {
+            *level == NoticeLevel::Info
+                && text
+                    == "Review skipped for T1.1: groupwise review defers the review to the group's last task."
+        })
+    );
+    // T1.2's review is not skipped as simple: it covers the deferred T1.1.
+    assert!(
+        !notices(&events).iter().any(|(_, text)| {
+            text == "Review skipped for T1.2: a simple task whose builder verification exited cleanly; skip review for simple."
+        }),
+        "the group review covering deferred tasks must not be skipped as simple"
+    );
+    // Two builders, then the group's reviewer; the sprint config ends the
+    // session on the emptied queue (T103.1).
+    let sessions = provider.sessions();
+    let labels: Vec<_> = sessions.iter().map(|s| s.label.as_str()).collect();
+    assert_eq!(labels, ["T1.1", "T1.2", "review"]);
+}
+
+/// T107.1: the groupwise review passes the group's last task, ticks it, and the
 /// orchestrator advances to the next group's task.
 #[tokio::test]
-async fn batch_review_passes_the_groups_last_task_and_advances_to_the_next_group() {
+async fn groupwise_review_passes_the_groups_last_task_and_advances_to_the_next_group() {
     let tasks = "- [ ] T1.1: add the first file\n- [ ] T1.2: add the second file\n- [ ] T2.1: add the third file\n";
     let fixture = Fixture::new(tasks);
     let provider = MockProvider::per_session(vec![
@@ -4704,6 +5184,580 @@ async fn batch_review_passes_the_groups_last_task_and_advances_to_the_next_group
     assert!(
         !second_reviewer_prompt.contains("first.txt"),
         "the second group's diff should not span the first group: {second_reviewer_prompt}"
+    );
+}
+
+// ============================================================================
+// Multi-agent review: members get the claims and the plan (T11.1)
+// ============================================================================
+
+/// T11.1: with claims, both member reviewers' prompts carry the build claims.
+#[tokio::test]
+async fn multi_agent_review_members_get_the_build_claims() {
+    let fixture = Fixture::new("- [ ] T1.1: add the greeting file\n");
+    let claude = MockProvider::per_session(vec![
+        builder_with_claims("greeting.txt", "hello\n", "none"),
+        review_pass(),
+        review_pass(),
+    ]);
+    let codex = MockProvider::per_session(vec![review_pass()]);
+    let engine = fixture.engine_multi_agent_review(claude.clone(), codex.clone(), false);
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    let events = collect_until(&mut attachment.events, is_phase_startup).await;
+
+    assert!(events.iter().all(|e| !matches!(
+        e,
+        EngineEvent::TaskFinished {
+            outcome: TaskOutcome::Failed | TaskOutcome::Cancelled,
+            ..
+        }
+    )));
+
+    // The claude mock served the build, member 1 and the orchestrator; the
+    // codex mock served member 2.
+    let claude_sessions = claude.sessions();
+    let codex_sessions = codex.sessions();
+    assert_eq!(claude_sessions.len(), 3, "{claude_sessions:#?}");
+    assert_eq!(codex_sessions.len(), 1, "{codex_sessions:#?}");
+
+    // Both member prompts carry the build claims.
+    let member1_prompt = &claude_sessions[1].prompt;
+    let member2_prompt = &codex_sessions[0].prompt;
+    assert!(
+        member1_prompt.contains("## Build Claims"),
+        "member 1 prompt should carry the claims: {member1_prompt}"
+    );
+    assert!(
+        member2_prompt.contains("## Build Claims"),
+        "member 2 prompt should carry the claims: {member2_prompt}"
+    );
+    assert!(
+        member1_prompt.contains("- [ ] the file exists"),
+        "member 1 prompt should carry the claims content: {member1_prompt}"
+    );
+    assert!(
+        member2_prompt.contains("- [ ] the file exists"),
+        "member 2 prompt should carry the claims content: {member2_prompt}"
+    );
+}
+
+/// T11.1: with the plan enabled and a builder that gives no claims, both
+/// member reviewers' prompts carry the plan text as the fallback.
+#[tokio::test]
+async fn multi_agent_review_members_get_the_plan_when_claims_are_missing() {
+    let fixture = Fixture::new("- [ ] T1.1: add the greeting file\n");
+    let claude = MockProvider::per_session(vec![
+        // The plan session.
+        vec![Step::Event(AgentEvent::Result {
+            text: VALID_PLAN.into(),
+        })],
+        // The build session: writes the file but gives no claims.
+        builder_steps(),
+        // Member 1 review.
+        review_pass(),
+        // Orchestrator review.
+        review_pass(),
+    ]);
+    let codex = MockProvider::per_session(vec![review_pass()]);
+    let engine = fixture.engine_multi_agent_review(claude.clone(), codex.clone(), true);
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    let events = collect_until(&mut attachment.events, is_phase_startup).await;
+
+    assert!(events.iter().all(|e| !matches!(
+        e,
+        EngineEvent::TaskFinished {
+            outcome: TaskOutcome::Failed | TaskOutcome::Cancelled,
+            ..
+        }
+    )));
+
+    // The claude mock served the plan, the build, member 1 and the
+    // orchestrator; the codex mock served member 2.
+    let claude_sessions = claude.sessions();
+    let codex_sessions = codex.sessions();
+    assert_eq!(claude_sessions.len(), 4, "{claude_sessions:#?}");
+    assert_eq!(codex_sessions.len(), 1, "{codex_sessions:#?}");
+
+    // Both member prompts carry the plan text (the claims are missing, so
+    // the plan is the fallback).
+    let member1_prompt = &claude_sessions[2].prompt;
+    let member2_prompt = &codex_sessions[0].prompt;
+    assert!(
+        member1_prompt.contains("File Operations"),
+        "member 1 prompt should carry the plan: {member1_prompt}"
+    );
+    assert!(
+        member2_prompt.contains("File Operations"),
+        "member 2 prompt should carry the plan: {member2_prompt}"
+    );
+    assert!(
+        member1_prompt.contains("Create greeting.txt with hello."),
+        "member 1 prompt should carry the plan text: {member1_prompt}"
+    );
+    assert!(
+        member2_prompt.contains("Create greeting.txt with hello."),
+        "member 2 prompt should carry the plan text: {member2_prompt}"
+    );
+}
+
+// ============================================================================
+// Group review scope: every covered task, its claims and every plan (T11.3)
+// ============================================================================
+
+/// T11.3: with the plan and groupwise plan enabled, the group's last review
+/// receives the group plan and every covered task with its claims (SPEC
+/// section 10).
+#[tokio::test]
+async fn groupwise_review_receives_the_group_plan_and_every_covered_task() {
+    let tasks = "- [ ] T1.1: add the first file\n- [ ] T1.2: add the second file\n";
+    let fixture = Fixture::new(tasks);
+    let group_plan = "## File Operations\n- T1.1: create first.txt\n- T1.2: create second.txt\n\n## Verification\n- T1.1: first.txt contains first\n- T1.2: second.txt contains second";
+    let provider = MockProvider::per_session(vec![
+        // Group 1 plan session.
+        vec![Step::Event(AgentEvent::Result {
+            text: group_plan.into(),
+        })],
+        // T1.1 build.
+        builder_with_claims("first.txt", "first\n", "none"),
+        // T1.2 build (group plan reused).
+        builder_with_claims("second.txt", "second\n", "none"),
+        // The group's review.
+        review_pass(),
+    ]);
+    let recorded = provider.clone();
+    let engine = {
+        std::fs::create_dir_all(fixture.user_config().parent().unwrap()).unwrap();
+        std::fs::write(
+            fixture.user_config(),
+            "[daemon]\nplan_enabled = true\ngroupwise_plan = true\nskip_review_for_simple = false\nrun_mode = \"sprint\"\nreview_in_loop = true\npause_between_tasks_secs = 0\npause_between_agents_secs = 0\npause_between_cycles_secs = 0\n",
+        )
+        .unwrap();
+        let config = fixture.config_review();
+        let provider = Arc::new(provider);
+        Engine::configured_with_env(config, &patok_config::DaemonEnv::default(), move |_kind| {
+            Ok(provider.clone())
+        })
+    };
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    let events = collect_until(&mut attachment.events, is_phase_startup).await;
+
+    assert!(events.iter().all(|e| !matches!(
+        e,
+        EngineEvent::TaskFinished {
+            outcome: TaskOutcome::Failed | TaskOutcome::Cancelled,
+            ..
+        }
+    )));
+    let sessions = recorded.sessions();
+    let labels: Vec<_> = sessions.iter().map(|s| s.label.as_str()).collect();
+    assert_eq!(labels, ["plan", "T1.1", "T1.2", "review"]);
+    let reviewer_prompt = &sessions[3].prompt;
+    // The review covers the whole group: every task with its claims, and
+    // the group plan even though claims exist.
+    assert!(
+        reviewer_prompt.contains("covers the whole group"),
+        "{reviewer_prompt}"
+    );
+    assert!(
+        reviewer_prompt.contains("Task T1.1: add the first file"),
+        "{reviewer_prompt}"
+    );
+    assert!(
+        reviewer_prompt.contains("Task T1.2: add the second file"),
+        "{reviewer_prompt}"
+    );
+    assert!(
+        reviewer_prompt.contains("CREATE first.txt"),
+        "{reviewer_prompt}"
+    );
+    assert!(
+        reviewer_prompt.contains("CREATE second.txt"),
+        "{reviewer_prompt}"
+    );
+    assert!(
+        reviewer_prompt.contains("- T1.1: create first.txt"),
+        "the group plan should reach the group review: {reviewer_prompt}"
+    );
+    assert!(
+        reviewer_prompt.contains("- T1.2: create second.txt"),
+        "{reviewer_prompt}"
+    );
+}
+
+/// T11.3: in a multi-agent group review, every member reviewer and the
+/// orchestrator get the group scope (SPEC section 10).
+#[tokio::test]
+async fn multi_agent_group_review_members_get_the_group_scope() {
+    let tasks = "- [ ] T1.1: add the first file\n- [ ] T1.2: add the second file\n";
+    let fixture = Fixture::new(tasks);
+    let claude = MockProvider::per_session(vec![
+        builder_with_claims("first.txt", "first\n", "none"),
+        builder_with_claims("second.txt", "second\n", "none"),
+        review_pass(),
+        review_pass(),
+    ]);
+    let codex = MockProvider::per_session(vec![review_pass()]);
+    let engine = fixture.engine_multi_agent_review(claude.clone(), codex.clone(), false);
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    let events = collect_until(&mut attachment.events, is_phase_startup).await;
+
+    assert!(events.iter().all(|e| !matches!(
+        e,
+        EngineEvent::TaskFinished {
+            outcome: TaskOutcome::Failed | TaskOutcome::Cancelled,
+            ..
+        }
+    )));
+
+    // T1.1's review is deferred; T1.2's group review runs both members and
+    // then the orchestrator on the claude mock.
+    let claude_sessions = claude.sessions();
+    let codex_sessions = codex.sessions();
+    assert_eq!(claude_sessions.len(), 4, "{claude_sessions:#?}");
+    assert_eq!(codex_sessions.len(), 1, "{codex_sessions:#?}");
+
+    // Both member prompts carry the group scope: every covered task with
+    // its claims.
+    for prompt in [&claude_sessions[2].prompt, &codex_sessions[0].prompt] {
+        assert!(prompt.contains("covers the whole group"), "{prompt}");
+        assert!(prompt.contains("Task T1.1: add the first file"), "{prompt}");
+        assert!(
+            prompt.contains("Task T1.2: add the second file"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("CREATE first.txt"), "{prompt}");
+        assert!(prompt.contains("CREATE second.txt"), "{prompt}");
+    }
+    // The orchestrator prompt carries it too.
+    let orchestrator_prompt = &claude_sessions[3].prompt;
+    assert!(
+        orchestrator_prompt.contains("covers the whole group"),
+        "{orchestrator_prompt}"
+    );
+    assert!(
+        orchestrator_prompt.contains("Task T1.1: add the first file"),
+        "{orchestrator_prompt}"
+    );
+}
+
+// ============================================================================
+// Groupwise plan integration tests (T3.3)
+// ============================================================================
+
+/// One plan per group: with groupwise plan enabled, tasks T1.1, T1.2, T2.1
+/// share the same plan for group 1, and T2.1 has its own plan for group 2.
+#[tokio::test]
+async fn groupwise_plan_one_plan_per_group() {
+    let tasks = "- [ ] T1.1: add the first file\n- [ ] T1.2: add the second file\n- [ ] T2.1: add the third file\n";
+    let fixture = Fixture::new(tasks);
+    let provider = MockProvider::per_session(vec![
+        // Group 1 plan session
+        planner_group(vec![
+            ("T1.1", "add the first file"),
+            ("T1.2", "add the second file"),
+        ]),
+        // T1.1 build
+        builder_with_claims("first.txt", "first\n", "none"),
+        // T1.2 build (group plan reused)
+        builder_with_claims_group_vec(),
+        // Group 2 plan session
+        planner_group(vec![("T2.1", "add the third file")]),
+        // T2.1 build
+        builder_with_claims("third.txt", "third\n", "none"),
+    ]);
+    let engine = fixture.engine_groupwise_plan(provider.clone());
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    let events = collect_until(&mut attachment.events, is_phase_startup).await;
+
+    // Every task finished done in one session
+    assert!(events.iter().all(|e| !matches!(
+        e,
+        EngineEvent::TaskFinished {
+            outcome: TaskOutcome::Failed | TaskOutcome::Cancelled,
+            ..
+        }
+    )));
+    let sessions = provider.sessions();
+    let labels: Vec<_> = sessions.iter().map(|s| s.label.as_str()).collect();
+    assert_eq!(labels, ["plan", "T1.1", "T1.2", "plan", "T2.1"]);
+    // The first plan prompt lists T1.1 and T1.2
+    let first_plan_prompt = &sessions[0].prompt;
+    assert!(
+        first_plan_prompt.contains("T1.1: add the first file"),
+        "{first_plan_prompt}"
+    );
+    assert!(
+        first_plan_prompt.contains("T1.2: add the second file"),
+        "{first_plan_prompt}"
+    );
+    // Both group 1 builder prompts carry the plan and their own-task line
+    let first_builder_prompt = &sessions[1].prompt;
+    assert!(
+        first_builder_prompt.contains("Implement only your own task, T1.1"),
+        "{first_builder_prompt}"
+    );
+    let second_builder_prompt = &sessions[2].prompt;
+    assert!(
+        second_builder_prompt.contains("Implement only your own task, T1.2"),
+        "{second_builder_prompt}"
+    );
+    // All three tasks are ticked with the group plan token
+    let file = fixture.tasks_file();
+    assert!(
+        file.contains("- [x] T1.1: [-P.B-] add the first file"),
+        "{file}"
+    );
+    assert!(
+        file.contains("- [x] T1.2: [-P.B-] add the second file"),
+        "{file}"
+    );
+    assert!(
+        file.contains("- [x] T2.1: [-P.B-] add the third file"),
+        "{file}"
+    );
+    // There is one group-1-plan artifact
+    let group_plans = md_artifacts(&fixture, "group-1-plan");
+    assert_eq!(group_plans.len(), 1, "expected one group-1-plan artifact");
+    // group-plan-1.json is gone afterwards
+    let group_plan_path = fixture.data.path().join("group-plan-1.json");
+    assert!(
+        !group_plan_path.exists(),
+        "group plan record should be cleared"
+    );
+}
+
+/// Helper: a planner session for groupwise planning. Emits one `<id>: ...` entry
+/// per task under both required headings, so the plan passes the ID gate (T11.6).
+fn planner_group(tasks: Vec<(&str, &str)>) -> Vec<Step> {
+    let file_ops: String = tasks
+        .iter()
+        .map(|(id, desc)| format!("{id}: {desc}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let verification: String = tasks
+        .iter()
+        .map(|(id, _)| format!("{id}: run the checks"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    vec![Step::Event(AgentEvent::Text {
+        text: format!("## File Operations\n{file_ops}\n\n## Verification\n{verification}"),
+    })]
+}
+
+/// Helper: a builder session for groupwise plan (without a plan).
+fn builder_with_claims_group_vec() -> Vec<Step> {
+    vec![Step::WriteFile {
+        path: PathBuf::from("group.txt"),
+        contents: "group\n".into(),
+    }]
+}
+
+/// Reuse after restart, then redo: seed group-plan-1.json covering only T1.1.
+#[tokio::test]
+async fn groupwise_plan_reuse_after_restart_then_redo() {
+    let tasks = "- [ ] T1.1: add the first file\n- [ ] T1.2: add the second file\n";
+    let fixture = Fixture::new(tasks);
+    // Create a saved group plan that only covers T1.1
+    let task_hash = patok_core::task::parse(tasks)[0].description_hash();
+    let group_plan_json = serde_json::json!({
+        "covered": [("T1.1", task_hash)],
+        "text": "## File Operations\nT1.1: create\n\n## Verification\ntest"
+    });
+    let group_plan_path = fixture.data.path().join("group-plan-1.json");
+    std::fs::write(&group_plan_path, group_plan_json.to_string()).unwrap();
+
+    let provider = MockProvider::per_session(vec![
+        // T1.1: reuse the plan, no plan session
+        builder_with_claims("first.txt", "first\n", "none"),
+        // T1.2: plan session for the remaining task
+        planner_group(vec![("T1.2", "add the second file")]),
+        // T1.2 build
+        builder_with_claims("second.txt", "second\n", "none"),
+    ]);
+    let engine = fixture.engine_groupwise_plan(provider.clone());
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    let events = collect_until(&mut attachment.events, is_phase_startup).await;
+
+    assert!(events.iter().all(|e| !matches!(
+        e,
+        EngineEvent::TaskFinished {
+            outcome: TaskOutcome::Failed | TaskOutcome::Cancelled,
+            ..
+        }
+    )));
+    let sessions = provider.sessions();
+    let labels: Vec<_> = sessions.iter().map(|s| s.label.as_str()).collect();
+    assert_eq!(labels, ["T1.1", "plan", "T1.2"]);
+    // The new plan prompt is for T1.2 only
+    let plan_prompt = &sessions[1].prompt;
+    assert!(
+        plan_prompt.contains("T1.2: add the second file"),
+        "{plan_prompt}"
+    );
+    assert!(
+        !plan_prompt.contains("T1.1"),
+        "redo plan should not list T1.1: {plan_prompt}"
+    );
+}
+
+/// Rejected twice: two bad plans give plan, plan, a failed T1.1, no builder session and no record file.
+#[tokio::test]
+async fn groupwise_plan_rejected_twice() {
+    let tasks = "- [ ] T1.1: add the first file\n";
+    let fixture = Fixture::new(tasks);
+    let provider = MockProvider::per_session(vec![
+        // First plan attempt - invalid
+        vec![Step::Event(AgentEvent::Text {
+            text: "Invalid plan".into(),
+        })],
+        // Second plan attempt - invalid
+        vec![Step::Event(AgentEvent::Text {
+            text: "Invalid plan again".into(),
+        })],
+    ]);
+    let engine = fixture.engine_groupwise_plan(provider.clone());
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    let events = collect_until(&mut attachment.events, is_phase_startup).await;
+
+    // T1.1 should fail
+    let failed_tasks: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::TaskFinished {
+                outcome: TaskOutcome::Failed,
+                id,
+                ..
+            } => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(failed_tasks.contains(&"T1.1".to_string()));
+    // No builder session
+    let sessions = provider.sessions();
+    let labels: Vec<_> = sessions.iter().map(|s| s.label.as_str()).collect();
+    assert_eq!(labels, ["plan", "plan"]);
+    // No record file
+    let group_plan_path = fixture.data.path().join("group-plan-1.json");
+    assert!(!group_plan_path.exists());
+}
+
+/// T11.6: a group plan that leaves a task ID out of a required section is
+/// rejected with the missing ID named, retried once, and the fixed plan accepted.
+#[tokio::test]
+async fn groupwise_plan_missing_an_id_is_retried_with_the_id_named() {
+    let tasks = "- [ ] T1.1: add the first file\n- [ ] T1.2: add the second file\n";
+    let fixture = Fixture::new(tasks);
+    let provider = MockProvider::per_session(vec![
+        // First plan attempt: T1.2 has no Verification entry
+        vec![Step::Event(AgentEvent::Text {
+            text: "## File Operations\nT1.1: create first.txt\nT1.2: create second.txt\n\n## Verification\nT1.1: run the checks".into(),
+        })],
+        // The retry: a plan covering both IDs in both sections
+        planner_group(vec![
+            ("T1.1", "add the first file"),
+            ("T1.2", "add the second file"),
+        ]),
+        // T1.1 build
+        builder_with_claims("first.txt", "first\n", "none"),
+        // T1.2 build (group plan reused)
+        builder_with_claims_group_vec(),
+    ]);
+    let engine = fixture.engine_groupwise_plan(provider.clone());
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    let events = collect_until(&mut attachment.events, is_phase_startup).await;
+
+    assert!(events.iter().all(|e| !matches!(
+        e,
+        EngineEvent::TaskFinished {
+            outcome: TaskOutcome::Failed | TaskOutcome::Cancelled,
+            ..
+        }
+    )));
+    let sessions = provider.sessions();
+    let labels: Vec<_> = sessions.iter().map(|s| s.label.as_str()).collect();
+    assert_eq!(labels, ["plan", "plan", "T1.1", "T1.2"]);
+    // The retry prompt names the missing ID in the rejection reason
+    let retry_prompt = &sessions[1].prompt;
+    assert!(
+        retry_prompt.contains("the Verification section has no entry starting with: T1.2"),
+        "{retry_prompt}"
+    );
+}
+
+/// With groupwise research and groupwise plan both enabled.
+#[tokio::test]
+async fn groupwise_plan_with_groupwise_research() {
+    let tasks = "- [ ] T1.1: add the first file\n- [ ] T1.2: add the second file\n";
+    let fixture = Fixture::new(tasks);
+    let provider = MockProvider::per_session(vec![
+        // Group 1 research session
+        vec![Step::Event(AgentEvent::Text {
+            text: "Research report for group 1".into(),
+        })],
+        // Group 1 plan session
+        planner_group(vec![
+            ("T1.1", "add the first file"),
+            ("T1.2", "add the second file"),
+        ]),
+        // T1.1 build
+        builder_with_claims("first.txt", "first\n", "none"),
+        // T1.2 build (group plan reused)
+        builder_with_claims_group_vec(),
+    ]);
+    let recorded = provider.clone();
+    let engine = {
+        std::fs::create_dir_all(fixture.user_config().parent().unwrap()).unwrap();
+        std::fs::write(
+            fixture.user_config(),
+            "[daemon]\nplan_enabled = true\ngroupwise_plan = true\ngroupwise_research = true\nskip_research_for_simple = false\nrun_mode = \"sprint\"\nreview_in_loop = false\npause_between_tasks_secs = 0\npause_between_agents_secs = 0\npause_between_cycles_secs = 0\n",
+        )
+        .unwrap();
+        let config = fixture.config_review();
+        let provider = Arc::new(provider);
+        Engine::configured_with_env(config, &patok_config::DaemonEnv::default(), move |_kind| {
+            Ok(provider.clone())
+        })
+    };
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    let events = collect_until(&mut attachment.events, is_phase_startup).await;
+
+    assert!(events.iter().all(|e| !matches!(
+        e,
+        EngineEvent::TaskFinished {
+            outcome: TaskOutcome::Failed | TaskOutcome::Cancelled,
+            ..
+        }
+    )));
+    let sessions = recorded.sessions();
+    let labels: Vec<_> = sessions.iter().map(|s| s.label.as_str()).collect();
+    assert_eq!(labels, ["research", "plan", "T1.1", "T1.2"]);
+    // The plan prompt contains the report but not "Your task is only"
+    let plan_prompt = &sessions[1].prompt;
+    assert!(
+        plan_prompt.contains("Research report for group 1"),
+        "{plan_prompt}"
+    );
+    assert!(
+        !plan_prompt.contains("Your task is only"),
+        "group plan should not have task-only prefix: {plan_prompt}"
     );
 }
 
@@ -4899,7 +5953,10 @@ async fn a_restart_after_a_failed_review_of_a_groups_last_task_passes_the_rerun_
         builder_with_claims("third.txt", "third\n", "none"),
         review_pass(),
     ]);
-    let engine = fixture.engine_configured(provider.clone(), "skip_review_for_simple = false\n");
+    let engine = fixture.engine_configured(
+        provider.clone(),
+        "skip_review_for_simple = false\nreview_fix_rounds = 0\n",
+    );
     let mut attachment = engine.attach().unwrap();
 
     engine.start_build().unwrap();
@@ -4980,7 +6037,10 @@ async fn a_restart_after_a_failed_review_of_a_single_task_group_passes_the_rerun
         builder_with_claims("greeting.txt", "hello\n", "none"),
         review_pass(),
     ]);
-    let engine = fixture.engine_configured(provider.clone(), "skip_review_for_simple = false\n");
+    let engine = fixture.engine_configured(
+        provider.clone(),
+        "skip_review_for_simple = false\nreview_fix_rounds = 0\n",
+    );
     let mut attachment = engine.attach().unwrap();
 
     engine.start_build().unwrap();
@@ -5057,7 +6117,10 @@ async fn an_interrupted_group_resumes_from_the_open_group_record_after_a_restart
         builder_with_claims("third.txt", "third\n", "none"),
         review_pass(),
     ]);
-    let engine = fixture.engine_configured(provider.clone(), "skip_review_for_simple = false\n");
+    let engine = fixture.engine_configured(
+        provider.clone(),
+        "skip_review_for_simple = false\nreview_fix_rounds = 0\n",
+    );
     let mut attachment = engine.attach().unwrap();
 
     engine.start_build().unwrap();
@@ -5087,7 +6150,10 @@ async fn an_interrupted_group_resumes_from_the_open_group_record_after_a_restart
 
     // The restart (what the TUI's Enter and a fresh headless run do): a
     // fresh engine over the same fixture and provider.
-    let engine = fixture.engine_configured(provider.clone(), "skip_review_for_simple = false\n");
+    let engine = fixture.engine_configured(
+        provider.clone(),
+        "skip_review_for_simple = false\nreview_fix_rounds = 0\n",
+    );
     let mut attachment = engine.attach().unwrap();
     engine.start_build().unwrap();
     let events = collect_until(&mut attachment.events, is_phase_startup).await;
@@ -5143,7 +6209,10 @@ async fn a_moved_head_starts_a_fresh_group_from_the_open_group_record() {
         builder_with_claims("second.txt", "second v2\n", "none"),
         review_pass(),
     ]);
-    let engine = fixture.engine_configured(provider.clone(), "skip_review_for_simple = false\n");
+    let engine = fixture.engine_configured(
+        provider.clone(),
+        "skip_review_for_simple = false\nreview_fix_rounds = 0\n",
+    );
     let mut attachment = engine.attach().unwrap();
 
     engine.start_build().unwrap();
@@ -5158,7 +6227,10 @@ async fn a_moved_head_starts_a_fresh_group_from_the_open_group_record() {
     fixture.git(&["add", "-A"]);
     fixture.git(&["commit", "-q", "-m", "external"]);
 
-    let engine = fixture.engine_configured(provider.clone(), "skip_review_for_simple = false\n");
+    let engine = fixture.engine_configured(
+        provider.clone(),
+        "skip_review_for_simple = false\nreview_fix_rounds = 0\n",
+    );
     let mut attachment = engine.attach().unwrap();
     engine.start_build().unwrap();
     let events = collect_until(&mut attachment.events, is_phase_startup).await;
@@ -5261,7 +6333,10 @@ async fn a_reused_task_id_with_a_different_description_starts_a_fresh_group() {
         builder_with_claims("renamed.txt", "renamed\n", "none"),
         review_pass(),
     ]);
-    let engine = fixture.engine_configured(provider.clone(), "skip_review_for_simple = false\n");
+    let engine = fixture.engine_configured(
+        provider.clone(),
+        "skip_review_for_simple = false\nreview_fix_rounds = 0\n",
+    );
     let mut attachment = engine.attach().unwrap();
 
     engine.start_build().unwrap();
@@ -5279,7 +6354,10 @@ async fn a_reused_task_id_with_a_different_description_starts_a_fresh_group() {
     );
     std::fs::write(fixture.path().join(TASK_FILE), reworded).unwrap();
 
-    let engine = fixture.engine_configured(provider.clone(), "skip_review_for_simple = false\n");
+    let engine = fixture.engine_configured(
+        provider.clone(),
+        "skip_review_for_simple = false\nreview_fix_rounds = 0\n",
+    );
     let mut attachment = engine.attach().unwrap();
     engine.start_build().unwrap();
     let events = collect_until(&mut attachment.events, is_phase_startup).await;
@@ -5314,7 +6392,7 @@ async fn a_multipass_review_reviews_each_file_then_integrates() {
     let per_file = |file: &str| {
         vec![Step::Event(AgentEvent::Result {
             text: format!(
-                "Verdict: FAIL\n\n{{\"high\": [{{\"file\": \"{file}\", \"issue\": \"a leak\", \"fixed\": false, \"confidence\": 0.9}}], \"medium\": [], \"low\": []}}\n"
+                "Verdict: FAIL\n\n{{\"high\": [], \"medium\": [], \"low\": [{{\"file\": \"{file}\", \"issue\": \"a leak\", \"confidence\": 0.9}}]}}\n"
             ),
         })]
     };
@@ -5352,7 +6430,8 @@ async fn a_multipass_review_reviews_each_file_then_integrates() {
                 .prompt
                 .contains(&format!("exactly this one: {file}"))
         );
-        assert!(session.prompt.contains("report-only"));
+        assert!(session.prompt.contains("You are read-only"));
+        assert!(session.read_only);
     }
     let integration = &sessions[4].prompt;
     assert!(integration.contains("cross-file issues"));
@@ -5365,6 +6444,220 @@ async fn a_multipass_review_reviews_each_file_then_integrates() {
             ..
         }
     )));
+}
+
+// ---- Review findings become R tasks (SPEC section 5) ----
+
+/// A reviewer script reporting one finding of `severity`.
+fn review_finding(severity: &str, issue: &str) -> Vec<Step> {
+    vec![Step::Event(AgentEvent::Result {
+        text: format!(
+            "Verdict: FAIL\n\n{{\"{severity}\": [{{\"file\": \"greeting.txt\", \"line\": 1, \"issue\": \"{issue}\", \"confidence\": 0.9}}]}}\n"
+        ),
+    })]
+}
+
+async fn run_build(fixture: &Fixture, provider: &MockProvider, config: &str) -> Vec<EngineEvent> {
+    let engine = fixture.engine_configured(provider.clone(), config);
+    let mut attachment = engine.attach().unwrap();
+    engine.start_build().unwrap();
+    collect_until(&mut attachment.events, is_phase_startup).await
+}
+
+fn session_labels(provider: &MockProvider) -> Vec<String> {
+    provider.sessions().into_iter().map(|s| s.label).collect()
+}
+
+#[tokio::test]
+async fn a_qualifying_finding_becomes_an_r_task_and_the_group_is_pushed_after_it() {
+    let fixture =
+        Fixture::new("- [ ] T1.1: add the greeting file\n- [ ] T2.1: add the other file\n");
+    let bare = fixture.add_bare_remote("origin");
+    let provider = MockProvider::per_session(vec![
+        builder_with_claims("greeting.txt", "hello\n", "none"),
+        review_finding("high", "the greeting is wrong"),
+        research_steps("notes"),
+        builder_with_claims("greeting.txt", "hi\n", "none"),
+        review_pass(),
+        builder_with_claims("other.txt", "other\n", "none"),
+        review_pass(),
+    ]);
+    let events = run_build(
+        &fixture,
+        &provider,
+        "skip_review_for_simple = false\nauto_push_enabled = true\n",
+    )
+    .await;
+
+    assert_eq!(
+        session_labels(&provider),
+        [
+            "T1.1", "review", "research", "R1.2", "review", "T2.1", "review"
+        ]
+    );
+    let file = fixture.tasks_file();
+    assert!(
+        file.contains(
+            "- [x] T1.1: [--.BR] add the greeting file\n- [x] R1.2: [R-.BR] Fix review finding: the greeting is wrong (greeting.txt:1, high)\n- [x] T2.1:"
+        ),
+        "{file}"
+    );
+    // The commit of the reviewed task carries the R line.
+    let first = fixture.git(&["log", "--format=%H", "--grep=add the greeting file"]);
+    let committed = fixture.git(&["show", &format!("{}:{TASK_FILE}", first.trim())]);
+    assert!(
+        committed.contains("- [ ] R1.2: Fix review finding"),
+        "{committed}"
+    );
+    assert!(
+        notices(&events)
+            .iter()
+            .any(|(_, text)| text == "Review of T1.1 added R1.2."),
+        "{:?}",
+        notices(&events)
+    );
+    // One push for each group, none for the review that added tasks.
+    assert_eq!(
+        push_notices(&events).len(),
+        2,
+        "{:?}",
+        push_notices(&events)
+    );
+    assert!(Fixture::remote_head(bare.path()).is_some());
+    assert!(!fixture.data.path().join("group-fix-1.json").exists());
+}
+
+#[tokio::test]
+async fn used_up_fix_rounds_fail_the_review_also_after_a_restart() {
+    let fixture = Fixture::new("- [ ] T1.1: add the greeting file\n");
+    // The same finding survives the fix: it must not count as already covered
+    // by the R task under review.
+    let provider = MockProvider::per_session(vec![
+        builder_with_claims("greeting.txt", "hello\n", "none"),
+        review_finding("high", "the greeting is wrong"),
+        research_steps("notes"),
+        builder_with_claims("greeting.txt", "hi\n", "none"),
+        review_finding("high", "the greeting is wrong"),
+        research_steps("notes"),
+        builder_with_claims("greeting.txt", "hey\n", "none"),
+        review_finding("high", "the greeting is wrong"),
+    ]);
+    let config = "skip_review_for_simple = false\nreview_fix_rounds = 1\n";
+    let engine = fixture.engine_configured(provider.clone(), config);
+    let mut attachment = engine.attach().unwrap();
+    for _ in 0..2 {
+        engine.start_build().unwrap();
+        let events = collect_until(&mut attachment.events, is_phase_startup).await;
+        assert!(events.iter().any(|e| matches!(
+            e,
+            EngineEvent::TaskFinished {
+                id,
+                outcome: TaskOutcome::Failed,
+                ..
+            } if id == "R1.2"
+        )));
+        let file = fixture.tasks_file();
+        assert!(file.contains("- [ ] R1.2:"), "{file}");
+        assert!(!file.contains("R1.3"), "{file}");
+    }
+    assert_eq!(
+        session_labels(&provider),
+        [
+            "T1.1", "review", "research", "R1.2", "review", "research", "R1.2", "review"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn without_groupwise_review_r_tasks_still_join_the_end_of_the_group() {
+    let fixture =
+        Fixture::new("- [ ] T1.1: add the greeting file\n- [ ] T1.2: add the second file\n");
+    let bare = fixture.add_bare_remote("origin");
+    let provider = MockProvider::per_session(vec![
+        builder_with_claims("greeting.txt", "hello\n", "none"),
+        review_finding("medium", "the greeting is wrong"),
+        builder_with_claims("second.txt", "second\n", "none"),
+        review_pass(),
+        research_steps("notes"),
+        builder_with_claims("greeting.txt", "hi\n", "none"),
+        review_pass(),
+    ]);
+    let events = run_build(
+        &fixture,
+        &provider,
+        "skip_review_for_simple = false\ngroupwise_review = false\nauto_push_enabled = true\n",
+    )
+    .await;
+
+    assert_eq!(
+        session_labels(&provider),
+        [
+            "T1.1", "review", "T1.2", "review", "research", "R1.3", "review"
+        ]
+    );
+    assert_eq!(
+        push_notices(&events).len(),
+        1,
+        "{:?}",
+        push_notices(&events)
+    );
+    assert!(Fixture::remote_head(bare.path()).is_some());
+}
+
+#[tokio::test]
+async fn the_severity_setting_decides_whether_a_low_finding_becomes_a_task() {
+    for (config, expected) in [
+        ("skip_review_for_simple = false\n", false),
+        (
+            "skip_review_for_simple = false\nreview_task_severity = \"low\"\n",
+            true,
+        ),
+    ] {
+        let fixture = Fixture::new("- [ ] T1.1: add the greeting file\n");
+        let provider = MockProvider::per_session(vec![
+            builder_with_claims("greeting.txt", "hello\n", "none"),
+            review_finding("low", "the greeting is terse"),
+            research_steps("notes"),
+            builder_with_claims("greeting.txt", "hello there\n", "none"),
+            review_pass(),
+        ]);
+        run_build(&fixture, &provider, config).await;
+        let file = fixture.tasks_file();
+        assert_eq!(file.contains("R1.2"), expected, "{file}");
+        assert!(file.contains("- [x] T1.1:"), "{file}");
+    }
+}
+
+#[tokio::test]
+async fn a_multipass_per_file_finding_becomes_an_r_task() {
+    let fixture = Fixture::new("- [ ] T1.1: add the greeting file\n");
+    std::fs::write(fixture.path().join("b.txt"), "b\n").unwrap();
+    let provider = MockProvider::per_session(vec![
+        builder_with_claims("a.txt", "a\n", "none"),
+        review_finding("high", "a leak"),
+        review_pass(),
+        // The integration pass finds nothing of its own.
+        review_pass(),
+        research_steps("notes"),
+        builder_with_claims("a.txt", "fixed\n", "none"),
+        review_pass(),
+        review_pass(),
+        review_pass(),
+    ]);
+    run_build(
+        &fixture,
+        &provider,
+        "skip_review_for_simple = false\nreview_multipass_threshold = 1\n",
+    )
+    .await;
+
+    let file = fixture.tasks_file();
+    assert!(
+        file.contains("R1.2: [R-.BR] Fix review finding: a leak (greeting.txt:1, high)"),
+        "{file}"
+    );
+    let reviews = md_artifacts(&fixture, "T1.1-review");
+    assert!(reviews[0].1.contains("## Per-file findings"), "{reviews:?}");
 }
 
 // ---- Task injection while the engine is busy (T77.1) ----
@@ -5905,12 +7198,12 @@ async fn history_lifecycle_markers_create_session_and_task_dirs() {
     assert!(add.join("events.jsonl").exists());
 }
 
-/// T186.1: a batch spanning two sessions writes its review into the last task dir.
+/// T186.1: a group spanning two sessions writes its review into the last task dir.
 /// Session 1: T1.1 and T1.2 run, both reviews fail so the record survives.
 /// Session 2: T1.2 reruns, its review fails, and the review file lands in
-/// the batch's last task dir (the session 2 T1.2 task dir).
+/// the group's last task dir (the session 2 T1.2 task dir).
 #[tokio::test]
-async fn a_batch_spanning_two_sessions_writes_its_review_into_the_last_task_dir() {
+async fn a_group_spanning_two_sessions_writes_its_review_into_the_last_task_dir() {
     let tasks = "- [ ] T1.1: add the first file\n- [ ] T1.2: add the second file\n";
     let fixture = Fixture::new(tasks);
     let provider = MockProvider::per_session(vec![
@@ -5920,7 +7213,10 @@ async fn a_batch_spanning_two_sessions_writes_its_review_into_the_last_task_dir(
         builder_with_claims("second.txt", "second v2\n", "none"),
         review_fail(),
     ]);
-    let engine = fixture.engine_configured(provider.clone(), "skip_review_for_simple = false\n");
+    let engine = fixture.engine_configured(
+        provider.clone(),
+        "skip_review_for_simple = false\nreview_fix_rounds = 0\n",
+    );
     let mut attachment = engine.attach().unwrap();
 
     engine.start_build().unwrap();
@@ -6014,7 +7310,10 @@ async fn a_batch_spanning_two_sessions_writes_its_review_into_the_last_task_dir(
     tokio::time::sleep(Duration::from_millis(1100)).await;
 
     // Session 2: start fresh engine over the same fixture
-    let engine = fixture.engine_configured(provider.clone(), "skip_review_for_simple = false\n");
+    let engine = fixture.engine_configured(
+        provider.clone(),
+        "skip_review_for_simple = false\nreview_fix_rounds = 0\n",
+    );
     let mut attachment = engine.attach().unwrap();
     engine.start_build().unwrap();
     let _events = collect_until(&mut attachment.events, is_phase_startup).await;
@@ -6110,4 +7409,71 @@ async fn a_batch_spanning_two_sessions_writes_its_review_into_the_last_task_dir(
     let sessions = provider.sessions();
     let labels: Vec<_> = sessions.iter().map(|s| s.label.as_str()).collect();
     assert_eq!(labels, ["T1.1", "T1.2", "review", "T1.2", "review"]);
+}
+
+/// T12.1: the `AgentStarted` prompts equal the prompts in
+/// `MockProvider::sessions()`, matched as a multiset, and are non-empty.
+/// A second `attach()` shows the same prompts in `snapshot.recent`.
+#[tokio::test]
+async fn agent_started_prompts_equal_the_sent_prompts() {
+    let fixture = Fixture::new("- [ ] T1.1: add the greeting file\n");
+    let provider = MockProvider::new(vec![
+        Step::Event(AgentEvent::Text {
+            text: "working".into(),
+        }),
+        Step::WriteFile {
+            path: PathBuf::from("greeting.txt"),
+            contents: "hello\n".into(),
+        },
+    ]);
+    let recorded = provider.clone();
+    let engine = fixture.engine(provider);
+    let mut attachment = engine.attach().unwrap();
+
+    engine.start_build().unwrap();
+    let events = collect_until(&mut attachment.events, is_phase_startup).await;
+
+    // Collect the announced prompts from the AgentStarted events.
+    let mut announced: Vec<String> = events
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::AgentStarted { prompt, .. } => Some(prompt.clone()),
+            _ => None,
+        })
+        .collect();
+    // Collect the sent prompts from the mock's session record.
+    let mut sent: Vec<String> = recorded
+        .sessions()
+        .iter()
+        .map(|s| s.prompt.clone())
+        .collect();
+
+    // Every announced prompt is non-empty.
+    assert!(
+        announced.iter().all(|p| !p.is_empty()),
+        "announced prompts must be non-empty: {announced:?}"
+    );
+    // The multisets match: sort both and compare.
+    announced.sort();
+    sent.sort();
+    assert_eq!(announced, sent, "announced prompts must equal sent prompts");
+
+    // A second attach shows the same prompts in snapshot.recent.
+    drop(attachment);
+    let second = engine.attach().unwrap();
+    let replayed: Vec<String> = second
+        .snapshot
+        .recent
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::AgentStarted { prompt, .. } => Some(prompt.clone()),
+            _ => None,
+        })
+        .collect();
+    let mut replayed_sorted = replayed.clone();
+    replayed_sorted.sort();
+    assert_eq!(
+        replayed_sorted, sent,
+        "replayed prompts must equal sent prompts"
+    );
 }

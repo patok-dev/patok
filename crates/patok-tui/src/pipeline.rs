@@ -29,6 +29,21 @@ const MIN_FILL: usize = 3;
 /// not flip between idle and running at the same terminal width.
 const TIMER_RESERVE: usize = 5;
 
+/// Maximum profile name length before truncation: names longer than this
+/// are cut to 9 characters plus `…`.
+const PROFILE_MAX: usize = 10;
+
+/// The profile name as the rail shows it: a name longer than
+/// `PROFILE_MAX` characters keeps its first 9, then `…`.
+fn profile_label(name: &str) -> String {
+    if name.chars().count() <= PROFILE_MAX {
+        return name.to_string();
+    }
+    let mut label: String = name.chars().take(PROFILE_MAX - 1).collect();
+    label.push('…');
+    label
+}
+
 /// One rail tile: the four stage tiles and
 /// the standalone tile DI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,6 +117,8 @@ enum Piece {
     Rule,
     Status,
     Mode,
+    /// The profile name segment.
+    Profile,
     /// The `>` between stage tiles and the gap before the standalone tile.
     Separator,
     Tile(TileId),
@@ -113,6 +130,7 @@ enum Piece {
 struct RailText<'a> {
     status: &'a str,
     mode: &'a str,
+    profile: Option<&'a str>,
     timer: Option<&'a str>,
 }
 
@@ -154,10 +172,11 @@ pub fn tile_style(_id: TileId, status: TileStatus, theme: Theme) -> Style {
 }
 
 /// The rail line as pieces, left to right, at `detail`: the status, the run
-/// mode from `Mode` up, the pipeline, then a rule that absorbs the spare width
+/// mode and profile from `Mode` up, the pipeline, then a rule that absorbs the spare width
 /// and the timer. The rule never gets shorter than [`MIN_FILL`]; the pieces
 /// are wider than `width` when the terminal is too narrow, and the line then
-/// clips at its right edge.
+/// clips at its right edge. The profile name appears after the mode when a non-default
+/// profile is selected, with the same separator.
 fn rail_pieces(
     state: &PipelineState,
     text: &RailText,
@@ -169,6 +188,10 @@ fn rail_pieces(
     if detail >= RailDetail::Mode {
         pieces.push(rule(" ─ "));
         pieces.push((Piece::Mode, text.mode.to_string()));
+        if let Some(profile) = text.profile {
+            pieces.push(rule(" ─ "));
+            pieces.push((Piece::Profile, profile.to_string()));
+        }
     }
     pieces.push(rule(" ─── "));
     for (index, tile) in state.stages.iter().enumerate() {
@@ -226,13 +249,17 @@ fn pick_detail(state: &PipelineState, text: &RailText, width: usize) -> RailDeta
         .unwrap_or(RailDetail::Minimal)
 }
 
-/// The status word and its colour: the engine is running while its loop is
-/// busy — a session phase, a planner or discovery round (either may run on an
-/// idle engine), or a stop still winding down — and stopped otherwise.
+/// The status word and its colour: Stopping while a stop or restart is
+/// winding down -- the engine is still busy, so the word keeps the success
+/// colour -- Running while the engine's loop is busy (a session phase, a
+/// planner or discovery round, either of which may run on an idle engine),
+/// and Stopped otherwise.
 fn rail_status(app: &App) -> (&'static str, Color) {
     let theme = app.theme();
     let run = &app.run;
-    if matches!(run.phase, Phase::Running) || run.planning || run.discovering || run.stopping {
+    if run.stopping {
+        ("Stopping", theme.success)
+    } else if matches!(run.phase, Phase::Running) || run.planning || run.discovering {
         ("Running", theme.success)
     } else {
         ("Stopped", theme.chip_neutral)
@@ -243,9 +270,11 @@ fn rail_status(app: &App) -> (&'static str, Color) {
 fn app_pieces(app: &App, width: u16) -> (RailDetail, Vec<(Piece, String)>) {
     let (status, _) = rail_status(app);
     let timer = app.overall_elapsed().map(format_elapsed);
+    let profile = app.profile.as_deref().map(profile_label);
     let text = RailText {
         status,
         mode: app.run_mode(),
+        profile: profile.as_deref(),
         timer: timer.as_deref(),
     };
     let width = usize::from(width);
@@ -296,7 +325,7 @@ pub fn render_rail(frame: &mut Frame, app: &App, area: Rect) {
             let style = match piece {
                 Piece::Rule => Style::new(),
                 Piece::Status => Style::new().fg(status_colour).add_modifier(Modifier::BOLD),
-                Piece::Mode | Piece::Separator | Piece::Timer => muted,
+                Piece::Mode | Piece::Profile | Piece::Separator | Piece::Timer => muted,
                 Piece::Tile(id) => tile_style(id, tile_status(&app.pipeline, id), theme),
             };
             Span::styled(text, style)
@@ -323,11 +352,13 @@ mod tests {
     const CONTINUOUS: RailText = RailText {
         status: "Running",
         mode: "continuous",
+        profile: None,
         timer: Some("00:00"),
     };
     const SPRINT: RailText = RailText {
         status: "Running",
         mode: "sprint",
+        profile: None,
         timer: Some("00:00"),
     };
 
@@ -439,5 +470,115 @@ mod tests {
             ],
             ["Research", "Plan", "Build", "Review", "Discover"]
         );
+    }
+
+    /// profile_label preserves names up to PROFILE_MAX characters.
+    #[test]
+    fn profile_label_preserves_short_names() {
+        // 10 characters exactly
+        assert_eq!(profile_label("0123456789"), "0123456789");
+        // 9 characters
+        assert_eq!(profile_label("012345678"), "012345678");
+        // 1 character
+        assert_eq!(profile_label("a"), "a");
+    }
+
+    /// profile_label truncates names longer than PROFILE_MAX characters.
+    #[test]
+    fn profile_label_truncates_long_names() {
+        // 11 characters becomes 9 + …
+        assert_eq!(profile_label("0123456789a"), "012345678…");
+        // 12 characters
+        assert_eq!(profile_label("0123456789ab"), "012345678…");
+        // 20 characters
+        assert_eq!(profile_label("0123456789abcdefghij"), "012345678…");
+    }
+
+    /// profile_label counts characters, not bytes, so multi-byte characters are handled correctly.
+    #[test]
+    fn profile_label_counts_chars_not_bytes() {
+        // CJK character takes multiple bytes but counts as one char
+        assert_eq!(profile_label("测试"), "测试");
+        // 11 CJK characters (each counts as 1) - should truncate to first 9 + …
+        // "测试测试测试测试测试测" = 11 chars, first 9 are "测试测试测试测试测"
+        assert_eq!(
+            profile_label("测试测试测试测试测试测"),
+            "测试测试测试测试测…"
+        );
+    }
+
+    /// A named profile draws with the profile segment at Mode detail and above.
+    #[test]
+    fn a_named_profile_draws_at_mode_detail() {
+        let text = RailText {
+            status: "Stopped",
+            mode: "sprint",
+            profile: Some("cheap"),
+            timer: Some("00:00"),
+        };
+        let line = line(&text, RailDetail::Mode, 0);
+        assert!(line.contains("─ Stopped ─ sprint ─ cheap ───"));
+    }
+
+    /// The profile does not appear at Minimal detail.
+    #[test]
+    fn profile_does_not_appear_at_minimal_detail() {
+        let text = RailText {
+            status: "Stopped",
+            mode: "sprint",
+            profile: Some("cheap"),
+            timer: Some("00:00"),
+        };
+        let line = line(&text, RailDetail::Minimal, 0);
+        assert!(!line.contains("cheap"));
+        assert!(!line.contains("profile"));
+    }
+
+    /// The profile segment is included in the natural width calculation.
+    #[test]
+    fn profile_included_in_natural_width() {
+        let text_with_profile = RailText {
+            status: "Running",
+            mode: "sprint",
+            profile: Some("cheap"),
+            timer: Some("00:00"),
+        };
+        let text_without_profile = RailText {
+            status: "Running",
+            mode: "sprint",
+            profile: None,
+            timer: Some("00:00"),
+        };
+        // Natural width with profile should be larger
+        let width_with = line(&text_with_profile, RailDetail::Mode, 0)
+            .chars()
+            .count();
+        let width_without = line(&text_without_profile, RailDetail::Mode, 0)
+            .chars()
+            .count();
+        assert!(width_with > width_without);
+        // The difference should be at least the profile segment length
+        let profile_segment = " ─ cheap";
+        assert!(width_with >= width_without + profile_segment.chars().count());
+    }
+
+    /// A 12-character profile name is truncated to 9 + …
+    #[test]
+    fn twelve_char_profile_is_truncated() {
+        let profile_str = profile_label("twelve-chars");
+        let text = RailText {
+            status: "Stopped",
+            mode: "sprint",
+            profile: Some(&profile_str),
+            timer: Some("00:00"),
+        };
+        let line = line(&text, RailDetail::Mode, 0);
+        assert!(line.contains("twelve-ch…"));
+    }
+
+    /// Profile label with exactly 10 characters is not truncated.
+    #[test]
+    fn ten_char_profile_not_truncated() {
+        assert_eq!(profile_label("1234567890"), "1234567890");
     }
 }

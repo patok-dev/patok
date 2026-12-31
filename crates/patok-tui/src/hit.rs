@@ -99,6 +99,34 @@ pub fn close_button_rect(area: Rect) -> Rect {
     )
 }
 
+/// The terminal modal's minimize button (T13.1): the seven columns of
+/// ` [ ↓ ] ` immediately left of the close button on the title row, drawn
+/// through the shared [`button_line`] beside [`close_button_line`]. The zero
+/// rect when the modal is too narrow to hold both buttons inside its
+/// borders: nothing renders there and no real position ever falls inside a
+/// zero rect, so the click test misses naturally.
+pub fn minimize_button_rect(area: Rect) -> Rect {
+    if area.width < 2 * CLOSE_BUTTON_WIDTH + 2 {
+        return Rect::default();
+    }
+    let close = close_button_rect(area);
+    Rect::new(close.x - CLOSE_BUTTON_WIDTH, area.y, CLOSE_BUTTON_WIDTH, 1)
+}
+
+/// The minimized terminal line's maximize button (T13.1): the five columns
+/// of `[ ↑ ]` at the line's right end -- exactly where the shared collapsed
+/// frame renderer draws its button on lines of ten columns or more --
+/// clamped to the line's left edge on narrower lines so the button survives
+/// there too. The zero rect when the line is under five columns wide or has
+/// no row: nothing renders there and no real position ever falls inside a
+/// zero rect, so the click test misses naturally.
+pub fn maximize_button_rect(line: Rect) -> Rect {
+    if line.width < 5 || line.height == 0 {
+        return Rect::default();
+    }
+    Rect::new(line.right().saturating_sub(7).max(line.x), line.y, 5, 1)
+}
+
 /// Every button's rectangle on a modal's bottom line (T59.1): the buttons
 /// occupy one right-hand zone sized to their total width, laid out right to
 /// left in the order given, so the renderer and the mouse hit-test agree on
@@ -158,6 +186,10 @@ pub(crate) fn footer_button_code(
     match buttons[index].0 {
         "Enter" => Some(KeyCode::Enter),
         "Esc" => Some(KeyCode::Esc),
+        // The task reader's buttons (SPEC section 13, T18.1).
+        "e" => Some(KeyCode::Char('e')),
+        "←" => Some(KeyCode::Left),
+        "→" => Some(KeyCode::Right),
         _ => None,
     }
 }

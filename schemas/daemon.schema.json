@@ -1,216 +1,52 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "DaemonSettings",
-  "description": "The merged, normalized daemon settings. Every field here is read by the engine\nor shell; add a field only together with its consumer.",
-  "type": "object",
-  "properties": {
-    "adaptive_pauses": {
-      "type": "boolean"
-    },
-    "agent_timeout_secs": {
-      "type": "integer",
-      "format": "uint64",
-      "minimum": 0
-    },
-    "auto_push_enabled": {
-      "type": "boolean"
-    },
-    "auto_push_remote": {
-      "type": "string"
-    },
-    "batch_review": {
-      "type": "boolean"
-    },
-    "builder_model": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "builder_provider": {
-      "$ref": "#/$defs/ProviderName"
-    },
-    "confidence_threshold": {
-      "type": "number",
-      "format": "double"
-    },
-    "discovery_cooldown_cap_secs": {
-      "type": "integer",
-      "format": "uint64",
-      "minimum": 0
-    },
-    "discovery_cooldown_secs": {
-      "type": "integer",
-      "format": "uint64",
-      "minimum": 0
-    },
-    "discovery_model": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "discovery_provider": {
-      "$ref": "#/$defs/ProviderName"
-    },
-    "engine_idle_timeout_secs": {
-      "type": "integer",
-      "format": "uint64",
-      "minimum": 0
-    },
-    "history_dir": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "history_retention_days": {
-      "type": "integer",
-      "format": "uint64",
-      "minimum": 0
-    },
-    "history_retention_tasks": {
-      "type": "integer",
-      "format": "uint64",
-      "minimum": 0
-    },
-    "orchestrator_model": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "orchestrator_provider": {
-      "$ref": "#/$defs/ProviderName"
-    },
-    "pause_between_agents_secs": {
-      "type": "integer",
-      "format": "uint64",
-      "minimum": 0
-    },
-    "pause_between_cycles_secs": {
-      "type": "integer",
-      "format": "uint64",
-      "minimum": 0
-    },
-    "pause_between_tasks_secs": {
-      "type": "integer",
-      "format": "uint64",
-      "minimum": 0
-    },
-    "plan_enabled": {
-      "description": "Whether a plan session runs before each builder session (T10.1).",
-      "type": "boolean"
-    },
-    "planner_model": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "planner_provider": {
-      "$ref": "#/$defs/ProviderName"
-    },
-    "research_model": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "research_provider": {
-      "$ref": "#/$defs/ProviderName"
-    },
-    "review_confidence_threshold": {
-      "type": "integer",
-      "format": "uint64",
-      "minimum": 0
-    },
-    "review_in_loop": {
-      "type": "boolean"
-    },
-    "review_multipass_threshold": {
-      "type": "integer",
-      "format": "uint64",
-      "minimum": 0
-    },
-    "reviewer_model": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "reviewer_provider": {
-      "$ref": "#/$defs/ProviderName"
-    },
-    "run_mode": {
-      "$ref": "#/$defs/RunMode"
-    },
-    "skip_research_for_simple": {
-      "description": "Whether a Simple-classified task skips the research stage (T68.1).",
-      "type": "boolean"
-    },
-    "skip_review_for_simple": {
-      "type": "boolean"
-    },
-    "stages": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/Stage"
-      }
-    }
-  },
-  "required": [
-    "research_provider",
-    "planner_provider",
-    "builder_provider",
-    "reviewer_provider",
-    "discovery_provider",
-    "orchestrator_provider",
-    "run_mode",
-    "stages",
-    "skip_research_for_simple",
-    "skip_review_for_simple",
-    "review_confidence_threshold",
-    "batch_review",
-    "review_in_loop",
-    "review_multipass_threshold",
-    "confidence_threshold",
-    "auto_push_enabled",
-    "auto_push_remote",
-    "discovery_cooldown_secs",
-    "discovery_cooldown_cap_secs",
-    "plan_enabled",
-    "agent_timeout_secs",
-    "pause_between_tasks_secs",
-    "pause_between_agents_secs",
-    "pause_between_cycles_secs",
-    "adaptive_pauses",
-    "engine_idle_timeout_secs",
-    "history_retention_tasks",
-    "history_retention_days"
-  ],
   "$defs": {
+    "ExtraAgent": {
+      "description": "One extra agent for a role: a provider and an optional model.\nThe model is `None` for the provider's default; empty string is stored\nas `None` (both mean the same).",
+      "properties": {
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider": {
+          "$ref": "#/$defs/ProviderName"
+        }
+      },
+      "required": [
+        "provider"
+      ],
+      "type": "object"
+    },
     "ProviderName": {
       "description": "A provider name as written in config files:\ntrimmed, case-insensitive, aliases accepted.",
-      "type": "string",
       "enum": [
         "claude",
         "codex",
         "vibe",
         "mistral"
-      ]
+      ],
+      "type": "string"
     },
     "RunMode": {
       "description": "The run mode.",
-      "type": "string",
       "enum": [
         "sprint",
         "continuous"
-      ]
+      ],
+      "type": "string"
+    },
+    "Severity": {
+      "description": "One review finding's severity: the buckets of the reviewer report's\nfindings JSON block, the verdict computation and the multipass merge\nall read the same three spellings -- `high`, `medium` and `low` --\nfrom here. The JSON block's field names are the file format and stay\nstrings; unknown severity keys in a parsed block are dropped as before.",
+      "enum": [
+        "high",
+        "medium",
+        "low"
+      ],
+      "type": "string"
     },
     "Stage": {
       "description": "One pipeline stage: id, label, enabled flag and an optional\nprompt override. A stage absent from the list is treated as disabled by the consumer;\norder is display-only.",
-      "type": "object",
       "properties": {
         "enabled": {
           "type": "boolean"
@@ -232,18 +68,399 @@
         "id",
         "label",
         "enabled"
-      ]
+      ],
+      "type": "object"
     },
     "StageId": {
       "description": "A stage id as written in a `[[daemon.stages]]` entry: the four pipeline\nstage spellings plus `implement`, the build stage's pre-enum spelling.",
-      "type": "string",
       "enum": [
         "research",
         "plan",
         "build",
         "implement",
         "review"
-      ]
+      ],
+      "type": "string"
     }
-  }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The merged, normalized daemon settings. Every field here is read by the engine\nor shell; add a field only together with its consumer.",
+  "properties": {
+    "adaptive_pauses": {
+      "type": "boolean"
+    },
+    "agent_timeout_secs": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "auto_push_enabled": {
+      "type": "boolean"
+    },
+    "auto_push_remote": {
+      "type": "string"
+    },
+    "builder_extra_agents": {
+      "items": {
+        "$ref": "#/$defs/ExtraAgent"
+      },
+      "type": "array"
+    },
+    "builder_model": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "builder_provider": {
+      "$ref": "#/$defs/ProviderName"
+    },
+    "confidence_threshold": {
+      "format": "double",
+      "type": "number"
+    },
+    "discovery_cooldown_cap_secs": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "discovery_cooldown_secs": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "discovery_extra_agents": {
+      "items": {
+        "$ref": "#/$defs/ExtraAgent"
+      },
+      "type": "array"
+    },
+    "discovery_model": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "discovery_provider": {
+      "$ref": "#/$defs/ProviderName"
+    },
+    "engine_idle_timeout_secs": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "groupwise_plan": {
+      "type": "boolean"
+    },
+    "groupwise_research": {
+      "type": "boolean"
+    },
+    "groupwise_review": {
+      "type": "boolean"
+    },
+    "history_dir": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "history_retention_days": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "history_retention_tasks": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "pause_between_agents_secs": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "pause_between_cycles_secs": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "pause_between_tasks_secs": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "plan_enabled": {
+      "description": "Whether a plan session runs before each builder session (T10.1).",
+      "type": "boolean"
+    },
+    "planner_extra_agents": {
+      "items": {
+        "$ref": "#/$defs/ExtraAgent"
+      },
+      "type": "array"
+    },
+    "planner_model": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "planner_provider": {
+      "$ref": "#/$defs/ProviderName"
+    },
+    "profile": {
+      "description": "The selected profile; None is the default profile.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "profiles": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "properties": {
+          "builder_extra_agents": {
+            "items": {
+              "$ref": "#/$defs/ExtraAgent"
+            },
+            "type": "array"
+          },
+          "builder_model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "builder_provider": {
+            "$ref": "#/$defs/ProviderName"
+          },
+          "confidence_threshold": {
+            "format": "double",
+            "type": "number"
+          },
+          "discovery_cooldown_cap_secs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "discovery_cooldown_secs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "discovery_extra_agents": {
+            "items": {
+              "$ref": "#/$defs/ExtraAgent"
+            },
+            "type": "array"
+          },
+          "discovery_model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "discovery_provider": {
+            "$ref": "#/$defs/ProviderName"
+          },
+          "groupwise_plan": {
+            "type": "boolean"
+          },
+          "groupwise_research": {
+            "type": "boolean"
+          },
+          "groupwise_review": {
+            "type": "boolean"
+          },
+          "plan_enabled": {
+            "description": "Whether a plan session runs before each builder session (T10.1).",
+            "type": "boolean"
+          },
+          "planner_extra_agents": {
+            "items": {
+              "$ref": "#/$defs/ExtraAgent"
+            },
+            "type": "array"
+          },
+          "planner_model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "planner_provider": {
+            "$ref": "#/$defs/ProviderName"
+          },
+          "research_extra_agents": {
+            "items": {
+              "$ref": "#/$defs/ExtraAgent"
+            },
+            "type": "array"
+          },
+          "research_model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "research_provider": {
+            "$ref": "#/$defs/ProviderName"
+          },
+          "review_confidence_threshold": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "review_fix_rounds": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "review_in_loop": {
+            "type": "boolean"
+          },
+          "review_multipass_threshold": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "review_task_severity": {
+            "$ref": "#/$defs/Severity"
+          },
+          "reviewer_extra_agents": {
+            "items": {
+              "$ref": "#/$defs/ExtraAgent"
+            },
+            "type": "array"
+          },
+          "reviewer_model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reviewer_provider": {
+            "$ref": "#/$defs/ProviderName"
+          },
+          "skip_research_for_simple": {
+            "description": "Whether a Simple-classified task skips the research stage (T68.1).",
+            "type": "boolean"
+          },
+          "skip_review_for_simple": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "description": "Named profiles that override the top-level settings. Each profile name maps to an object holding every role setting: the per-role model, provider and extra_agents, and the non-agent role settings (skip_research_for_simple, groupwise_research, plan_enabled, groupwise_plan, review_in_loop, skip_review_for_simple, review_confidence_threshold, groupwise_review, review_multipass_threshold, confidence_threshold, review_task_severity, review_fix_rounds, discovery_cooldown_secs, discovery_cooldown_cap_secs). Profile settings are merged with the top-level settings, with profile values taking precedence; an unset key falls back to the top-level value. The 'default' profile name is reserved and ignored.",
+      "type": "object"
+    },
+    "research_extra_agents": {
+      "items": {
+        "$ref": "#/$defs/ExtraAgent"
+      },
+      "type": "array"
+    },
+    "research_model": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "research_provider": {
+      "$ref": "#/$defs/ProviderName"
+    },
+    "review_confidence_threshold": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "review_fix_rounds": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "review_in_loop": {
+      "type": "boolean"
+    },
+    "review_multipass_threshold": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "review_task_severity": {
+      "$ref": "#/$defs/Severity"
+    },
+    "reviewer_extra_agents": {
+      "items": {
+        "$ref": "#/$defs/ExtraAgent"
+      },
+      "type": "array"
+    },
+    "reviewer_model": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "reviewer_provider": {
+      "$ref": "#/$defs/ProviderName"
+    },
+    "run_mode": {
+      "$ref": "#/$defs/RunMode"
+    },
+    "skip_research_for_simple": {
+      "description": "Whether a Simple-classified task skips the research stage (T68.1).",
+      "type": "boolean"
+    },
+    "skip_review_for_simple": {
+      "type": "boolean"
+    },
+    "stages": {
+      "items": {
+        "$ref": "#/$defs/Stage"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "research_provider",
+    "planner_provider",
+    "builder_provider",
+    "reviewer_provider",
+    "discovery_provider",
+    "research_extra_agents",
+    "planner_extra_agents",
+    "builder_extra_agents",
+    "reviewer_extra_agents",
+    "discovery_extra_agents",
+    "run_mode",
+    "stages",
+    "skip_research_for_simple",
+    "skip_review_for_simple",
+    "review_confidence_threshold",
+    "groupwise_research",
+    "groupwise_plan",
+    "groupwise_review",
+    "review_in_loop",
+    "review_multipass_threshold",
+    "confidence_threshold",
+    "review_task_severity",
+    "review_fix_rounds",
+    "auto_push_enabled",
+    "auto_push_remote",
+    "discovery_cooldown_secs",
+    "discovery_cooldown_cap_secs",
+    "plan_enabled",
+    "agent_timeout_secs",
+    "pause_between_tasks_secs",
+    "pause_between_agents_secs",
+    "pause_between_cycles_secs",
+    "adaptive_pauses",
+    "engine_idle_timeout_secs",
+    "history_retention_tasks",
+    "history_retention_days"
+  ],
+  "title": "DaemonSettings",
+  "type": "object"
 }

@@ -55,7 +55,7 @@ pub struct EngineConfig {
     /// The persistent learned-confidence store file (`review-history.json`), stored globally per user.
     pub review_confidence: PathBuf,
     /// The open-group record (`open-group.json`), stored in the project data
-    /// directory: the batch-review group open across restarts.
+    /// directory: the groupwise-review group open across restarts.
     pub open_group: PathBuf,
     /// The user-layer config files (user-global and user-local); the project-local
     /// `patok.config.toml` is always derived from `data_dir`.
@@ -157,6 +157,9 @@ impl Engine {
             settings,
             provider_name: name,
             model: None,
+            overrides: BTreeMap::new(),
+            profiles: vec![],
+            dirty: false,
         };
         Self::build(config, Ok(provider), central, None, DaemonEnv::default())
     }
@@ -199,6 +202,9 @@ impl Engine {
             settings,
             provider_name: name.clone(),
             model,
+            overrides: loaded.overrides,
+            profiles: loaded.profiles.keys().cloned().collect(),
+            dirty: false,
         };
         // An unrecognized provider value refuses runs.
         // The startup resolution is kept for error reporting; every unit of work
@@ -249,6 +255,7 @@ impl Engine {
                     group_number: None,
                     group_base: None,
                     discovery_ran: false,
+                    build_profile: None,
                     model_catalog: BTreeMap::new(),
                     model_cache: None,
                 }),

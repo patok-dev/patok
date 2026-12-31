@@ -15,7 +15,7 @@ use patok_tui::{Action, App, FrameFocus, ShellSettings, Theme, theme_modal_group
 
 use support::{draw, draw_buffer, mouse, press};
 
-const TASKS: &str = "## Phase 1\n- [ ] T1.1: scaffold the workspace\n";
+const TASKS: &str = "## Group 1\n- [ ] T1.1: scaffold the workspace\n";
 
 fn app() -> App {
     // Deterministic colours: no COLORTERM auto-detection in tests.
@@ -688,7 +688,7 @@ fn theme_row_at_maps_positions_onto_rows() {
 fn the_save_path_persists_the_theme_a_fresh_load_resolves() {
     let dir = tempfile::tempdir().unwrap();
     let files = ConfigFiles {
-        user_global: None,
+        user_global: Some(dir.path().join("config.toml")),
         user_local: Some(dir.path().join("config.local.toml")),
     };
     let (mut shell, warnings) = ShellSettings::with_files(files.clone(), dir.path(), None);

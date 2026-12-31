@@ -48,12 +48,34 @@ pub(crate) enum EditFailure {
     Io(io::Error),
 }
 
+/// A run's task-file baseline: `original` is the text the run snapshotted,
+/// `current` the same text rebased by every engine removal accepted since
+/// (see [`file::rebase_removal`]), so the run's post-session check and any
+/// restore account for those removals the way they account for injected
+/// lines.
+struct Baseline {
+    original: String,
+    current: String,
+}
+
+/// The baseline a run's check compares against: the recorded baseline rebased
+/// by accepted removals when the caller's `before` is the text the run
+/// snapshotted, and the caller's `before` otherwise -- a stale or foreign
+/// slot must never redirect a check.
+fn effective_before<'a>(slot: &'a Option<Baseline>, before: &'a str) -> &'a str {
+    match slot {
+        Some(b) if b.original == before => &b.current,
+        _ => before,
+    }
+}
+
 /// The queue, the injected chunks and the UI-added IDs under one guard, held
 /// only for short non-awaiting critical sections.
 struct Shared {
     tasks: Vec<Task>,
     injected: Vec<String>,
     ui_added_ids: Vec<String>,
+    baseline: Option<Baseline>,
 }
 
 pub(crate) struct TaskList {
@@ -73,6 +95,7 @@ impl TaskList {
                 tasks: Vec::new(),
                 injected: Vec::new(),
                 ui_added_ids: Vec::new(),
+                baseline: None,
             }),
         }
     }
@@ -125,6 +148,15 @@ impl TaskList {
             .collect()
     }
 
+    /// The pending tasks in the task file, in file order.
+    pub(crate) fn pending_tasks(&self) -> Vec<Task> {
+        file::load(&self.path)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|t| t.is_pending())
+            .collect()
+    }
+
     /// The file text before an append-style run, created with a header when
     /// missing, read under a try-lock of the file lock so a concurrent update
     /// rejects the run's start instead of waiting. Errors are user-facing
@@ -135,6 +167,12 @@ impl TaskList {
         };
         let before = file::read_or_create(&self.path)
             .map_err(|e| format!("cannot read {}: {e}", self.path.display()))?;
+        // Record the run's baseline in the same lock hold, so an accepted
+        // removal during the run rebases exactly this text.
+        self.shared().baseline = Some(Baseline {
+            original: before.clone(),
+            current: before.clone(),
+        });
         drop(guard);
         Ok(before)
     }
@@ -144,15 +182,24 @@ impl TaskList {
     /// rejecting, and `None` on a read error.
     pub(crate) async fn read_before(&self) -> Option<String> {
         let _guard = self.lock.lock().await;
-        file::read_or_create(&self.path).ok()
+        let before = file::read_or_create(&self.path).ok()?;
+        self.shared().baseline = Some(Baseline {
+            original: before.clone(),
+            current: before.clone(),
+        });
+        Some(before)
     }
 
     /// The whole post-session check of an append-style run, under the file
-    /// lock: the chunks injected since the run started are drained inside the
-    /// same lock hold that reads and validates the file, so an inject cannot
-    /// slip between the drain and the check (T77.1); a rejection restores the
-    /// previous file, keeping the injected lines. Returns the appended IDs;
-    /// recording them as UI-added is the caller's decision.
+    /// lock: the chunks injected since the run started are drained and the
+    /// run's baseline retired inside the same lock hold that reads and
+    /// validates the file, so an inject or an accepted removal cannot slip
+    /// between the drain and the check (T77.1); a rejection restores the
+    /// previous file, keeping the injected lines and omitting tasks removed
+    /// through [`TaskList::remove`] during the run. The baseline the check
+    /// compares against is the run's recorded one, rebased by any such
+    /// removals. Returns the appended IDs; recording them as UI-added is the
+    /// caller's decision.
     pub(crate) async fn check_appended(
         &self,
         before: &str,
@@ -160,7 +207,14 @@ impl TaskList {
         role: AgentRole,
     ) -> Result<Vec<String>, AppendRejection> {
         let _guard = self.lock.lock().await;
-        let injected: Vec<String> = std::mem::take(&mut self.shared().injected);
+        let (injected, before) = {
+            let mut shared = self.shared();
+            let injected = std::mem::take(&mut shared.injected);
+            let effective = effective_before(&shared.baseline, before).to_string();
+            shared.baseline = None;
+            (injected, effective)
+        };
+        let before = before.as_str();
         let verdict = match std::fs::read_to_string(&self.path) {
             Ok(after) => match mode {
                 AppendMode::Tasks => file::validate_append_ignoring(before, &after, &injected),
@@ -216,6 +270,13 @@ impl TaskList {
     /// id is passed down so renumbering leaves the running task alone. It may take the
     /// engine state lock: the only path that takes the file lock under the
     /// state lock, [`TaskList::snapshot_before`], only tries it.
+    ///
+    /// An accepted removal during an append-style run (planner, queue
+    /// creation, discovery) is accounted for in the run's recorded baseline
+    /// and the injected-chunk ledger -- rebased only after the write
+    /// succeeds, so refusals and errors change neither -- and therefore
+    /// survives the run's post-session check and any restore, while the
+    /// agent's own changes to existing lines are still rejected.
     pub(crate) async fn remove(
         &self,
         id: &str,
@@ -226,7 +287,34 @@ impl TaskList {
         if running.as_deref() == Some(id) {
             return Ok(None);
         }
-        file::remove_task(&self.path, id, running.as_deref()).map(Some)
+        let text = match std::fs::read_to_string(&self.path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Ok(Some(RemoveOutcome::NotFound));
+            }
+            other => other?,
+        };
+        let (updated, deleted) = match file::remove_lines(&text, id, running.as_deref()) {
+            Err(outcome) => return Ok(Some(outcome)),
+            Ok(removal) => removal,
+        };
+        atomic_write::write_atomic(&self.path, &updated)?;
+        // Only a written removal exists, so only now do the recorded baseline
+        // and the ledger account for it.
+        let mut shared = self.shared();
+        let (baseline, ledger) = file::rebase_removal(
+            &text,
+            &updated,
+            &deleted,
+            id,
+            running.as_deref(),
+            shared.baseline.as_ref().map(|b| b.current.as_str()),
+            &shared.injected,
+        );
+        if let (Some(slot), Some(rebased)) = (shared.baseline.as_mut(), baseline) {
+            slot.current = rebased;
+        }
+        shared.injected = ledger;
+        Ok(Some(RemoveOutcome::Removed))
     }
 
     /// One locked read-modify-write of the task file for a pending-task edit: `guard` runs inside
@@ -319,6 +407,22 @@ impl TaskList {
         file::write_progress(&self.path, task, token, done)
     }
 
+    /// Writes the R tasks of a review's findings into the reviewed task's group,
+    /// under the file lock, and returns their IDs. A reviewed task whose line is
+    /// not found is an error and writes nothing.
+    pub(crate) async fn add_fix_tasks(
+        &self,
+        reviewed: &Task,
+        descriptions: &[String],
+    ) -> io::Result<Vec<String>> {
+        let _guard = self.lock.lock().await;
+        let text = std::fs::read_to_string(&self.path)?;
+        let (updated, ids) = file::insert_fix_tasks(&text, reviewed, descriptions)
+            .ok_or_else(|| io::Error::other(format!("{} was not found", reviewed.id)))?;
+        atomic_write::write_atomic(&self.path, &updated)?;
+        Ok(ids)
+    }
+
     /// The startup cleanup (T72.1) plus the task file's orphaned temp-file
     /// sweep, both under the file lock. Returns whether the file was
     /// rewritten; the caller then starts the queue over with
@@ -372,6 +476,38 @@ impl TaskList {
     /// Whether `id` was appended through the append-tasks flow this run.
     pub(crate) fn is_ui_added(&self, id: &str) -> bool {
         self.shared().ui_added_ids.iter().any(|i| i == id)
+    }
+
+    /// Discards any changes made to the task file beyond the injected chunks.
+    /// Takes the file lock and clones the injected chunks from shared state.
+    /// Returns true if the file was changed and restored, false if it was already clean.
+    /// Does not drain the injected chunks, because the later `check_appended` still needs them,
+    /// and leaves the run's baseline in place for the same reason; both the comparison and a
+    /// restore use the baseline rebased by any accepted removal, so a removal made while the
+    /// proposers ran is not undone. A hand edit made while the proposers run is reverted too.
+    /// Today's validation rejects and restores it as well, but now this also happens on cancel or failure.
+    pub(crate) async fn discard_changes(&self, before: &str) -> io::Result<bool> {
+        let _guard = self.lock.lock().await;
+        let (injected, before) = {
+            let shared = self.shared();
+            (
+                shared.injected.clone(),
+                effective_before(&shared.baseline, before).to_string(),
+            )
+        };
+        let before = before.as_str();
+
+        let current_text = match std::fs::read_to_string(&self.path) {
+            Ok(text) => text,
+            Err(_) => return Ok(false), // File unreadable, treat as unchanged
+        };
+
+        if file::changed_beyond_injected(before, &current_text, &injected) {
+            file::restore_keeping(&self.path, before, &injected)?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
     }
 }
 
@@ -560,6 +696,211 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             "- [ ] T1.1: a\n- [ ] T1.2: b\n"
+        );
+    }
+
+    /// A task removed through the engine while an append-style run is active
+    /// survives the run's post-session check: the check compares against the
+    /// baseline rebased by the removal, so the round's valid append is kept
+    /// and no false rejection restores the removed line.
+    #[tokio::test]
+    async fn check_appended_accepts_a_removal_during_the_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("TASKS.md");
+        std::fs::write(&path, "# Tasks\n- [ ] T1.1: a\n- [ ] T1.2: b\n").unwrap();
+        let list = TaskList::new(path.clone());
+        let before = list.snapshot_before().unwrap();
+        // The session appends a valid D line.
+        std::fs::write(
+            &path,
+            format!("{}- [ ] D2.1: c\n", std::fs::read_to_string(&path).unwrap()),
+        )
+        .unwrap();
+        // A pending task is removed through the engine mid-run.
+        assert!(matches!(
+            list.remove("T1.2", || None).await.unwrap(),
+            Some(RemoveOutcome::Removed)
+        ));
+        let ids = list
+            .check_appended(&before, AppendMode::Discovery, AgentRole::Discovery)
+            .await
+            .unwrap();
+        assert_eq!(ids, vec!["D2.1".to_string()]);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "# Tasks\n- [ ] T1.1: a\n- [ ] D2.1: c\n"
+        );
+    }
+
+    /// The proposer cleanup path: a removal made while the proposers ran is
+    /// not undone by `discard_changes`, which compares against the rebased
+    /// baseline and so sees a clean file.
+    #[tokio::test]
+    async fn discard_changes_keeps_a_removal_made_during_the_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("TASKS.md");
+        std::fs::write(&path, "# Tasks\n- [ ] T1.1: a\n- [ ] T1.2: b\n").unwrap();
+        let list = TaskList::new(path.clone());
+        let before = list.read_before().await.unwrap();
+        assert!(matches!(
+            list.remove("T1.2", || None).await.unwrap(),
+            Some(RemoveOutcome::Removed)
+        ));
+        // The file changed only by the accepted removal: nothing to discard.
+        assert!(!list.discard_changes(&before).await.unwrap());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "# Tasks\n- [ ] T1.1: a\n"
+        );
+    }
+
+    /// The removed task is the only original task under the last heading and
+    /// the session appended under the same heading: the baseline is taken
+    /// from the live file's removal, so the heading survives and the check
+    /// passes (replaying the removal on the baseline would prune the heading
+    /// and fail the prefix check).
+    #[tokio::test]
+    async fn check_appended_keeps_a_heading_the_removed_task_shared_with_appends() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("TASKS.md");
+        std::fs::write(&path, "# Tasks\n\n## Last\n- [ ] T1.1: a\n").unwrap();
+        let list = TaskList::new(path.clone());
+        let before = list.snapshot_before().unwrap();
+        std::fs::write(&path, format!("{before}- [ ] D2.1: b\n")).unwrap();
+        assert!(matches!(
+            list.remove("T1.1", || None).await.unwrap(),
+            Some(RemoveOutcome::Removed)
+        ));
+        let ids = list
+            .check_appended(&before, AppendMode::Discovery, AgentRole::Discovery)
+            .await
+            .unwrap();
+        assert_eq!(ids, vec!["D2.1".to_string()]);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "# Tasks\n\n## Last\n- [ ] D2.1: b\n"
+        );
+    }
+
+    /// An injected line renumbered by a removal is restored exactly once,
+    /// with its renumbered text, when the run is rejected.
+    #[tokio::test]
+    async fn a_rejected_run_restores_the_renumbered_injected_line_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("TASKS.md");
+        std::fs::write(
+            &path,
+            "# Tasks\n- [ ] T1.1: a\n- [ ] T2.1: b\n- [ ] T3.1: c\n",
+        )
+        .unwrap();
+        let list = TaskList::new(path.clone());
+        let before = list.snapshot_before().unwrap();
+        // The inject lands a T4.1 line and records its chunk.
+        list.inject("injected").await.unwrap();
+        // Removing the only task of group 2 shifts the later groups down,
+        // renumbering the injected line to T3.1.
+        assert!(matches!(
+            list.remove("T2.1", || None).await.unwrap(),
+            Some(RemoveOutcome::Removed)
+        ));
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "# Tasks\n- [ ] T1.1: a\n- [ ] T2.1: c\n- [ ] T3.1: injected\n"
+        );
+        // The session then edits an existing line, forcing a rejection.
+        std::fs::write(
+            &path,
+            "# Tasks\n- [x] T1.1: a\n- [ ] T2.1: c\n- [ ] T3.1: injected\n",
+        )
+        .unwrap();
+        let rejection = list
+            .check_appended(&before, AppendMode::Discovery, AgentRole::Discovery)
+            .await
+            .unwrap_err();
+        assert!(rejection.restored);
+        // The restore writes the rebased baseline and re-appends the chunk
+        // with its renumbered text: the injected line appears exactly once.
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "# Tasks\n- [ ] T1.1: a\n- [ ] T2.1: c\n- [ ] T3.1: injected\n"
+        );
+    }
+
+    /// Removing the injected line itself must not be undone by a later
+    /// rejection's restore, whether the line was injected during the run or
+    /// before the snapshot.
+    #[tokio::test]
+    async fn a_removed_injected_line_is_not_brought_back_by_a_restore() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("TASKS.md");
+
+        // Injected during the run, then removed.
+        std::fs::write(&path, "# Tasks\n- [ ] T1.1: a\n").unwrap();
+        let list = TaskList::new(path.clone());
+        let before = list.snapshot_before().unwrap();
+        list.inject("injected").await.unwrap();
+        assert!(matches!(
+            list.remove("T2.1", || None).await.unwrap(),
+            Some(RemoveOutcome::Removed)
+        ));
+        std::fs::write(&path, "# Tasks\n- [x] T1.1: a\n").unwrap();
+        let rejection = list
+            .check_appended(&before, AppendMode::Discovery, AgentRole::Discovery)
+            .await
+            .unwrap_err();
+        assert!(rejection.restored);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "# Tasks\n- [ ] T1.1: a\n"
+        );
+
+        // Injected before the snapshot, then removed during the run.
+        std::fs::write(&path, "# Tasks\n- [ ] T1.1: a\n").unwrap();
+        let list = TaskList::new(path.clone());
+        list.inject("early").await.unwrap();
+        let before = list.snapshot_before().unwrap();
+        assert!(matches!(
+            list.remove("T2.1", || None).await.unwrap(),
+            Some(RemoveOutcome::Removed)
+        ));
+        std::fs::write(&path, "# Tasks\n- [x] T1.1: a\n").unwrap();
+        let rejection = list
+            .check_appended(&before, AppendMode::Discovery, AgentRole::Discovery)
+            .await
+            .unwrap_err();
+        assert!(rejection.restored);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "# Tasks\n- [ ] T1.1: a\n"
+        );
+    }
+
+    /// With no run snapshotted, a removal still updates the injected-chunk
+    /// ledger, so an inject, then remove, then later rejected round does not
+    /// bring the line back.
+    #[tokio::test]
+    async fn a_removal_without_a_running_round_updates_the_ledger() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("TASKS.md");
+        std::fs::write(&path, "# Tasks\n- [ ] T1.1: a\n").unwrap();
+        let list = TaskList::new(path.clone());
+        // Inject and remove with no append-style run active.
+        list.inject("injected").await.unwrap();
+        assert!(matches!(
+            list.remove("T2.1", || None).await.unwrap(),
+            Some(RemoveOutcome::Removed)
+        ));
+        // A later round snapshots the file without the line and is rejected.
+        let before = list.snapshot_before().unwrap();
+        std::fs::write(&path, "# Tasks\n- [x] T1.1: a\n").unwrap();
+        let rejection = list
+            .check_appended(&before, AppendMode::Discovery, AgentRole::Discovery)
+            .await
+            .unwrap_err();
+        assert!(rejection.restored);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "# Tasks\n- [ ] T1.1: a\n"
         );
     }
 

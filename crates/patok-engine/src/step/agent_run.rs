@@ -6,7 +6,9 @@ use std::time::Instant;
 
 use serde::Serialize;
 
-use patok_core::event::{AgentEvent, AgentRole, EngineEvent, NoticeLevel, SessionOutcome};
+use patok_core::event::{
+    AgentEvent, AgentRole, AgentSlot, EngineEvent, NoticeLevel, SessionOutcome,
+};
 use patok_providers::{ExitKind, Provider, ProviderError, SessionRequest, SessionResult, Tool};
 use tokio::sync::mpsc;
 
@@ -14,7 +16,7 @@ use crate::agents::Agent;
 use crate::context::{Pause, SessionContext};
 
 /// One agent session's prompt bundle: the user prompt, the system prompt, the transcript
-/// label and the tool allowlist.
+/// label, the tool allowlist, and the read-only flag.
 pub(crate) struct AgentPrompt {
     pub(crate) prompt: String,
     pub(crate) system_prompt: &'static str,
@@ -22,6 +24,10 @@ pub(crate) struct AgentPrompt {
     /// The session's tool allowlist, provider-neutral; the provider maps each
     /// entry to its own CLI's tool name(s).
     pub(crate) tools: &'static [Tool],
+    /// Whether the session is read-only (no edits, writes, shell or web tools).
+    pub(crate) read_only: bool,
+    /// The agent's slot in multi-agent execution (None for single agent).
+    pub(crate) slot: Option<AgentSlot>,
 }
 
 impl AgentPrompt {
@@ -32,6 +38,8 @@ impl AgentPrompt {
             system_prompt: agent.system_prompt(),
             label: agent.label(),
             tools: agent.tools(),
+            read_only: agent.read_only(),
+            slot: None,
         }
     }
 }
@@ -88,40 +96,45 @@ pub(crate) enum StageExit {
 /// Runs one agent session on the given provider: its normalised events are streamed
 /// to attached shells and its raw stream is written to the history log. With `capture`,
 /// the normalised events are also collected and returned (the plan stage reads the plan
-/// out of them, T10.1). Returns the session's outcome, the captured events, the
-/// base directory and the sequence number.
+/// out of them, T10.1). Returns the session's outcome, the captured events and the
+/// base directory. The sequence number is passed in as a parameter.
 async fn run_agent_session(
     ctx: &SessionContext,
     provider: &Arc<dyn Provider>,
     model: Option<&str>,
     agent: AgentPrompt,
     capture: bool,
+    seq: u32,
 ) -> (
     Result<SessionResult, ProviderError>,
     Vec<AgentEvent>,
     std::path::PathBuf,
-    u32,
 ) {
     let (events, mut rx) = mpsc::unbounded_channel::<AgentEvent>();
     let emit = ctx.event_sink();
+    let slot = agent.slot;
     let forwarder = tokio::spawn(async move {
         let mut captured = Vec::new();
         while let Some(event) = rx.recv().await {
             if capture {
                 captured.push(event.clone());
             }
-            emit(EngineEvent::Agent { event });
+            emit(EngineEvent::Agent { event, slot });
         }
         captured
     });
 
     let base_dir = ctx.current_task_dir();
-    let seq = ctx.next_sequence_number();
+    let slot_suffix = match agent.slot {
+        Some(AgentSlot::Agent(n)) => format!("-{n}"),
+        Some(AgentSlot::Orchestrator) | None => String::new(),
+    };
     let raw_log_path = base_dir.join(format!(
-        "{:03}-{}-{}-raw.jsonl",
+        "{:03}-{}-{}-raw{}.jsonl",
         seq,
         agent.label,
-        provider.slug()
+        provider.slug(),
+        slot_suffix
     ));
     let session = provider
         .run_session(SessionRequest {
@@ -134,11 +147,12 @@ async fn run_agent_session(
             idle_timeout: ctx.agent_timeout(),
             cancel: ctx.cancel_token().clone(),
             allowed_tools: agent.tools.to_vec(),
+            read_only: agent.read_only,
         })
         .await;
     // The request (and its sender) is gone: let the forwarder flush the tail of the stream.
     let captured = forwarder.await.unwrap_or_default();
-    (session, captured, base_dir, seq)
+    (session, captured, base_dir)
 }
 
 /// Runs one stage session through the shared announce-run-match-exit
@@ -150,11 +164,10 @@ async fn run_agent_session(
 /// reviewer provider -- and one finished line lands
 /// after the agent output and before the stage's own outcome notices
 /// (T42.1). A session that could not start reports the provider's
-/// error, a cancelled one the stage's warning (the reviewer session
-/// stays silent), and a failed one the stage's level and wording.
-/// Returns the stage exit and a result record that the caller must write
-/// with the step's outcome.
-pub(crate) async fn run_stage(
+/// Inner function that runs an agent session with an already-taken start instant and sequence number.
+/// This is used by both the regular run_stage and the multi-agent fanout.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_stage_inner(
     ctx: &SessionContext,
     provider: &Arc<dyn Provider>,
     model: Option<&str>,
@@ -162,19 +175,28 @@ pub(crate) async fn run_stage(
     role: AgentRole,
     agent: AgentPrompt,
     words: StageWords,
+    seq: u32,
 ) -> (StageExit, ResultRecord) {
     let agent_label = agent.label.clone();
-    let start = match start {
+    let slot = agent.slot;
+    let slot_suffix = match slot {
+        Some(AgentSlot::Agent(n)) => format!("-{n}"),
+        Some(AgentSlot::Orchestrator) | None => String::new(),
+    };
+
+    let start_instant = match start {
         StageStart::Announce => {
             ctx.pause(Pause::Agent).await;
-            ctx.announce_agent(role, provider.slug(), model)
+            ctx.announce_agent(role, provider.slug(), model, &agent.prompt, slot)
         }
         StageStart::Announced(start) => start,
     };
-    let (session, events, base_dir, seq) =
-        run_agent_session(ctx, provider, model, agent, words.capture).await;
-    ctx.record_agent(session.as_ref().is_ok_and(|result| result.rate_limited));
-    ctx.finish_agent(role, start, session_outcome(&session));
+
+    let (session, events, base_dir) =
+        run_agent_session(ctx, provider, model, agent, words.capture, seq).await;
+    let rate_limited = session.as_ref().is_ok_and(|result| result.rate_limited);
+    ctx.record_agent(rate_limited);
+    ctx.finish_agent(role, start_instant, session_outcome(&session), slot);
 
     // Build the result record from the session
     let record = match &session {
@@ -182,7 +204,10 @@ pub(crate) async fn run_stage(
             tracing::error!("{}: {error}", words.could_not_start);
             ctx.notice(NoticeLevel::Error, error.to_string());
             ResultRecord {
-                path: base_dir.join(format!("{:03}-{}-result.json", seq, agent_label)),
+                path: base_dir.join(format!(
+                    "{:03}-{}-result{}.json",
+                    seq, agent_label, slot_suffix
+                )),
                 agent: agent_label,
                 provider: provider.slug().to_string(),
                 model: model.map(str::to_string),
@@ -192,7 +217,10 @@ pub(crate) async fn run_stage(
             }
         }
         Ok(result) if result.exit == ExitKind::Completed => ResultRecord {
-            path: base_dir.join(format!("{:03}-{}-result.json", seq, agent_label)),
+            path: base_dir.join(format!(
+                "{:03}-{}-result{}.json",
+                seq, agent_label, slot_suffix
+            )),
             agent: agent_label,
             provider: provider.slug().to_string(),
             model: model.map(str::to_string),
@@ -205,7 +233,10 @@ pub(crate) async fn run_stage(
                 ctx.notice(NoticeLevel::Warning, text.clone());
             }
             ResultRecord {
-                path: base_dir.join(format!("{:03}-{}-result.json", seq, agent_label)),
+                path: base_dir.join(format!(
+                    "{:03}-{}-result{}.json",
+                    seq, agent_label, slot_suffix
+                )),
                 agent: agent_label,
                 provider: provider.slug().to_string(),
                 model: model.map(str::to_string),
@@ -224,7 +255,10 @@ pub(crate) async fn run_stage(
                 format!("{}{reason}{}", words.failure_prefix, words.failure_suffix),
             );
             ResultRecord {
-                path: base_dir.join(format!("{:03}-{}-result.json", seq, agent_label)),
+                path: base_dir.join(format!(
+                    "{:03}-{}-result{}.json",
+                    seq, agent_label, slot_suffix
+                )),
                 agent: agent_label,
                 provider: provider.slug().to_string(),
                 model: model.map(str::to_string),
@@ -243,6 +277,41 @@ pub(crate) async fn run_stage(
     };
 
     (exit, record)
+}
+
+/// error, a cancelled one the stage's warning (the reviewer session
+/// stays silent), and a failed one the stage's level and wording.
+/// Returns the stage exit and a result record that the caller must write
+/// with the step's outcome.
+pub(crate) async fn run_stage(
+    ctx: &SessionContext,
+    provider: &Arc<dyn Provider>,
+    model: Option<&str>,
+    start: StageStart,
+    role: AgentRole,
+    agent: AgentPrompt,
+    words: StageWords,
+) -> (StageExit, ResultRecord) {
+    let slot = agent.slot;
+    let start = match start {
+        StageStart::Announce => {
+            ctx.pause(Pause::Agent).await;
+            ctx.announce_agent(role, provider.slug(), model, &agent.prompt, slot)
+        }
+        StageStart::Announced(start) => start,
+    };
+    let seq = ctx.next_sequence_number();
+    run_stage_inner(
+        ctx,
+        provider,
+        model,
+        StageStart::Announced(start),
+        role,
+        agent,
+        words,
+        seq,
+    )
+    .await
 }
 
 /// The finished line's outcome of one agent session.

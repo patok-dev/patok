@@ -36,9 +36,15 @@ impl App {
     }
 
     /// The add dialog's agent path is idle-only (T5.3): while the engine is busy
-    /// the "Use agent to add" box is forced unchecked and disabled.
+    /// or a stop is pending the "Use agent to add" box is forced unchecked and
+    /// disabled. The stop gate (T27.1) covers the wind-down, when the phase can
+    /// stop reading Running just before the stop completes: the engine's
+    /// `check_start` rejects `SubmitTasks` while any stop is pending, so a
+    /// checked box would produce a rejected submit. `busy_status()` itself is
+    /// unchanged -- Enter reads it too, and a pending soft stop keeps Enter
+    /// inert through the keys guard instead.
     pub(crate) fn agent_available(&self) -> bool {
-        self.busy_status().is_none()
+        self.busy_status().is_none() && !self.run.stopping
     }
 
     /// The checkbox state submit and render act on: the stored choice, forced
@@ -48,9 +54,9 @@ impl App {
     }
 
     /// Opens the add-task dialog in any engine state; a busy engine only
-    /// disables the "Use agent to add" checkbox (T5.3).
+    /// disables the "Use agent to add" checkbox (T5.3). Opening the dialog
+    /// keeps the status message (SPEC section 14, T20.5).
     pub(crate) fn open_dialog(&mut self) -> Action {
-        self.status = None;
         self.dialog.kind = DialogKind::Add;
         if self.modals.push(Modal::Dialog) {
             self.dialog.status = None;
@@ -226,8 +232,12 @@ mod tests {
                 provider: "claude".into(),
                 model: String::new(),
                 settings: BTreeMap::new(),
+                overrides: Default::default(),
+                profiles: vec![],
+                profile: None,
                 pipeline: PipelineState::today(),
                 model_catalog: Vec::new(),
+                soft_stop_pending: false,
                 recent: vec![],
             },
             "0.1.0".into(),

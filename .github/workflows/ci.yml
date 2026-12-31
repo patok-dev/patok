@@ -13,7 +13,7 @@ jobs:
   fmt:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: cargo fmt --all --check
 
   check-and-test:
@@ -25,7 +25,7 @@ jobs:
         os: [ubuntu-latest, macos-latest]
         toolchain: [stable, msrv]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # rust-toolchain.toml pins current stable; the msrv leg overrides it
       # with the rust-version declared in Cargo.toml.
       - name: Read MSRV from Cargo.toml
@@ -53,7 +53,7 @@ jobs:
   install-script:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install shellcheck
         run: sudo apt-get update && sudo apt-get install -y shellcheck
       - run: sh -n install.sh
@@ -71,7 +71,7 @@ jobs:
           - { os: macos-15-intel, target: x86_64-apple-darwin }
           - { os: macos-latest, target: aarch64-apple-darwin }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/cross-build
         with:
           target: ${{ matrix.target }}

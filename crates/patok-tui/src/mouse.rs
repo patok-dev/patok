@@ -5,13 +5,29 @@
 //! modal stack swallows every event first; the modals' own mouse handling
 //! lives in `modal`.
 
-use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use patok_core::event::Phase;
+use patok_core::output::Pane;
+use ratatui::layout::{Position, Rect};
 
-use crate::app::{Action, App};
-use crate::hit::{chip_clicked, frame_at};
+use crate::app::{Action, App, StopButtons};
+use crate::hit::{chip_clicked, frame_at, left_click_in};
 use crate::modal::ModalLayer;
+use crate::selection::{PaneKey, Selection};
 use crate::view::FrameFocus;
+
+/// The scroll target a left click on a frame's scroll bar jumps to (T19.1):
+/// the clicked track row mapped proportionally onto `0..=max_start`, rounded
+/// to the nearest row, so the top row reaches 0 and the bottom row reaches
+/// `max_start`. A one-row track has no travel and changes nothing.
+fn bar_target(position: Position, bar: Rect, max_start: usize) -> Option<usize> {
+    let height = usize::from(bar.height);
+    if height <= 1 {
+        return None;
+    }
+    let row = usize::from(position.y - bar.y);
+    Some((row * max_start + (height - 1) / 2) / (height - 1))
+}
 
 impl App {
     /// Scrolls one frame's content by `delta` visual lines, clamped at both ends by
@@ -25,11 +41,26 @@ impl App {
                     .min(self.layout.max_scroll.get());
             }
             FrameFocus::Tasks => {
-                self.task_scroll = self
-                    .task_scroll
-                    .saturating_add_signed(delta)
-                    .min(self.layout.task_max_scroll.get());
+                // Below the follow view (T19.1) -- where only a scroll bar
+                // click jumps -- the wheel moves one row either way from
+                // there; at or above it the wheel behaves as before,
+                // stopping at the follow view on the way down.
+                let below = self.task_below.min(self.layout.task_below_max.get());
+                if below > 0 {
+                    self.task_below = below
+                        .saturating_add_signed(-delta)
+                        .min(self.layout.task_below_max.get());
+                } else {
+                    self.task_below = 0;
+                    self.task_scroll = self
+                        .task_scroll
+                        .saturating_add_signed(delta)
+                        .min(self.layout.task_max_scroll.get());
+                }
             }
+            // T20.3: the message frame does not scroll -- text that still
+            // does not fit ends in `…`.
+            FrameFocus::Message => {}
         }
     }
 
@@ -47,6 +78,7 @@ impl App {
                 let last = self.run.tasks.len() - 1;
                 self.task_cursor = Some(current.saturating_add_signed(delta).min(last));
                 self.task_scroll = 0;
+                self.task_below = 0;
             }
             None => self.task_cursor = None,
         }
@@ -54,19 +86,97 @@ impl App {
     }
 
     /// Mouse events on the merged view: a click inside one of the two frames
-    /// focuses it; a click on the status bar's interactive chips runs the
-    /// action its key triggers -- the m menu chip opens the m menu (T133.1),
-    /// the idle Enter chip starts the build loop, bootstraps the queue (NeedsQueue)
-    /// or runs a discovery round,
-    /// and the running Esc stop chip opens the stop dialog (T134.1) -- and a
+    /// focuses it, and a left click on a task row selects it -- a click on
+    /// the already selected row of an already focused list opens the task
+    /// reader (SPEC section 13, T18.2) --; a click on the status bar's
+    /// interactive chips runs the action its key triggers -- the m menu chip
+    /// opens the m menu (T133.1), the idle Enter chip starts the build loop,
+    /// bootstraps the queue (NeedsQueue) or runs a discovery round,
+    /// and the running Esc stop chip opens the stop dialog (T134.1) -- and
+    /// while a soft stop is pending or an engine restart is in flight the
+    /// state's buttons join them (SPEC section 14, T20.6): the soft stop's
+    /// Esc resume and q interrupt chips (T27.2 dropped its d detach chip) and
+    /// the restart's d detach chip each run their key through the key path
+    /// -- and a
     /// wheel step scrolls the frame the pointer is over, one line per step,
-    /// without moving the focus. Events outside both frames and open modals
-    /// change nothing. Every open modal handles its own mouse events and
+    /// without moving the focus. A left click on a frame's scroll bar
+    /// (T19.1) -- the bar on its right border column while the content
+    /// overflows -- jumps the view proportionally to the clicked track row,
+    /// again without moving the focus. A minimized interactive session (T13.1)
+    /// shows as one line above the status bar: a left press anywhere on the
+    /// line restores the same session (T26.2), and every other event on the
+    /// line changes nothing. Events outside both frames and open modals change
+    /// nothing. Every open modal handles its own mouse events and
     /// swallows the rest, so nothing underneath reacts while it is open: the
     /// theme picker keeps its row hover and click behaviour (T43.1) and every
     /// modal's bottom-line buttons respond to a click on their rectangle with
-    /// exactly the action their key triggers (T59.1).
+    /// exactly the action their key triggers (T59.1). T20.3: the message frame
+    /// joins the focus cycle -- a click inside it focuses it -- and the wheel
+    /// over it scrolls nothing. T23.1: a left press and drag inside the agent
+    /// output text selects it -- the drag highlights the range with the
+    /// theme's selection colours and releasing the button copies the text to
+    /// the clipboard (OSC 52 plus the first available helper tool) with a
+    /// confirming status message. The selection is anchored to the output
+    /// content, so streamed output or auto-follow during the drag does not
+    /// change it; the next click, a tab switch or a terminal resize clears
+    /// the highlight. A click without a drag, the wheel, the scroll bars, the
+    /// tab strip and the open modals behave exactly as before. T23.2: while
+    /// the button is down the rendered layout keeps the pre-press focus, so
+    /// a press that focuses the output frame grows it on the release, not
+    /// under the pointer -- the selection stays relative to the pressed
+    /// text, and a plain click still focuses as today.
     pub fn on_mouse(&mut self, mouse: MouseEvent) -> Action {
+        let action = self.dispatch_mouse(mouse);
+        // T20.3: a click that hides the message ([x]) returns a focused
+        // message frame's focus.
+        self.settle_focus();
+        action
+    }
+
+    /// T23.2: drops the layout hold a press stored on the selection, so the
+    /// next render lays the frames out by the real focus again. Called on
+    /// every button release and bare pointer move -- an Up a modal swallows,
+    /// or one lost on the way, must not leave the layout stuck at the
+    /// pre-press focus -- and on every key press.
+    pub(crate) fn release_layout_hold(&self) {
+        if let Some(selection) = self.selection.borrow_mut().selection.as_mut() {
+            selection.held_focus = None;
+        }
+    }
+
+    /// T23.2: the focus the renderers lay the frames out by. While a drag
+    /// selection holds the button down after a press that focused the output
+    /// frame, this is the pre-press focus (`held_focus`), so the text does
+    /// not move under the pointer mid-drag; otherwise the real focus. The
+    /// screen check drops the hold on a resize, which drops the selection
+    /// anyway. The borrow ends inside the method: `record_view` borrows the
+    /// state mutably later in the same render.
+    pub(crate) fn view_focus(&self) -> FrameFocus {
+        let state = self.selection.borrow();
+        if self.focus == FrameFocus::Output
+            && let Some(selection) = state.selection.as_ref()
+            && selection.screen == self.layout.screen.get()
+            && let Some(held) = selection.held_focus
+        {
+            return held;
+        }
+        self.focus
+    }
+
+    fn dispatch_mouse(&mut self, mouse: MouseEvent) -> Action {
+        // T23.1: any button press drops a stored drag selection -- "clear on
+        // the next click" -- before the modal check, so a click anywhere
+        // clears the highlight.
+        if matches!(mouse.kind, MouseEventKind::Down(_)) {
+            self.selection.borrow_mut().selection = None;
+        }
+        // T23.2: a button release or a bare pointer move drops the layout
+        // hold, before the modal check, so an Up a modal swallows -- or one
+        // lost on the way -- cannot leave the layout stuck at the pre-press
+        // focus.
+        if matches!(mouse.kind, MouseEventKind::Up(_) | MouseEventKind::Moved) {
+            self.release_layout_hold();
+        }
         // Every open modal handles its own mouse events and swallows the
         // rest, so nothing underneath reacts while it is open -- the theme
         // picker keeps its row hover and click behaviour (T43.1) and every
@@ -77,18 +187,41 @@ impl App {
         if let Some(modal) = self.modals.top() {
             return modal.on_mouse(self, mouse);
         }
+        // A minimized session's line (T13.1, T26.2): a left press anywhere on
+        // the line restores the same session, the `[ ↑ ]` button included;
+        // every other event on the line does nothing, since `frame_at`
+        // returns `None` there and the status bar's chips sit on the row
+        // below. The `terminal_minimized` guard keeps a stale rect from a
+        // previous render from matching.
+        if self.terminal_minimized()
+            && self
+                .terminal
+                .as_ref()
+                .is_some_and(|terminal| left_click_in(&mouse, terminal.line.get()))
+        {
+            self.restore_terminal();
+            return Action::None;
+        }
         let position = ratatui::layout::Position::new(mouse.column, mouse.row);
-        let frame = frame_at(
-            position,
-            self.layout.output_area.get(),
-            self.layout.tasks_area.get(),
-        );
+        // T20.3: the message frame joins the hit-test -- a pointer over it
+        // targets the Message frame (a click focuses it, the wheel scrolls
+        // nothing); everywhere else the two frames' shared hit-test decides.
+        // The zero rect a message-less render records contains no position.
+        let frame = if self.layout.message_area.get().contains(position) {
+            Some(FrameFocus::Message)
+        } else {
+            frame_at(
+                position,
+                self.layout.output_area.get(),
+                self.layout.tasks_area.get(),
+            )
+        };
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 if chip_clicked(&mouse, self.layout.menu_chip.get()) {
                     // The m key's open path, verbatim: the chip is its
-                    // mouse alias (T133.1).
-                    self.status = None;
+                    // mouse alias (T133.1). Opening the menu keeps the
+                    // message (SPEC section 14, T20.5), like the key.
                     self.open_menu();
                     Action::None
                 } else if chip_clicked(&mouse, self.layout.enter_chip.get()) {
@@ -107,13 +240,152 @@ impl App {
                     // build, planner or discovery run is active. The guard
                     // mirrors the key arm, which covers these runs too
                     // (T142.1), so the chip stays inert in any other state
-                    // -- the zero rect makes those miss naturally.
-                    self.status = None;
+                    // -- the zero rect makes those miss naturally. Opening
+                    // the dialog keeps the message (T20.5), like the key.
                     self.open_stop();
                     Action::None
+                } else if chip_clicked(&mouse, self.layout.resume_chip.get())
+                    && self.run.stop_buttons == Some(StopButtons::SoftStop)
+                {
+                    // The soft-stop state's Esc resume button (SPEC section
+                    // 14, T20.6): the Esc key's mouse alias -- the click runs
+                    // the key through the key path, so the state change and
+                    // the action match the key exactly. The state guard keeps
+                    // a stale rect inert outside the pending soft stop.
+                    self.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+                } else if chip_clicked(&mouse, self.layout.interrupt_chip.get())
+                    && self.run.stop_buttons == Some(StopButtons::SoftStop)
+                {
+                    // The soft-stop state's q interrupt button (T20.6): the
+                    // second q's mouse alias, run through the key path like
+                    // the resume button.
+                    self.on_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE))
+                } else if chip_clicked(&mouse, self.layout.detach_chip.get())
+                    && self.run.stop_buttons.is_some()
+                {
+                    // The restart state's d detach button (T20.6): the d
+                    // key's mouse alias, run through the key path. The
+                    // pending soft stop no longer shows the button (T27.2),
+                    // so its chip stays the zero rect and the click misses;
+                    // during a restart the event loop is inside
+                    // `restart_with_input`, which hit-tests this same rect
+                    // itself, so this branch serves the restart state's own
+                    // handler and tests.
+                    self.on_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE))
+                } else if left_click_in(&mouse, self.layout.message_close.get()) {
+                    // The message frame's [x] button (SPEC section 14,
+                    // T20.2): a mouse button, not a key binding. It only
+                    // hides the message -- hiding is clearing
+                    // (`status = None`), so no other state changes and the
+                    // next message shows the frame again even with the same
+                    // text. The zero rect a button-less render records
+                    // contains no position, so the click misses naturally.
+                    self.status = None;
+                    Action::None
+                } else if self.layout.output_bar.get().contains(position) {
+                    // A click on the output frame's scroll bar (T19.1) jumps
+                    // the view proportionally to the clicked track row -- the
+                    // top row to the oldest line, the bottom row to the live
+                    // bottom -- without moving the focus, matching the wheel:
+                    // focusing would resize the frame and move the bar from
+                    // under the pointer, shifting the jump target.
+                    let bar = self.layout.output_bar.get();
+                    let max_start = self.layout.max_scroll.get();
+                    if let Some(target) = bar_target(position, bar, max_start) {
+                        self.scroll = max_start - target;
+                    }
+                    Action::None
+                } else if self.layout.task_bar.get().contains(position) {
+                    // The same jump on the task list frame's bar (T19.1):
+                    // above the follow view it scrolls up, below it -- which
+                    // the wheel never reaches -- it scrolls down past it. The
+                    // cursor stays put.
+                    let bar = self.layout.task_bar.get();
+                    let follow = self.layout.task_follow.get();
+                    let max_start = follow + self.layout.task_below_max.get();
+                    if let Some(target) = bar_target(position, bar, max_start) {
+                        self.task_scroll = follow.saturating_sub(target);
+                        self.task_below = target.saturating_sub(follow);
+                    }
+                    Action::None
                 } else {
+                    // T23.1/T23.2: a press inside the output text anchors a
+                    // drag selection and stores the pre-press focus as the
+                    // layout hold, so the focus change below grows the frame
+                    // on the release instead of moving the text under the
+                    // pointer mid-drag. The focus, task and tab code below
+                    // runs unchanged.
+                    {
+                        let mut state = self.selection.borrow_mut();
+                        if state.view.rect.contains(position)
+                            && !state.view.rows.is_empty()
+                            && let Some(anchor) = state.view.hit(position)
+                        {
+                            let pane = state.view.pane;
+                            state.selection = Some(Selection {
+                                anchor,
+                                head: None,
+                                pane,
+                                screen: self.layout.screen.get(),
+                                pointer: (mouse.column, mouse.row),
+                                held_focus: Some(self.focus),
+                            });
+                        }
+                    }
+                    // Read before the focus assignment: a click on the
+                    // already selected row opens the reader only when the
+                    // list was already focused (T18.2).
+                    let was_focused = self.focus == FrameFocus::Tasks;
                     if let Some(frame) = frame {
-                        self.focus = frame;
+                        // T20.3: focus clicks go through `set_focus`, which
+                        // records the return frame when the message frame
+                        // takes the focus.
+                        self.set_focus(frame);
+                    }
+                    // A left click on a task row (SPEC section 13, T18.2).
+                    // The index comes from the layout recorded before the
+                    // click: focusing the list resizes the frames, so the
+                    // clicked task may move on screen after the first click.
+                    let rows = self.layout.task_rows.get();
+                    if rows.contains(position) {
+                        let index =
+                            self.layout.task_offset.get() + usize::from(position.y - rows.y);
+                        // A blank row below the last task only focuses.
+                        if index < self.run.tasks.len() {
+                            if was_focused && self.selected_task_index() == Some(index) {
+                                // A click on the already selected row opens
+                                // the reader on it -- the highlighted default
+                                // row included when no cursor is set.
+                                return self.open_reader();
+                            }
+                            // Select the row without moving the view: the
+                            // follow anchor drops to the clicked row when it
+                            // sits above it (a wheel-scrolled view) and the
+                            // scroll compensates, so the next render shows
+                            // the same rows. `move_task_cursor` would reset
+                            // `task_scroll` and jump the view. After a bar
+                            // click the view can sit below the follow view
+                            // (T19.1), where `follow - offset` would
+                            // underflow; anchoring the follow at the current
+                            // offset keeps the same rows on screen there.
+                            let offset = self.layout.task_offset.get();
+                            let follow = self.layout.task_follow.get().min(index).max(offset);
+                            self.layout.task_follow.set(follow);
+                            self.task_scroll = follow - offset;
+                            self.task_below = 0;
+                            self.task_cursor = Some(index);
+                        }
+                    }
+                    let clicked = self
+                        .layout
+                        .tab_areas
+                        .borrow()
+                        .iter()
+                        .find(|(_, area)| area.contains(position))
+                        .map(|(slot, _)| *slot);
+                    if let (Some(slot), Some(tabs)) = (clicked, &mut self.run.tabs) {
+                        tabs.select(slot);
+                        self.scroll = 0;
                     }
                     Action::None
                 }
@@ -131,14 +403,97 @@ impl App {
                 }
                 Action::None
             }
+            // T23.1: a left drag with a press stored in the output text moves
+            // the selection's head, clamped into the text rect. The modal and
+            // minimized-terminal early returns above stay first, so an open
+            // modal swallows the drag.
+            MouseEventKind::Drag(MouseButton::Left) => {
+                let mut state = self.selection.borrow_mut();
+                let Some(selection) = state.selection.as_ref() else {
+                    return Action::None;
+                };
+                // Cell jitter is not a drag, and new output under a still
+                // pointer must not move the head.
+                if (mouse.column, mouse.row) == selection.pointer {
+                    return Action::None;
+                }
+                let span = state.view.hit(position);
+                if let (Some(span), Some(selection)) = (span, state.selection.as_mut()) {
+                    selection.head = Some(span);
+                    selection.pointer = (mouse.column, mouse.row);
+                }
+                Action::None
+            }
+            // T23.1: releasing the left button completes the selection. A
+            // press that never dragged was a plain click and drops it;
+            // otherwise the text between the anchor and the head is copied
+            // and the highlight stays.
+            MouseEventKind::Up(MouseButton::Left) => {
+                let (range, pane) = {
+                    let mut state = self.selection.borrow_mut();
+                    let Some(selection) = state.selection.as_ref() else {
+                        return Action::None;
+                    };
+                    // Never re-resolve an unchanged position: new output
+                    // under a still pointer must not move the head.
+                    if (mouse.column, mouse.row) != selection.pointer {
+                        let span = state.view.hit(position);
+                        if let (Some(span), Some(selection)) = (span, state.selection.as_mut()) {
+                            selection.head = Some(span);
+                            selection.pointer = (mouse.column, mouse.row);
+                        }
+                    }
+                    let Some(selection) = state.selection.as_ref() else {
+                        return Action::None;
+                    };
+                    (selection.range(), selection.pane)
+                };
+                let Some((from, to)) = range else {
+                    // Pressed but never dragged: a plain click.
+                    self.selection.borrow_mut().selection = None;
+                    return Action::None;
+                };
+                let text = pane_by_key(self, pane)
+                    .map(|pane| crate::selection::extract(pane, from, to))
+                    .unwrap_or_default();
+                if text.trim().is_empty() {
+                    self.selection.borrow_mut().selection = None;
+                    return Action::None;
+                }
+                // The highlight stays; the copy is confirmed in the message
+                // frame, which may replace a pending soft-stop message.
+                let lines = text.lines().count();
+                self.status = Some(format!(
+                    "Copied {lines} line{} to the clipboard.",
+                    if lines == 1 { "" } else { "s" }
+                ));
+                Action::Copy(text)
+            }
             _ => Action::None,
         }
+    }
+}
+
+/// The pane a selection key names (T23.1): the run's own output, or one tab
+/// of the agent tabs group with that id -- `None` when the group or the tab
+/// is gone.
+fn pane_by_key(app: &App, key: PaneKey) -> Option<&Pane> {
+    match key {
+        None => Some(&app.run.output),
+        Some((id, slot)) => app
+            .run
+            .tabs
+            .as_ref()
+            .filter(|group| group.id == id)
+            .and_then(|group| group.tabs.iter().find(|tab| tab.slot == slot))
+            .map(|tab| &tab.pane),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::overlay::scroll_offset;
     use std::collections::BTreeMap;
 
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -161,8 +516,12 @@ mod tests {
                 provider: "claude".into(),
                 model: String::new(),
                 settings: BTreeMap::new(),
+                overrides: Default::default(),
+                profiles: vec![],
+                profile: None,
                 pipeline: PipelineState::today(),
                 model_catalog: Vec::new(),
+                soft_stop_pending: false,
                 recent: vec![],
             },
             "0.1.0".into(),
@@ -183,14 +542,12 @@ mod tests {
         }
     }
 
-    /// An app with the settings overlay open over a recorded 10-row list
-    /// viewport (T136.1); the close and footer rects stay zero, so clicks
-    /// there miss naturally.
+    /// An app with the settings overlay open over a 40-row list viewport
+    /// (T136.1); the close and footer rects stay zero, so clicks there miss naturally.
     fn settings_app() -> (App, Rect) {
-        // No provider readout here: model rows keep the inline editor (T4.4).
         let mut app = app();
         app.open_settings();
-        let list = Rect::new(10, 5, 60, 10);
+        let list = Rect::new(10, 5, 60, 40);
         app.overlay.list.set(list);
         (app, list)
     }
@@ -237,6 +594,7 @@ mod tests {
     fn wheel_steps_scroll_the_list_without_moving_the_selection() {
         let (mut app, list) = settings_app();
         let len = app.overlay.visible().len();
+        let height = usize::from(list.height);
         let over = (list.x + 2, list.y + 2);
 
         // One wheel step moves the offset exactly one row; the selection,
@@ -255,11 +613,11 @@ mod tests {
         for _ in 0..len {
             app.on_mouse(mouse(MouseEventKind::ScrollDown, over.0, over.1));
         }
-        assert_eq!(app.overlay.scroll.get(), len - 10);
+        assert_eq!(app.overlay.scroll.get(), len.saturating_sub(height));
         assert_eq!(app.overlay.focus, 0);
 
         // Scrolling back up clamps at the first row.
-        for _ in 0..(len + 10) {
+        for _ in 0..(len + height) {
             app.on_mouse(mouse(MouseEventKind::ScrollUp, over.0, over.1));
         }
         assert_eq!(app.overlay.scroll.get(), 0);
@@ -269,8 +627,8 @@ mod tests {
     }
 
     /// A left click inside a list row selects it and runs its Enter key
-    /// verbatim: a header folds, a Text row opens the inline editor and a
-    /// Bool row drafts the toggle (T136.1).
+    /// verbatim: a header folds, a Text row opens the inline editor, a Bool
+    /// row drafts the toggle and a role row opens its dialog (T136.1).
     #[test]
     fn a_click_on_a_row_selects_and_runs_its_enter() {
         let (mut app, list) = settings_app();
@@ -286,16 +644,28 @@ mod tests {
 
         // A Text row's click opens the same inline editor Enter opens,
         // prefilled with the row's current value (no readout yet: empty).
-        let model = visible_index(&app, "builder_model");
-        assert_eq!(click_row(&mut app, list, model), Action::None);
-        assert_eq!(app.overlay.focus, model);
+        let text = visible_index(&app, "auto_push_remote");
+        assert_eq!(click_row(&mut app, list, text), Action::None);
+        assert_eq!(app.overlay.focus, text);
         let editor = app
             .overlay
             .editor
             .take()
             .expect("the click opened the editor");
-        assert_eq!(editor.field, "builder_model");
+        assert_eq!(editor.field, "auto_push_remote");
         assert_eq!(editor.buffer, "");
+
+        // A role row's click opens the role's dialog, exactly Enter does.
+        // The click indexes the viewport, so the scrolled-off rows are
+        // subtracted from the visible index first.
+        let role = visible_index(&app, "builder_provider") - app.overlay.scroll.get();
+        assert_eq!(click_row(&mut app, list, role), Action::None);
+        assert_eq!(app.overlay.focus, role);
+        assert!(app.modals.contains(crate::modal::Modal::RoleDialog));
+        assert!(app.overlay.role_dialog.is_some());
+        // Esc pops the dialog again, keeping the (empty) drafts.
+        assert_eq!(press(&mut app, KeyCode::Esc), Action::None);
+        assert!(!app.modals.contains(crate::modal::Modal::RoleDialog));
 
         // A Bool row's click drafts the toggle Enter drafts. The wheel
         // scrolled it into view first, so the click also proves the
@@ -332,7 +702,13 @@ mod tests {
         assert_eq!(app.overlay.visible().len(), crate::overlay::SECTIONS.len());
 
         let before = (app.overlay.focus, app.overlay.scroll.get());
-        assert_eq!(click_row(&mut app, list, 7), Action::None, "a blank row");
+        // The ten headers fill viewport rows 0-9; the first blank row is
+        // SECTIONS.len().
+        assert_eq!(
+            click_row(&mut app, list, crate::overlay::SECTIONS.len()),
+            Action::None,
+            "a blank row"
+        );
         // (0, 1) is outside the list rect and below the footer line the zero
         // rects still derive their phantom buttons on.
         assert_eq!(
@@ -351,33 +727,13 @@ mod tests {
     fn wheel_steps_are_swallowed_while_the_editor_is_open() {
         let (mut app, list) = settings_app();
         // The same Enter path a click on a Text row runs opens the editor.
-        let model = visible_index(&app, "builder_model");
-        click_row(&mut app, list, model);
+        let text = visible_index(&app, "auto_push_remote");
+        click_row(&mut app, list, text);
         assert!(app.overlay.editor.is_some());
         for _ in 0..5 {
             app.on_mouse(mouse(MouseEventKind::ScrollDown, list.x + 2, list.y + 2));
         }
         assert_eq!(app.overlay.scroll.get(), 0, "the editor swallows the wheel");
-    }
-
-    /// A hidden model row (T3.2) leaves the hit-test: the row after the provider
-    /// row is the next row that is shown.
-    #[test]
-    fn hovering_rows_skips_a_hidden_model_row() {
-        let mut app = app();
-        app.settings
-            .insert("builder_provider".into(), SettingValue::Str("vibe".into()));
-        app.open_settings();
-        let list = Rect::new(10, 5, 60, 10);
-        app.overlay.list.set(list);
-        let provider = visible_index(&app, "builder_provider");
-        assert_eq!(visible_index(&app, "reviewer_provider"), provider + 1);
-        app.on_mouse(mouse(
-            MouseEventKind::Moved,
-            list.x + 2,
-            list.y + provider as u16 + 1,
-        ));
-        assert_eq!(app.overlay.focused_row().unwrap().key, "reviewer_provider");
     }
 
     /// A pointer move inside a visible list row moves the selection highlight
@@ -419,16 +775,16 @@ mod tests {
         // inline editor the click opens, prefilled with the row's current
         // value (no readout yet: empty).
         let (mut app, list) = settings_app();
-        let model = visible_index(&app, "builder_model");
+        let text = visible_index(&app, "auto_push_remote");
         assert_eq!(
             app.on_mouse(mouse(
                 MouseEventKind::Moved,
                 list.x + 2,
-                list.y + model as u16
+                list.y + text as u16
             )),
             Action::None
         );
-        assert_eq!(app.overlay.focus, model);
+        assert_eq!(app.overlay.focus, text);
         assert!(
             app.overlay.editor.is_none(),
             "the hover never activates the row"
@@ -439,37 +795,37 @@ mod tests {
             .editor
             .take()
             .expect("Enter on the hovered row opens the editor");
-        assert_eq!(editor.field, "builder_model");
+        assert_eq!(editor.field, "auto_push_remote");
         assert_eq!(editor.buffer, "");
 
         // The click path is untouched by the hover (T136.1): a click on a
         // different row still selects and activates the clicked row, not
         // the hovered one.
         let (mut app, list) = settings_app();
-        let provider = visible_index(&app, "builder_provider");
-        let model = visible_index(&app, "builder_model");
+        let header = visible_index(&app, "run_mode");
+        let text = visible_index(&app, "auto_push_remote");
         assert_eq!(
             app.on_mouse(mouse(
                 MouseEventKind::Moved,
                 list.x + 2,
-                list.y + provider as u16
+                list.y + header as u16
             )),
             Action::None
         );
-        assert_eq!(app.overlay.focus, provider);
+        assert_eq!(app.overlay.focus, header);
         assert!(
             app.overlay.editor.is_none(),
             "the hover never activates the row"
         );
-        let scrolled_model = model.saturating_sub(app.overlay.scroll.get());
-        assert_eq!(click_row(&mut app, list, scrolled_model), Action::None);
-        assert_eq!(app.overlay.focus, model);
+        let scrolled_text = text.saturating_sub(app.overlay.scroll.get());
+        assert_eq!(click_row(&mut app, list, scrolled_text), Action::None);
+        assert_eq!(app.overlay.focus, text);
         let editor = app
             .overlay
             .editor
             .take()
             .expect("the click still opens the editor");
-        assert_eq!(editor.field, "builder_model");
+        assert_eq!(editor.field, "auto_push_remote");
         assert_eq!(editor.buffer, "");
     }
 
@@ -501,9 +857,14 @@ mod tests {
         assert_eq!(app.overlay.focus, 1);
         let before = (app.overlay.focus, app.overlay.scroll.get());
 
-        // A blank viewport row below the last header, the border row above
-        // the recorded list rect, and a point outside the overlay entirely.
-        for (column, row) in [(list.x + 2, list.y + 7), (list.x + 2, list.y - 1), (0, 1)] {
+        // A blank viewport row below the last header (the ten headers fill
+        // rows 0-9), the border row above the recorded list rect, and a point
+        // outside the overlay entirely.
+        for (column, row) in [
+            (list.x + 2, list.y + crate::overlay::SECTIONS.len() as u16),
+            (list.x + 2, list.y - 1),
+            (0, 1),
+        ] {
             assert_eq!(
                 app.on_mouse(mouse(MouseEventKind::Moved, column, row)),
                 Action::None
@@ -522,15 +883,25 @@ mod tests {
     fn hovering_the_edges_of_a_long_list_scrolls_it_like_the_keys() {
         let (mut app, list) = settings_app();
         let len = app.overlay.visible().len();
+        let height = usize::from(list.height);
+        let bottom_row = height - 1; // bottom row index within viewport
 
         // Hovering the bottom viewport row from the top of the list lands
-        // exactly where nine Down presses land: focus 9 with the offset 4.
+        // exactly where `bottom_row` Down presses land. With the scroll margin,
+        // the offset moves to keep the row away from the edge.
         assert_eq!(
-            app.on_mouse(mouse(MouseEventKind::Moved, list.x + 2, list.y + 9)),
+            app.on_mouse(mouse(
+                MouseEventKind::Moved,
+                list.x + 2,
+                list.y + bottom_row as u16
+            )),
             Action::None
         );
-        assert_eq!(app.overlay.focus, 9);
-        assert_eq!(app.overlay.scroll.get(), 4);
+        assert_eq!(app.overlay.focus, bottom_row);
+        // The scroll offset is determined by the margin; with a 40-row viewport
+        // and 49 visible entries, hovering at row 39 gives offset 4.
+        let expected_scroll = scroll_offset(bottom_row, len, usize::from(list.height), 0);
+        assert_eq!(app.overlay.scroll.get(), expected_scroll);
 
         // Keeping the pointer on the bottom row walks the list down: each
         // move lands on the row the follow brought under the pointer, the
@@ -539,19 +910,23 @@ mod tests {
         while app.overlay.focus < len - 1 {
             assert!(app.overlay.editor.is_none());
             assert!(app.overlay.drafts.is_empty());
-            let hovered = app.overlay.scroll.get() + 9;
+            let hovered = app.overlay.scroll.get() + bottom_row;
             assert_eq!(
-                app.on_mouse(mouse(MouseEventKind::Moved, list.x + 2, list.y + 9)),
+                app.on_mouse(mouse(
+                    MouseEventKind::Moved,
+                    list.x + 2,
+                    list.y + bottom_row as u16
+                )),
                 Action::None
             );
             assert_eq!(app.overlay.focus, hovered);
             assert!(app.overlay.focus >= app.overlay.scroll.get());
-            assert!(app.overlay.focus - app.overlay.scroll.get() < 10);
+            assert!(app.overlay.focus - app.overlay.scroll.get() < height);
         }
         assert_eq!(app.overlay.focus, len - 1);
         assert_eq!(
             app.overlay.scroll.get(),
-            len - 10,
+            len.saturating_sub(height),
             "never overshooting the clamp at the last full screen"
         );
 
@@ -565,7 +940,7 @@ mod tests {
             );
             assert_eq!(app.overlay.focus, hovered);
             assert!(app.overlay.focus >= app.overlay.scroll.get());
-            assert!(app.overlay.focus - app.overlay.scroll.get() < 10);
+            assert!(app.overlay.focus - app.overlay.scroll.get() < height);
         }
         assert_eq!(app.overlay.focus, 0);
         assert_eq!(
@@ -580,8 +955,8 @@ mod tests {
     #[test]
     fn hovering_is_swallowed_while_the_editor_is_open() {
         let (mut app, list) = settings_app();
-        let model = visible_index(&app, "builder_model");
-        click_row(&mut app, list, model);
+        let text = visible_index(&app, "auto_push_remote");
+        click_row(&mut app, list, text);
         assert!(app.overlay.editor.is_some());
         for row in 0..10 {
             assert_eq!(
@@ -592,20 +967,20 @@ mod tests {
                 )),
                 Action::None
             );
-            assert_eq!(app.overlay.focus, model);
+            assert_eq!(app.overlay.focus, text);
             assert!(app.overlay.editor.is_some());
         }
 
         // The draft stays drafted; the dialog's own hover behaviour is
         // covered by the T146.1 tests below.
-        for c in "opus".chars() {
+        for c in "origin".chars() {
             assert_eq!(press(&mut app, KeyCode::Char(c)), Action::None);
         }
         assert_eq!(press(&mut app, KeyCode::Enter), Action::None);
         assert!(app.overlay.editor.is_none());
         assert_eq!(
-            app.overlay.drafts.get("builder_model"),
-            Some(&SettingValue::Str("opus".into()))
+            app.overlay.drafts.get("auto_push_remote"),
+            Some(&SettingValue::Str("origin".into()))
         );
     }
 

@@ -75,7 +75,10 @@ async fn attach_build_reattach_and_soft_stop_keeps_the_engine_running() {
 
     let response = client
         .submit_command(CommandRequest {
-            action: Some(command_request::Action::StartBuild(StartBuild {})),
+            action: Some(command_request::Action::StartBuild(StartBuild {
+                sprint: false,
+                profile: None,
+            })),
         })
         .await
         .unwrap()
@@ -115,6 +118,7 @@ async fn attach_build_reattach_and_soft_stop_keeps_the_engine_running() {
                 match EngineEvent::from_payload(&event.payload).unwrap() {
                     EngineEvent::Agent {
                         event: AgentEvent::Text { text },
+                        ..
                     } if text == "hello from the agent" => *saw_agent_text = true,
                     EngineEvent::TaskFinished { id, outcome, .. } => {
                         assert_eq!(
@@ -161,7 +165,8 @@ async fn attach_build_reattach_and_soft_stop_keeps_the_engine_running() {
     assert!(snapshot.recent.iter().any(|e| matches!(
         e,
         EngineEvent::Agent {
-            event: AgentEvent::Text { .. }
+            event: AgentEvent::Text { .. },
+            ..
         }
     )));
 
@@ -179,10 +184,27 @@ async fn attach_build_reattach_and_soft_stop_keeps_the_engine_running() {
     let last = last.unwrap();
     assert_eq!(last.phase, shutdown_update::Phase::Complete as i32);
     assert!(last.message.contains("keeps running"), "{}", last.message);
-    // No shutdown notice reaches the attached shell: the stream stays quiet.
+    // The soft stop announces its start and end to the attached shell
+    // (D22.1): exactly the two soft_stop_changed events arrive, and nothing
+    // else -- no shutdown notice, the stream stays open.
+    for pending in [true, false] {
+        let update = tokio::time::timeout(Duration::from_millis(300), reattached.message())
+            .await
+            .expect("the soft-stop state event arrives")
+            .unwrap()
+            .expect("stream open");
+        let Some(engine_update::Payload::Event(event)) = update.payload else {
+            panic!("a soft stop must not notify the shell beyond its state events: {update:?}");
+        };
+        assert_eq!(event.kind, "soft_stop_changed");
+        assert_eq!(
+            EngineEvent::from_payload(&event.payload).unwrap(),
+            EngineEvent::SoftStopChanged { pending }
+        );
+    }
     if let Ok(update) = tokio::time::timeout(Duration::from_millis(300), reattached.message()).await
     {
-        panic!("a soft stop must not notify the shell: {update:?}");
+        panic!("a soft stop must not notify the shell beyond its state events: {update:?}");
     }
     assert!(
         socket.exists(),
@@ -190,7 +212,10 @@ async fn attach_build_reattach_and_soft_stop_keeps_the_engine_running() {
     );
     let response = client
         .submit_command(CommandRequest {
-            action: Some(command_request::Action::StartBuild(StartBuild {})),
+            action: Some(command_request::Action::StartBuild(StartBuild {
+                sprint: false,
+                profile: None,
+            })),
         })
         .await
         .unwrap()
@@ -259,7 +284,10 @@ async fn soft_stop_during_a_build_keeps_the_shell_running_and_a_new_build_starts
     // Start the build and wait until the first task is running.
     let response = client
         .submit_command(CommandRequest {
-            action: Some(command_request::Action::StartBuild(StartBuild {})),
+            action: Some(command_request::Action::StartBuild(StartBuild {
+                sprint: false,
+                profile: None,
+            })),
         })
         .await
         .unwrap()
@@ -300,7 +328,12 @@ async fn soft_stop_during_a_build_keeps_the_shell_running_and_a_new_build_starts
     }
     assert!(!app.run.stopping, "keys work again after the soft stop");
 
-    // The engine finished the running task and started nothing further.
+    // The engine finished the running task and started nothing further. The
+    // loop also waits for the soft stop's end event (D22.1): the engine
+    // announces the stop's start and end on this stream, and this shell --
+    // which holds no shutdown stream of its own here, since the test calls
+    // the shutdown RPC directly instead of through the driver -- shows the
+    // pending stop from the start event and clears it on the end event.
     let mut finished = None;
     let mut second_started = false;
     loop {
@@ -317,10 +350,10 @@ async fn soft_stop_during_a_build_keeps_the_shell_running_and_a_new_build_starts
         match event {
             EngineEvent::TaskStarted { id, .. } if id == "T1.2" => second_started = true,
             EngineEvent::TaskFinished { id, outcome, .. } => finished = Some((id, outcome)),
-            EngineEvent::PhaseChanged {
-                phase: Phase::Startup,
-            } if finished.is_some() => break,
             _ => {}
+        }
+        if finished.is_some() && app.is_idle() && !app.run.stopping {
+            break;
         }
     }
     assert_eq!(finished.unwrap(), ("T1.1".to_string(), TaskOutcome::Done));
@@ -333,7 +366,10 @@ async fn soft_stop_during_a_build_keeps_the_shell_running_and_a_new_build_starts
     assert_eq!(app.on_key(enter), patok_tui::Action::StartBuild);
     let response = client
         .submit_command(CommandRequest {
-            action: Some(command_request::Action::StartBuild(StartBuild {})),
+            action: Some(command_request::Action::StartBuild(StartBuild {
+                sprint: false,
+                profile: None,
+            })),
         })
         .await
         .unwrap()
@@ -429,7 +465,10 @@ async fn choosing_interrupt_from_the_stop_modal_keeps_the_shell_running_and_a_ne
     // Start the build and wait until the first task is running.
     let response = client
         .submit_command(CommandRequest {
-            action: Some(command_request::Action::StartBuild(StartBuild {})),
+            action: Some(command_request::Action::StartBuild(StartBuild {
+                sprint: false,
+                profile: None,
+            })),
         })
         .await
         .unwrap()
@@ -555,7 +594,10 @@ async fn choosing_interrupt_from_the_stop_modal_keeps_the_shell_running_and_a_ne
     );
     let response = client
         .submit_command(CommandRequest {
-            action: Some(command_request::Action::StartBuild(StartBuild {})),
+            action: Some(command_request::Action::StartBuild(StartBuild {
+                sprint: false,
+                profile: None,
+            })),
         })
         .await
         .unwrap()
@@ -651,7 +693,10 @@ async fn a_cancelled_soft_stop_continues_the_loop_over_grpc() {
     // Start the build and wait until the first task is running.
     let response = client
         .submit_command(CommandRequest {
-            action: Some(command_request::Action::StartBuild(StartBuild {})),
+            action: Some(command_request::Action::StartBuild(StartBuild {
+                sprint: false,
+                profile: None,
+            })),
         })
         .await
         .unwrap()
@@ -907,6 +952,232 @@ async fn restart_stops_the_engine_spawns_a_fresh_one_and_reattaches() {
         .unwrap();
 }
 
+/// T20.6: the restart reads input while it drains the soft stop, so its
+/// detach button works -- a ready `d` press detaches before the spawn, and
+/// the spawner (which panics) is never called.
+#[tokio::test]
+async fn restart_with_input_detaches_on_d_without_spawning() {
+    use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+    use futures::{FutureExt, StreamExt};
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    let setup = setup();
+    std::fs::write(
+        setup.config.project_dir.join("TASKS.md"),
+        "- [ ] T1.1: add hello\n",
+    )
+    .unwrap();
+    let socket = setup.config.socket_path();
+    let engine = Engine::new(setup.config.clone(), Arc::new(MockProvider::new(vec![])));
+    let server = tokio::spawn(patok_engine::serve(engine));
+
+    let mut client = connect_retrying(&socket).await;
+    let mut updates = client
+        .attach(AttachRequest::default())
+        .await
+        .unwrap()
+        .into_inner();
+    let (version, snapshot) = snapshot_of(updates.message().await.unwrap().unwrap());
+    let mut app = patok_tui::App::new(snapshot, version);
+    app.check_version("0.0.0-older-shell");
+    assert!(app.version_mismatch);
+    // The `r` arm's state: the restart message and its detach button.
+    assert_eq!(
+        app.on_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE)),
+        patok_tui::Action::Restart
+    );
+    assert_eq!(app.run.stop_buttons, Some(patok_tui::StopButtons::Restart));
+
+    // A spawner that panics: the detach must happen before the spawn.
+    let spawn: patok_tui::Spawner = Arc::new(|| {
+        async move { panic!("the spawner must not run: the detach comes first") }.boxed()
+    });
+
+    // The input: one ready `d` press, then pending forever.
+    let input = futures::stream::iter(vec![Ok::<_, std::io::Error>(Event::Key(KeyEvent::new(
+        KeyCode::Char('d'),
+        KeyModifiers::NONE,
+    )))])
+    .chain(futures::stream::pending());
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 14)).unwrap();
+    let detached = tokio::time::timeout(
+        Duration::from_secs(20),
+        patok_tui::restart_with_input(
+            &mut terminal,
+            &mut app,
+            &mut client,
+            &mut updates,
+            &spawn,
+            input,
+        ),
+    )
+    .await
+    .expect("restart_with_input finishes")
+    .expect("restart_with_input succeeds");
+    assert!(detached, "the d key detaches during the soft drain");
+
+    // The engine is still ours to stop: the soft stop never finished.
+    let mut progress = client
+        .shutdown(ShutdownRequest {
+            scope: shutdown_request::Scope::Now as i32,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    while progress.message().await.unwrap().is_some() {}
+    tokio::time::timeout(Duration::from_secs(10), server)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
+/// R20.8: while the restart's soft stop drains, the message keeps saying the
+/// engine is restarting -- the engine's soft-stop progress texts ("Soft stop
+/// requested -- ...", "Waiting for the running task to end...") must not
+/// replace it. A busy engine (a 30s task) makes the soft stop send its
+/// progress updates; the `d` press one second in detaches, and the status at
+/// that point must still be the restart message.
+#[tokio::test]
+async fn restart_with_input_keeps_the_restart_message_during_the_soft_stop() {
+    use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+    use futures::{FutureExt, StreamExt};
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    let setup = setup();
+    std::fs::write(
+        setup.config.project_dir.join("TASKS.md"),
+        "- [ ] T1.1: add hello\n",
+    )
+    .unwrap();
+    let socket = setup.config.socket_path();
+    // A busy engine: the task sleeps 30s, so the restart's soft stop stays
+    // pending and sends its progress updates.
+    let provider = MockProvider::new(vec![
+        Step::Sleep(Duration::from_secs(30)),
+        Step::Event(AgentEvent::Result {
+            text: "done".into(),
+        }),
+    ]);
+    let engine = Engine::new(setup.config.clone(), Arc::new(provider));
+    let server = tokio::spawn(patok_engine::serve(engine));
+
+    let mut client = connect_retrying(&socket).await;
+    let mut updates = client
+        .attach(AttachRequest::default())
+        .await
+        .unwrap()
+        .into_inner();
+    let (version, snapshot) = snapshot_of(updates.message().await.unwrap().unwrap());
+    let mut app = patok_tui::App::new(snapshot, version);
+
+    // Start the build and wait until the first task is running.
+    let response = client
+        .submit_command(CommandRequest {
+            action: Some(command_request::Action::StartBuild(StartBuild {
+                sprint: false,
+                profile: None,
+            })),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(response.accepted, "{}", response.error);
+    loop {
+        let update = tokio::time::timeout(Duration::from_secs(20), updates.message())
+            .await
+            .expect("build events arrive")
+            .unwrap()
+            .expect("stream open");
+        let Some(engine_update::Payload::Event(event)) = update.payload else {
+            continue;
+        };
+        let event = EngineEvent::from_payload(&event.payload).unwrap();
+        app.apply(event.clone());
+        if let EngineEvent::TaskStarted { ref id, .. } = event
+            && id == "T1.1"
+        {
+            break;
+        }
+    }
+
+    // The restart state: an older shell, the `r` key's message and button.
+    app.check_version("0.0.0-older-shell");
+    assert!(app.version_mismatch);
+    assert_eq!(
+        app.on_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE)),
+        patok_tui::Action::Restart
+    );
+    // A sentinel: the test fails unless a progress update was processed and
+    // replaced it with the restart message.
+    app.status = Some("sentinel".into());
+
+    // A spawner that panics: the detach must happen before the spawn.
+    let spawn: patok_tui::Spawner = Arc::new(|| {
+        async move { panic!("the spawner must not run: the detach comes first") }.boxed()
+    });
+
+    // The input: one `d` press a second in -- by then the soft stop's progress
+    // updates have arrived -- then pending forever. `.boxed()` because the
+    // input must be Unpin.
+    let input = futures::stream::once(async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        Ok::<_, std::io::Error>(Event::Key(KeyEvent::new(
+            KeyCode::Char('d'),
+            KeyModifiers::NONE,
+        )))
+    })
+    .chain(futures::stream::pending())
+    .boxed();
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 14)).unwrap();
+    let detached = tokio::time::timeout(
+        Duration::from_secs(20),
+        patok_tui::restart_with_input(
+            &mut terminal,
+            &mut app,
+            &mut client,
+            &mut updates,
+            &spawn,
+            input,
+        ),
+    )
+    .await
+    .expect("restart_with_input finishes")
+    .expect("restart_with_input succeeds");
+    assert!(detached, "the d key detaches during the soft drain");
+    // The message still says the engine is restarting, not the engine's
+    // soft-stop progress text.
+    assert_eq!(app.status.as_deref(), Some(patok_tui::RESTART_PENDING));
+
+    // Cleanup: a Now shutdown interrupts the sleeping task but keeps the
+    // engine running; a second one, now idle, quits it.
+    let mut progress = client
+        .shutdown(ShutdownRequest {
+            scope: shutdown_request::Scope::Now as i32,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    while progress.message().await.unwrap().is_some() {}
+    let mut progress = client
+        .shutdown(ShutdownRequest {
+            scope: shutdown_request::Scope::Now as i32,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    while progress.message().await.unwrap().is_some() {}
+    tokio::time::timeout(Duration::from_secs(10), server)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
 #[tokio::test]
 async fn adding_tasks_through_the_dialog_shows_planner_output_and_the_new_tasks() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -928,7 +1199,7 @@ async fn adding_tasks_through_the_dialog_shows_planner_output_and_the_new_tasks(
         }),
         Step::WriteFile {
             path: "TASKS.md".into(),
-            contents: "- [ ] T1.1: add hello\n\n## Phase 2\n- [ ] T2.1: write the greeting tests\n"
+            contents: "- [ ] T1.1: add hello\n\n## Group 2\n- [ ] T2.1: write the greeting tests\n"
                 .into(),
         },
         Step::Event(AgentEvent::Result {
@@ -1102,7 +1373,10 @@ async fn the_plan_stage_shows_the_planner_then_the_builder_for_one_task() {
 
     let response = client
         .submit_command(CommandRequest {
-            action: Some(command_request::Action::StartBuild(StartBuild {})),
+            action: Some(command_request::Action::StartBuild(StartBuild {
+                sprint: false,
+                profile: None,
+            })),
         })
         .await
         .unwrap()
@@ -1141,9 +1415,9 @@ async fn the_plan_stage_shows_the_planner_then_the_builder_for_one_task() {
             continue;
         };
         let event = EngineEvent::from_payload(&event.payload).unwrap();
-        saw_plan_output |= matches!(&event, EngineEvent::Agent { event: AgentEvent::Text { text } }
+        saw_plan_output |= matches!(&event, EngineEvent::Agent { event: AgentEvent::Text { text }, .. }
                 if text.contains("File Operations"));
-        saw_builder_output |= matches!(&event, EngineEvent::Agent { event: AgentEvent::Text { text } }
+        saw_builder_output |= matches!(&event, EngineEvent::Agent { event: AgentEvent::Text { text }, .. }
                 if text.contains("Creating greeting.txt"));
         app.apply(event);
         if planner_screen.is_none() && saw_plan_output && app.run.agent == "planner" {
@@ -1222,7 +1496,10 @@ async fn a_session_end_reaches_an_attached_client_with_the_agent_and_duration() 
 
     let response = client
         .submit_command(CommandRequest {
-            action: Some(command_request::Action::StartBuild(StartBuild {})),
+            action: Some(command_request::Action::StartBuild(StartBuild {
+                sprint: false,
+                profile: None,
+            })),
         })
         .await
         .unwrap()
@@ -1261,6 +1538,7 @@ async fn a_session_end_reaches_an_attached_client_with_the_agent_and_duration() 
             agent,
             outcome: SessionOutcome::Finished,
             duration_ms,
+            slot: _,
         }) if agent == "builder" && duration_ms >= 100
     ));
     // And the shell shows the finished line, with the title timer hidden.
@@ -1358,7 +1636,10 @@ async fn a_discovery_round_shows_the_chip_and_adds_its_task_to_the_list() {
 
     let response = client
         .submit_command(CommandRequest {
-            action: Some(command_request::Action::StartBuild(StartBuild {})),
+            action: Some(command_request::Action::StartBuild(StartBuild {
+                sprint: false,
+                profile: None,
+            })),
         })
         .await
         .unwrap()
@@ -1536,6 +1817,7 @@ async fn enter_while_idle_runs_a_discovery_round_and_adds_tasks() {
                 let event = EngineEvent::from_payload(&event.payload).unwrap();
                 saw_output |= matches!(&event, EngineEvent::Agent {
                     event: AgentEvent::Text { text },
+                    ..
                 } if text.contains("Scanning the project"));
                 if matches!(&event, EngineEvent::Notice { text, .. } if text == "1 task added.") {
                     saw_notice = true;
@@ -1628,7 +1910,10 @@ async fn the_frame_focus_follows_the_engine_state() {
 
     let response = client
         .submit_command(CommandRequest {
-            action: Some(command_request::Action::StartBuild(StartBuild {})),
+            action: Some(command_request::Action::StartBuild(StartBuild {
+                sprint: false,
+                profile: None,
+            })),
         })
         .await
         .unwrap()
@@ -1693,7 +1978,7 @@ async fn a_settings_change_round_trips_over_grpc_and_updates_the_shell() {
     let (version, snapshot) = snapshot_of(updates.message().await.unwrap().unwrap());
     let mut app = patok_tui::App::new(snapshot, version);
 
-    // A valid change: accepted, written to the project-local layer, with its apply timing.
+    // A valid change: accepted, written to the user-local file, with its apply timing.
     let response = client
         .submit_command(CommandRequest {
             action: Some(command_request::Action::SettingsChange(SettingsChange {
@@ -1710,13 +1995,14 @@ async fn a_settings_change_round_trips_over_grpc_and_updates_the_shell() {
     let result = response.settings_change_result.unwrap();
     assert_eq!(
         result.written_layer,
-        settings_change_result::Layer::ProjectLocal as i32
+        settings_change_result::Layer::UserLocal as i32
     );
     assert_eq!(
         result.apply_timing,
         settings_change_result::ApplyTiming::NextUnitOfWork as i32
     );
-    let text = std::fs::read_to_string(setup.config.data_dir.join("patok.config.toml")).unwrap();
+    let text = std::fs::read_to_string(setup.config.data_dir.join("user/patok/config.local.toml"))
+        .unwrap();
     assert!(text.contains("builder_model = \"sonnet\""), "{text}");
 
     // The broadcast reaches the attached shell and syncs its display.
@@ -1910,11 +2196,18 @@ async fn the_settings_overlay_drafts_saves_and_discards_changes() {
         Some(&SettingValue::Bool(false))
     );
     assert!(app.overlay.dirty());
-    let config_file = setup.config.data_dir.join("patok.config.toml");
+    let config_file = setup.config.data_dir.join("user/patok/config.local.toml");
     // Nothing was persisted while editing: no config file appeared.
     assert!(!config_file.exists());
     let screen = draw(&app);
-    assert!(screen.contains("[x] plan enabled"), "{screen}");
+    // The row's label is the short `enabled`, which the Reviewer section's
+    // row also carries (on by default), so the assertion reads the focused
+    // line -- the one with the ▶ cursor marker.
+    let focused = screen
+        .split('\n')
+        .find(|line| line.contains('▶'))
+        .unwrap_or_else(|| panic!("no focused line\n{screen}"));
+    assert!(focused.contains("[x] enabled"), "{screen}");
     assert!(!screen.contains("Saved."), "{screen}");
 
     // Esc opens the three-choice dialog; Enter on Save asks the driver to apply
@@ -2112,7 +2405,7 @@ async fn shift_tab_flips_the_run_mode_over_grpc() {
     );
 
     // The driver submits it through the settings-change flow (the same path
-    // `change_setting` takes): accepted, written to the project-local layer,
+    // `change_setting` takes): accepted, written to the user-local file,
     // with the run-mode field's apply timing.
     let change = to_proto("run_mode", SettingValue::Str("continuous".into())).unwrap();
     let response = client
@@ -2128,7 +2421,7 @@ async fn shift_tab_flips_the_run_mode_over_grpc() {
     let result = response.settings_change_result.unwrap();
     assert_eq!(
         result.written_layer,
-        settings_change_result::Layer::ProjectLocal as i32
+        settings_change_result::Layer::UserLocal as i32
     );
     assert_eq!(
         result.apply_timing,
@@ -2147,8 +2440,8 @@ async fn shift_tab_flips_the_run_mode_over_grpc() {
         "{screen}"
     );
 
-    // The value persists to the resolved project-local file: a restart keeps it.
-    let config_file = setup.config.data_dir.join("patok.config.toml");
+    // The value persists to the user-local file: a restart keeps it.
+    let config_file = setup.config.data_dir.join("user/patok/config.local.toml");
     let saved = std::fs::read_to_string(&config_file).unwrap();
     assert!(saved.contains("run_mode = \"continuous\""), "{saved}");
 
@@ -2218,7 +2511,10 @@ async fn inject_task_over_the_wire_mid_build_appends_and_runs_next() {
 
     let response = client
         .submit_command(CommandRequest {
-            action: Some(command_request::Action::StartBuild(StartBuild {})),
+            action: Some(command_request::Action::StartBuild(StartBuild {
+                sprint: false,
+                profile: None,
+            })),
         })
         .await
         .unwrap()

@@ -3,7 +3,7 @@
 //!
 //! Codex has no system-prompt flag (like the Vibe provider, the system prompt is
 //! prepended to the prompt) and no CLI tool allowlist: shell and file edits have no
-//! toggle, so the workspace-write sandbox is their boundary; the one tool toggle it
+//! toggle, so the sandbox is their boundary (workspace-write, or read-only for a read-only session); the one tool toggle it
 //! has, built-in web search, follows the role allowlist through the `tools.web_search`
 //! config override.
 
@@ -138,10 +138,15 @@ fn build_args(request: &SessionRequest) -> Vec<String> {
         // The JSONL event stream.
         "--json".into(),
         // Full-auto: no human answers approval prompts. `exec` mode asks none and the
-        // approval policy is pinned to never; the workspace-write sandbox is the safety
-        // boundary for the mapped tool allowlist.
+        // approval policy is pinned to never.
         "-s".into(),
-        "workspace-write".into(),
+        // The sandbox is the safety boundary for the mapped tool allowlist: shell
+        // stays on in a read-only session, and the sandbox rejects its writes.
+        if request.read_only {
+            "read-only".into()
+        } else {
+            "workspace-write".into()
+        },
         "-c".into(),
         "approval_policy=\"never\"".into(),
     ];
@@ -412,6 +417,18 @@ mod tests {
 
     fn request(prompt: &str, system: Option<&str>, tools: &[Tool]) -> SessionRequest {
         crate::test_util::request(prompt, system, tools).0
+    }
+
+    #[test]
+    fn a_read_only_session_runs_in_the_read_only_sandbox() {
+        let mut request = request("p", None, crate::REVIEWER_TOOLS);
+        assert!(
+            build_args(&request)
+                .join(" ")
+                .contains("-s workspace-write")
+        );
+        request.read_only = true;
+        assert!(build_args(&request).join(" ").contains("-s read-only"));
     }
 
     #[test]

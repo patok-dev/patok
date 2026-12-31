@@ -1,17 +1,21 @@
 //! Rendering. Reads the [`App`], draws a frame, never blocks on I/O.
 
+pub(crate) mod agents;
 pub(crate) mod choice;
 mod common;
 pub(crate) mod dialogs;
+pub(crate) mod message;
 pub(crate) mod modal;
 pub(crate) mod model_picker;
 pub(crate) mod output;
+pub(crate) mod reader;
 pub(crate) mod settings;
 mod status;
 mod tasks;
+mod text;
 
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::widgets::Block;
 
 use crate::app::App;
@@ -36,6 +40,7 @@ pub use settings::{
 };
 
 use common::base_style;
+use message::{focused_message_height, message_height, render_message};
 use output::render_output;
 use status::status_widget;
 use tasks::render_tasks;
@@ -48,38 +53,144 @@ pub fn render(frame: &mut Frame, app: &App) {
     // inherits the base foreground. For the default theme both colours are
     // `Reset`, so this is a no-op.
     frame.render_widget(Block::new().style(base_style(app.theme())), frame.area());
-    // The pipeline rail: one line above the frames, drawn in every engine
-    // state. It carries the app status, the run mode, the pipeline and the
-    // session timer, and picks its detail from the terminal width alone.
-    let [rail, frames, status] = Layout::vertical([
-        Constraint::Length(RAIL_HEIGHT),
-        Constraint::Min(3),
-        Constraint::Length(1),
-    ])
-    .areas(frame.area());
+    // While the interactive session is minimized (T13.1) its window is one
+    // line directly above the status bar, and the rail and the two frames
+    // share the height that remains. The rows are carved by hand instead of
+    // trusting the constraint solver, which can squeeze a Length(1) row on
+    // tiny terminals; the line is always exactly one row at every size.
+    let (rail, frames, status, line) = if app.terminal_minimized() {
+        let a = frame.area();
+        let status_h = u16::from(a.height >= 2);
+        let line_h = u16::from(a.height >= 1);
+        let status = Rect::new(a.x, a.bottom() - status_h, a.width, status_h);
+        let line = Rect::new(a.x, status.y - line_h, a.width, line_h);
+        let above = Rect::new(a.x, a.y, a.width, line.y - a.y);
+        let [rail, frames] =
+            Layout::vertical([Constraint::Length(RAIL_HEIGHT), Constraint::Min(0)]).areas(above);
+        (rail, frames, status, Some(line))
+    } else {
+        // The pipeline rail: one line above the frames, drawn in every engine
+        // state. It carries the app status, the run mode, the pipeline and the
+        // session timer, and picks its detail from the terminal width alone.
+        let [rail, frames, status] = Layout::vertical([
+            Constraint::Length(RAIL_HEIGHT),
+            Constraint::Min(3),
+            Constraint::Length(1),
+        ])
+        .areas(frame.area());
+        (rail, frames, status, None)
+    };
     render_rail(frame, app, rail);
+    // The layout focus (T20.3): while the message frame holds the focus, the
+    // output and task frames lay out as if the frame the focus returns to
+    // (`message_return`) held it -- the message frame takes its own rows off
+    // the bottom on top of that split. A focus on a message-less frame (tests
+    // that assign `focus` directly) reads the same way. T23.2: `view_focus`
+    // keeps the pre-press focus while a drag selection holds the button
+    // down, so the frame a press focuses grows on the release, not under
+    // the pointer.
+    let layout_focus = match app.view_focus() {
+        FrameFocus::Message => app.message_return,
+        focus => focus,
+    };
+    // The message frame (SPEC section 14, T20.1): while a status message
+    // shows, it sits below the task list and above the minimized session
+    // line and the button bar, carved off the bottom of the frames rect so
+    // the output and task frames give up its rows. With no message nothing
+    // changes.
+    let text_width = usize::from(frames.width.saturating_sub(2));
+    // T20.4: one compact decision for the whole view (SPEC section 14),
+    // taken from the frames rect *before* the message is carved out and
+    // from the *unfocused* message height, so it never depends on the
+    // focus -- a click or Tab must not flip the view between compact and
+    // roomy under the pointer.
+    let avail = frames.height;
+    let full_h = message_height(app, text_width, avail);
+    let compact = collapses_to_line(avail.saturating_sub(full_h));
+    // The message frame's rows. In the compact view (T20.4) the unfocused
+    // frame collapses to a single line and the focused one takes all the
+    // free space, leaving one row each for the output and task frames;
+    // outside it the unfocused frame takes its wrapped height (T20.1) and
+    // the focused one the room for the whole text (T20.3). T23.2: the focus
+    // checks read `view_focus`, so a press-held drag keeps the pre-press
+    // message height as well.
+    let message_h = if app.status.is_none() {
+        0
+    } else if compact {
+        if app.view_focus() == FrameFocus::Message {
+            avail.saturating_sub(2)
+        } else {
+            // Never a row the unfocused height did not allow: a terminal
+            // too short for any message row still shows none.
+            full_h.min(1)
+        }
+    } else if app.view_focus() == FrameFocus::Message {
+        focused_message_height(app, text_width, avail, full_h)
+    } else {
+        full_h
+    };
+    let message = Rect::new(
+        frames.x,
+        frames.bottom().saturating_sub(message_h),
+        frames.width,
+        message_h,
+    );
+    let frames = Rect::new(
+        frames.x,
+        frames.y,
+        frames.width,
+        frames.height.saturating_sub(message_h),
+    );
+    // The zero rect a message-less render records contains no position, so
+    // a click misses it naturally.
+    app.layout.message_area.set(if message_h > 0 {
+        message
+    } else {
+        Rect::default()
+    });
+    // The `[x]` button's hit rect (T20.2): `render_message` records the
+    // button it actually draws; a message-less render records the zero
+    // rect here, which contains no position, so a click misses naturally.
+    app.layout.message_close.set(Rect::default());
     // One merged view (T30.1): the agent output frame stacked above the task list
-    // frame, sized by the frame focus — the focused frame takes all the free space,
-    // the other shrinks to 5 content lines, or to a single line on a short
-    // terminal.
-    let [output, tasks] =
-        Layout::vertical(frame_constraints(app.focus, frames.height)).areas(frames);
+    // frame, sized by the layout focus — the focused frame takes all the free
+    // space, the other shrinks to 5 content lines, or to a single line on a
+    // short terminal. The shrink or collapse follows the height that remains,
+    // so a minimized session's line is never grown into a frame. T20.3: while
+    // the message frame holds the focus, the split follows the layout focus.
+    // T20.4: the collapse decision is the view's own compact decision when
+    // one was made -- the rows a collapsed message frees must not un-collapse
+    // the frames -- and otherwise the remaining height, as before, so a
+    // focused message longer than the free space still squeezes them.
+    let collapse = compact || collapses_to_line(frames.height);
+    let [output, tasks] = Layout::vertical(split_frames(layout_focus, collapse)).areas(frames);
     app.layout.output_area.set(output);
     app.layout.tasks_area.set(tasks);
-    let line_only = collapses_to_line(frames.height);
+    // A bordered block cannot be drawn in one row, and the full task path
+    // would move the stored follow position, so a frame left with a single
+    // row is drawn as its collapsed line whatever the layout focus says.
     render_output(
         frame,
         app,
         output,
-        line_only && app.focus == FrameFocus::Tasks,
+        (collapse && layout_focus == FrameFocus::Tasks) || output.height <= 1,
     );
     render_tasks(
         frame,
         app,
         tasks,
-        line_only && app.focus == FrameFocus::Output,
+        (collapse && layout_focus == FrameFocus::Output) || tasks.height <= 1,
     );
+    if message_h > 0 {
+        render_message(frame, app, message);
+    }
     frame.render_widget(status_widget(app, status), status);
+    // The minimized session's line after the frames and the status, so
+    // nothing from a zero-height frame overwrites it, and before the modals
+    // loop, so the other dialogs draw on top of it.
+    if let Some(line) = line {
+        dialogs::render_terminal_line(frame, app, line);
+    }
     // The open modals on top, the modal stack's order bottom first (finding
     // 20): the bottom layer is drawn first and the top modal -- the one that
     // wins keys and mouse -- ends on top. The key and mouse dispatch read
@@ -110,21 +221,35 @@ pub fn collapses_to_line(height: u16) -> bool {
     height.saturating_sub(SHRUNK_HEIGHT) < ROOMY_CONTENT_LINES + 2
 }
 
-/// The merged body's vertical split for a body `height` rows tall: the agent
-/// output frame above the task list frame, with the focused frame taking all
-/// the free space and the other fixed at 7 rows (5 content lines plus its
-/// border), or at one row when [`collapses_to_line`] — never an equal
-/// percentage split.
-pub fn frame_constraints(focus: FrameFocus, height: u16) -> [Constraint; 2] {
-    let other = Constraint::Length(if collapses_to_line(height) {
+/// The merged body's vertical split for a collapse decision `compact`: the
+/// agent output frame above the task list frame, with the focused frame
+/// taking all the free space and the other fixed at 7 rows (5 content lines
+/// plus its border), or at one row when `compact` — never an equal
+/// percentage split. T20.3: the `Message` arm lays the two frames out like
+/// the task list focus does; `render` passes the layout focus, so the arm
+/// only serves direct callers. T20.4: the collapse decision is the caller's
+/// — `render` passes its own focus-independent compact decision so the rows
+/// a collapsed message frees do not un-collapse the frames, while
+/// [`frame_constraints`] derives it from the height alone.
+fn split_frames(focus: FrameFocus, compact: bool) -> [Constraint; 2] {
+    let other = Constraint::Length(if compact {
         COLLAPSED_HEIGHT
     } else {
         SHRUNK_HEIGHT
     });
     match focus {
         FrameFocus::Output => [Constraint::Min(1), other],
-        FrameFocus::Tasks => [other, Constraint::Min(1)],
+        FrameFocus::Tasks | FrameFocus::Message => [other, Constraint::Min(1)],
     }
+}
+
+/// The merged body's vertical split for a body `height` rows tall, with the
+/// collapse decided from the height alone (see [`split_frames`]). Test
+/// surface only: `render` passes its own collapse decision to
+/// [`split_frames`] directly (T20.4).
+#[cfg(any(test, feature = "test-support"))]
+pub fn frame_constraints(focus: FrameFocus, height: u16) -> [Constraint; 2] {
+    split_frames(focus, collapses_to_line(height))
 }
 
 #[cfg(test)]
@@ -182,8 +307,12 @@ mod tests {
                 provider: String::new(),
                 model: String::new(),
                 settings: Default::default(),
+                overrides: Default::default(),
+                profiles: vec![],
+                profile: None,
                 pipeline: PipelineState::today(),
                 model_catalog: Vec::new(),
+                soft_stop_pending: false,
                 recent: vec![],
             },
             "test".into(),
@@ -268,8 +397,8 @@ mod tests {
         }
     }
 
-    /// The status bar's status message wears the highlighted-text colour in
-    /// full on every built-in theme (T117.1) — never the fixated per-agent
+    /// The message frame's text wears the highlighted-text colour in full on
+    /// every built-in theme (T117.1, T20.1) — never the fixated per-agent
     /// name colour.
     #[test]
     fn status_messages_wear_the_highlighted_colour_on_every_theme() {
@@ -282,23 +411,33 @@ mod tests {
             app.run.agent = "planner".into();
             let message = "The planner is already running.";
             app.status = Some(message.into());
-            let mut buffer = Buffer::empty(Rect::new(0, 0, 100, 1));
-            status_widget(&app, buffer.area).render(buffer.area, &mut buffer);
-            let row: String = (0..100).map(|x| buffer[(x, 0)].symbol()).collect();
-            // A byte index would mis-column on multibyte symbols, so the
-            // match's column is the character count before it.
-            let x = row
-                .find(message)
-                .map(|at| row[..at].chars().count())
-                .unwrap_or_else(|| panic!("{message:?} on {key:?}")) as u16;
-            for (i, _) in message.chars().enumerate() {
-                assert_eq!(
-                    buffer[(x + i as u16, 0)].style().fg,
-                    Some(theme.highlighted_text),
-                    "cell ({}, 0) on {key:?}",
-                    x + i as u16
-                );
+            let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+            terminal.draw(|frame| render(frame, &app)).unwrap();
+            let area = app.layout.message_area.get();
+            assert!(area.height >= 3, "the message frame on {key:?}: {area:?}");
+            let buffer = terminal.backend().buffer();
+            // Find the message inside the frame's rows; a byte index would
+            // mis-column on multibyte symbols, so the match's column is the
+            // character count before it.
+            let mut found = false;
+            for y in area.y..area.bottom() {
+                let row: String = (area.x..area.right())
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect();
+                if let Some(at) = row.find(message) {
+                    let x = area.x + row[..at].chars().count() as u16;
+                    for (i, _) in message.chars().enumerate() {
+                        assert_eq!(
+                            buffer[(x + i as u16, y)].style().fg,
+                            Some(theme.highlighted_text),
+                            "cell ({}, {y}) on {key:?}",
+                            x + i as u16
+                        );
+                    }
+                    found = true;
+                }
             }
+            assert!(found, "{message:?} inside {area:?} on {key:?}");
         }
     }
 
@@ -409,7 +548,7 @@ mod tests {
         for key in every_key() {
             let theme = Theme::resolve(key, Some(true));
             let (thumb, rail) = scrollbar_cells(theme);
-            assert_eq!(thumb.symbol(), "█", "{key:?}");
+            assert_eq!(thumb.symbol(), "┃", "{key:?}");
             assert_eq!(thumb.style().fg, Some(theme.highlighted_text), "{key:?}");
             assert_eq!(rail.symbol(), "│", "{key:?}");
             assert_eq!(rail.style().fg, Some(theme.scrollbar_rail), "{key:?}");
@@ -593,18 +732,18 @@ mod tests {
             app.tui.theme = key;
             app.tui.truecolor = Some(true);
             app.overlay.editor = Some(Editor {
-                field: "builder_model",
+                field: "auto_push_remote",
                 kind: FieldKind::Text,
                 buffer: "abc".into(),
             });
             let row = SECTIONS
                 .iter()
                 .flat_map(|section| section.rows.iter())
-                .find(|row| row.key == "builder_model")
-                .expect("model is a settings row");
+                .find(|row| row.key == "auto_push_remote")
+                .expect("auto_push_remote is a settings row");
             // Index 0 matches the overlay's default focus, so the row renders
             // focused like the real open-editor render does.
-            let line = settings_row_line(&app, 0, &Entry::Row(row), 40);
+            let line = settings_row_line(&app, 0, &Entry::Row(*row), 40);
             let cursor = line.spans.last().expect("the editor cursor span");
             assert_eq!(cursor.content, " ", "{key:?}");
             assert_eq!(cursor.style.fg, Some(theme.highlighted_text), "{key:?}");

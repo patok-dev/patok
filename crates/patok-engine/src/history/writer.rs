@@ -75,21 +75,15 @@ impl HistoryWriter {
         let open = self.output_pane.is_open();
         let event_lines = patok_core::output::event_lines(&event, open);
 
-        // Update output pane
+        // Copy orchestrator-origin lines to orchestrator pane before apply consumes them
         for line in &event_lines.lines {
-            self.output_pane.push(line.clone());
-            // Write orchestrator lines to orchestrator pane too
             if line.origin == LineOrigin::Orchestrator {
                 self.orchestrator_pane.push(line.clone());
             }
         }
 
-        // Handle append for output pane
-        if let Some(chunk) = &event_lines.append {
-            self.output_pane.append(LineOrigin::Agent, chunk);
-            // Also append to orchestrator pane if it's from orchestrator
-            // Note: TextDelta events are always from Agent, so we don't need to check
-        }
+        // Use Pane::apply which handles per-slot buffering and labelling
+        self.output_pane.apply(event_lines);
 
         // Flush lines to disk
         self.write_lines();

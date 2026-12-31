@@ -1,0 +1,44 @@
+---
+source: crates/patok-tui/tests/overlay.rs
+expression: "draw(&app, W, H)"
+---
+─ Stopped ─ sprint ─── [ Research ] > [ Plan ] > [ Build ] > [ Review ]   [ Discover ] ─────────────
+┌ Builder | Claude Code ───────────────────────────────────────────────────────────────────────────┐
+│no output yet                                                                                     │
+│                                                                                                  │
+│    ┌────────────────────────────────── Settings -- Patok ──────────────────────────── [ x ] ┐    │
+│    │  ▾ General                                                                            ┃│    │
+│    │      run mode  ‹ sprint ›                                                             ┃│    │
+└────│      Profile  ‹ default ›                                                             ┃│────┘
+┌ Tas│  ▾ Research                                                                           ┃│────┐
+│○ T1│      agents  claude/sonnet                                                            ┃│    │
+│    │      [ ] skip for simple tasks                                                        ┃│    │
+│    │      [ ] groupwise                                                                    ┃│    │
+│    │  ▾ Planner                                                                            ┃│    │
+│    │      agents  claude/opus                                                              ││    │
+│    │      [ ] enabled                                                                      ││    │
+│    │      [ ] groupwise                                                                    ││    │
+│    │  ▾ Builder   ┌───────────────────── Builder agents ────────────── [ x ] ┐             ││    │
+│    │▶     agents  │    provider  model                                       │             ││    │
+│    │  ▾ Reviewer  │▶  1  claude    Provider default  lead                    │             ││    │
+│    │      agents  │                                                          │             ││    │
+│    │      [ ] enab│                                                          │             ││    │
+│    │      [ ] skip│ ←→ provider · Enter model                   [ Esc ] Done │             ││    │
+│    │      skip aft└──────────────────────────────────────────────────────────┘             ││    │
+│    │      [ ] groupwise                                                                    ││    │
+│    │      multipass threshold  8                                                           ││    │
+│    │┌─────────────────────────────────────── agents ───────────────────────────────────────┐│    │
+│    ││The provider the builder role runs on. Applies at the next builder session start.     ││    │
+│    ││                                                                                      ││    │
+│    ││                                                                                      ││    │
+│    ││                                                                                      ││    │
+│    ││                                                                                      ││    │
+│    ││                                                                                      ││    │
+│    │└──────────────────────────────────────────────────────────────────────────────────────┘│    │
+│    │engine 0.1.0 · shell 0.0.0                                                              │    │
+│    │ ↑↓ move · Enter/Space agents · ←→ fold/cycle                             [ Esc ] Close │    │
+│    └────────────────────────────────────────────────────────────────────────────────────────┘    │
+│                                                                                                  │
+│ a add · e edit · Space read · d delete · Enter start · ↑↓ select · HJKL move · Tab output        │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+                                                                        [ Enter ] start  [ m ] menu

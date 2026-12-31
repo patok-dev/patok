@@ -10,6 +10,10 @@
 //! a warning, and a field with a wrong type falls back to its default with a warning
 //! naming the field and the source file while every other field is kept.
 //!
+//! The settings page saves every change to the user-local `config.local.toml`;
+//! `config.toml` and `patok.config.toml` are read but never written, and only the
+//! project file and the environment are reported as override sources.
+//!
 //! This crate sits above patok-core and patok-providers (whose provider names its daemon schema uses)
 //! and below the engine, TUI and wire crates.
 
@@ -17,26 +21,28 @@ mod daemon;
 mod merge;
 mod persist;
 mod review;
-mod schema;
+pub mod schema;
 #[cfg(test)]
 mod spelling_tests;
 mod tui;
 
 pub use daemon::{
-    AcceptPolicy, DAEMON_FIELDS, DaemonConfig, DaemonEnv, DaemonSettings, FieldKind, RunMode,
-    StageConfig, daemon_field, daemon_field_value, daemon_help, daemon_label, load_daemon,
+    AcceptPolicy, DAEMON_FIELDS, DaemonConfig, DaemonEnv, DaemonSettings, ExtraAgent, FieldKind,
+    PROFILE_KEYS, ProfileInfo, RunMode, StageConfig, daemon_field, daemon_field_value, daemon_help,
+    daemon_label, is_profile_key, load_daemon, load_daemon_with_profile,
 };
 use patok_providers::ProviderName;
 pub use persist::{
-    PersistError, daemon_apply_timing, daemon_changed_fields, daemon_readout, set_daemon_field,
-    set_tui_field,
+    PersistError, create_daemon_profile, daemon_apply_timing, daemon_changed_fields,
+    daemon_readout, delete_daemon_profile, rename_daemon_profile, select_daemon_profile,
+    set_daemon_field, set_daemon_profile_field, set_tui_field,
 };
 pub use review::Severity;
 pub use schema::{daemon_json_schema, tui_json_schema};
 // The primitives patok-core itself uses are defined in `patok_core::settings`; re-exported so
 // the config consumers need one import path.
-pub use patok_core::settings::{ApplyTiming, EnumSpelling, SettingValue};
-pub use tui::{THEME_KEYS, Theme, TuiSettings, load_tui, tui_help};
+pub use patok_core::settings::{AgentEntry, ApplyTiming, EnumSpelling, SettingValue};
+pub use tui::{THEME_KEYS, Theme, TuiSettings, load_tui, load_tui_sourced, tui_help};
 // The update channel is an updater concept the config schema also exposes; the single
 // definition lives with the updater in patok-core and is re-exported here so the config
 // consumers need one import path.
@@ -45,8 +51,10 @@ pub use patok_core::update::UpdateChannel;
 use std::path::{Path, PathBuf};
 
 /// User-global config file name inside the user config directory (`<config dir>/patok/`).
+/// Read as the lowest file layer; patok never writes it.
 pub const USER_FILE: &str = "config.toml";
-/// User-local config file name, same directory as [`USER_FILE`] (per-machine overrides).
+/// User-local config file name, same directory as [`USER_FILE`]: where patok saves
+/// every settings change.
 pub const USER_LOCAL_FILE: &str = "config.local.toml";
 /// Project-local config file name, inside the project's slot of the projects dir.
 pub const PROJECT_FILE: &str = "patok.config.toml";
@@ -174,41 +182,6 @@ pub(crate) fn read_layer_table(
         }
     }
     owned_table
-}
-
-/// Loads and merges one schema's layers over the empty layer: the user-global
-/// and user-local files, then the project file at `project_path` when one is
-/// given. Each file's `owned` table is parsed by `parse` and merged on top of
-/// the accumulated layers by `merge`; `warnings` collects the shared
-/// skip-and-fallback warnings of `read_layer_table` and `parse`.
-pub(crate) fn load_layers<L, P>(
-    files: &ConfigFiles,
-    project_path: Option<&Path>,
-    owned: &str,
-    ignored: &str,
-    warnings: &mut Vec<String>,
-    mut parse: P,
-    merge: impl Fn(L, L) -> L,
-) -> L
-where
-    L: Default,
-    P: FnMut(&toml::Table, &Path, &mut Vec<String>) -> L,
-{
-    let mut merged = L::default();
-    for path in [
-        files.user_global.as_deref(),
-        files.user_local.as_deref(),
-        project_path,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        let Some(table) = read_layer_table(path, owned, ignored, warnings) else {
-            continue;
-        };
-        merged = merge(merged, parse(&table, path, warnings));
-    }
-    merged
 }
 
 /// Per-field extraction with failure handling: a wrong

@@ -120,7 +120,10 @@ mod tests {
     async fn an_accepted_command_reports_success() {
         let outcome = submit(
             answering(true, ""),
-            command_request::Action::StartBuild(StartBuild {}),
+            command_request::Action::StartBuild(StartBuild {
+                sprint: false,
+                profile: None,
+            }),
             "start failed",
         )
         .await;
@@ -132,7 +135,10 @@ mod tests {
     async fn a_rejection_reports_the_engine_reason_verbatim() {
         let outcome = submit(
             answering(false, "planner busy"),
-            command_request::Action::StartBuild(StartBuild {}),
+            command_request::Action::StartBuild(StartBuild {
+                sprint: false,
+                profile: None,
+            }),
             "start failed",
         )
         .await;
@@ -144,7 +150,10 @@ mod tests {
     async fn a_transport_failure_reports_the_prefixed_message() {
         let outcome = submit(
             failing("nope"),
-            command_request::Action::StartBuild(StartBuild {}),
+            command_request::Action::StartBuild(StartBuild {
+                sprint: false,
+                profile: None,
+            }),
             "start failed",
         )
         .await;

@@ -113,7 +113,7 @@ impl Git {
     }
 
     /// The changed files of the working tree: the `git status --porcelain` names, plus, when `base` is
-    /// given, the names that differ from it -- so a batch review's changed set
+    /// given, the names that differ from it -- so a groupwise review's changed set
     /// spans every commit of the group. Returns an empty vector outside a
     /// repository.
     pub async fn changed_files(&self, base: Option<&str>) -> Vec<String> {
@@ -141,7 +141,7 @@ impl Git {
         files
     }
 
-    /// The diff of the work under review: against `base` when given (a batch
+    /// The diff of the work under review: against `base` when given (a groupwise
     /// review spans every commit of its group), otherwise `HEAD`. Empty outside
     /// a repository; untracked files do not appear in a diff.
     pub async fn diff(&self, base: Option<&str>) -> String {

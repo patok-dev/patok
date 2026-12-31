@@ -1,8 +1,10 @@
 //! The shell: ratatui UI. Render-only; it holds no pipeline state
 //!.
 
+mod agents;
 mod app;
 mod choice;
+mod clipboard;
 mod dialog_editor;
 mod driver;
 mod events;
@@ -18,10 +20,13 @@ mod monitor;
 mod mouse;
 mod overlay;
 mod pipeline;
+mod reader;
 mod run;
+mod selection;
 mod settings;
 mod status;
 mod submit;
+mod tabs;
 mod task_change;
 mod terminal;
 mod theme;
@@ -41,7 +46,8 @@ pub use status::{DaemonStatus, RunState, StatusStream, StatusUpdate, TaskProgres
 // self dev-dependency in Cargo.toml.
 #[cfg(any(test, feature = "test-support"))]
 pub use app::{
-    Action, App, DialogKind, MenuChoice, QueueRun, SOFT_STOP_PENDING, TaskChange, menu_entries,
+    Action, App, DialogKind, MenuChoice, QueueRun, RESTART_PENDING, SOFT_STOP_PENDING, StopButtons,
+    TaskChange, menu_entries,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use hit::{
@@ -62,9 +68,11 @@ pub use patok_core::output::{finished_line, human_duration, started_line};
 #[cfg(any(test, feature = "test-support"))]
 pub use pipeline::{RailDetail, TileId, rail_detail, rail_tile_rects};
 #[cfg(any(test, feature = "test-support"))]
-pub use run::{restart, save_theme, shutdown_progress};
+pub use run::{restart, restart_with_input, save_theme, shutdown_progress};
 #[cfg(any(test, feature = "test-support"))]
 pub use settings::{ShellSettings, to_proto};
+#[cfg(any(test, feature = "test-support"))]
+pub use tabs::{AgentTabs, Tab};
 #[cfg(any(test, feature = "test-support"))]
 pub use theme::{Theme, theme_modal_groups};
 #[cfg(any(test, feature = "test-support"))]

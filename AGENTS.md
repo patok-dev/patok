@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Before pushing any commit, every CI gate must pass locally on this machine. CI (`.github/workflows/ci.yml`) runs the same gates on both the pinned stable toolchain (`rust-toolchain.toml`, currently 1.98.1) and the MSRV toolchain (1.96, the `rust-version` in `Cargo.toml`), so local validation must cover both. Run all commands from the repository root.
+Before pushing any commit, every CI gate must pass locally on this machine. CI (`.github/workflows/ci.yml`) runs the same gates on both the pinned stable toolchain (`rust-toolchain.toml`, currently 1.101.0) and the MSRV toolchain (1.99, the `rust-version` in `Cargo.toml`), so local validation must cover both. Run all commands from the repository root.
 
 ## Format gate
 
@@ -17,8 +17,8 @@ Pinned toolchain, then the MSRV toolchain if installed. The `--workspace` runs l
 ```sh
 cargo clippy --all-targets -- -D warnings
 cargo clippy --workspace -- -D warnings
-rustup run 1.96 cargo clippy --all-targets -- -D warnings
-rustup run 1.96 cargo clippy --workspace -- -D warnings
+rustup run 1.99 cargo clippy --all-targets -- -D warnings
+rustup run 1.99 cargo clippy --workspace -- -D warnings
 ```
 
 ## Test gate
@@ -27,13 +27,13 @@ Pinned toolchain, then the MSRV toolchain if installed:
 
 ```sh
 cargo test --workspace
-rustup run 1.96 cargo test --workspace
+rustup run 1.99 cargo test --workspace
 ```
 
-Run the MSRV variants whenever the 1.96 toolchain is installed. If it is missing, install it with:
+Run the MSRV variants whenever the 1.99 toolchain is installed. If it is missing, install it with:
 
 ```sh
-rustup toolchain install 1.96 --component clippy
+rustup toolchain install 1.99 --component clippy
 ```
 
 ## Release build smoke check

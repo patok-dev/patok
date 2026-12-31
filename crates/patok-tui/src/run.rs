@@ -6,11 +6,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow};
-use crossterm::event::{Event as TermEvent, EventStream};
-use futures::StreamExt;
+use crossterm::event::{Event as TermEvent, EventStream, KeyCode, KeyEventKind, KeyModifiers};
 use futures::future::BoxFuture;
+use futures::{Stream, StreamExt};
 use patok_config::{SettingValue, Theme as ThemeKey};
 use patok_core::event::Snapshot;
+use patok_core::settings::ProfileAction;
 use patok_proto::engine_client::EngineClient;
 use patok_proto::{
     AddTasks, AddTasksKind, AttachRequest, CancelSoftStop, CommandRequest, EditTask, IndentTask,
@@ -24,9 +25,10 @@ use ratatui::{DefaultTerminal, Terminal};
 use tonic::Streaming;
 use tonic::transport::Channel;
 
-use crate::app::{Action, App, QueueRun, TaskChange};
+use crate::app::{Action, App, QueueRun, RESTART_PENDING, StopButtons, TaskChange};
 use crate::driver::CommandCall;
 use crate::driver::Update;
+use crate::hit::{chip_clicked, left_click_in};
 use crate::interactive::PtyEvent;
 use crate::overlay::Schema;
 use crate::settings::{ShellSettings, to_proto};
@@ -37,6 +39,12 @@ const TICK: Duration = Duration::from_millis(100);
 /// Config files are polled every ~20 ticks, about 2 seconds, like the task file
 ///.
 const CONFIG_FILE_POLL_TICKS: u32 = 20;
+
+/// Copies both settings and overrides from ShellSettings into the app.
+fn mirror_shell_settings(app: &mut App, shell_settings: &ShellSettings) {
+    app.tui = shell_settings.settings().clone();
+    app.set_overrides(Schema::Tui, shell_settings.overrides().clone());
+}
 
 /// How the shell session ended.
 #[derive(Debug)]
@@ -164,6 +172,11 @@ pub(crate) async fn attach(
 }
 
 /// The restart command: soft-stop handshake, fresh engine, reattach. The shell stays open.
+/// This is [`restart_with_input`] with no input source, so the drain below
+/// never sees a key and the restart always runs to completion. It exists only
+/// on the test surface (like its re-export in `lib.rs`): the event loop calls
+/// [`restart_with_input`] directly, with the key stream as the input.
+#[cfg(any(test, feature = "test-support"))]
 pub async fn restart<B: Backend>(
     terminal: &mut Terminal<B>,
     app: &mut App,
@@ -174,6 +187,41 @@ pub async fn restart<B: Backend>(
 where
     B::Error: Send + Sync + 'static,
 {
+    restart_with_input(
+        terminal,
+        app,
+        client,
+        updates,
+        spawn,
+        futures::stream::pending(),
+    )
+    .await?;
+    Ok(())
+}
+
+/// The restart command that reads input while it drains the soft stop (SPEC
+/// section 14, T20.6). The event loop awaits the restart inline, so without
+/// reading input here the button bar's detach button -- and the `d` key --
+/// would be dead for the whole restart. Returns `Ok(true)` when the input
+/// asked to detach -- a non-release `d` without Ctrl, Ctrl+C, a click on the
+/// detach chip, or a closed or errored input stream, matching the main loop --
+/// and `Ok(false)` when the restart ran to completion.
+pub async fn restart_with_input<B: Backend, S>(
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+    client: &mut EngineClient<Channel>,
+    updates: &mut Streaming<patok_proto::EngineUpdate>,
+    spawn: &Spawner,
+    mut input: S,
+) -> anyhow::Result<bool>
+where
+    B::Error: Send + Sync + 'static,
+    S: Stream<Item = std::io::Result<TermEvent>> + Unpin,
+{
+    // Draw once before the first request: the drains below only redraw on
+    // progress updates and input events, so the restart message the `r` arm
+    // set -- with its detach button -- would never show without this draw.
+    terminal.draw(|frame| ui::render(frame, app))?;
     // A SOFT stop only winds the build loop down (the engine keeps serving), so a
     // second, NOW shutdown makes the old process actually exit before the fresh
     // one binds the socket. Nothing runs anymore at that point, so the NOW stop
@@ -189,13 +237,84 @@ where
         // The drain draws render with a fresh clock, so the timer does not sit on
         // the stale tick from before the restart.
         app.clock.now.set(Instant::now());
-        while let Some(update) = progress
-            .message()
-            .await
-            .context("lost the engine connection while restarting")?
-        {
-            app.status = Some(update.message);
-            terminal.draw(|frame| ui::render(frame, app))?;
+        if scope == shutdown_request::Scope::Soft {
+            // The soft drain listens to input as well as the progress stream
+            // (biased: input first), redrawing after each event, so the detach
+            // button and the `d` key work while the restart lasts. Only the
+            // soft drain reads input: the Now stop lands while the engine is
+            // idle and finishes immediately.
+            loop {
+                tokio::select! {
+                    biased;
+                    event = input.next() => match event {
+                        Some(Ok(TermEvent::Key(key))) => {
+                            let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+                            if key.kind != KeyEventKind::Release
+                                && ((key.code == KeyCode::Char('d') && !ctrl)
+                                    || (key.code == KeyCode::Char('c') && ctrl))
+                            {
+                                return Ok(true);
+                            }
+                            // Every other key is dropped: the fresh app the
+                            // restart builds starts empty, so keys pressed
+                            // during the restart are no longer replayed into
+                            // it.
+                            terminal.draw(|frame| ui::render(frame, app))?;
+                        }
+                        Some(Ok(TermEvent::Mouse(mouse))) => {
+                            if chip_clicked(&mouse, app.layout.detach_chip.get()) {
+                                return Ok(true);
+                            }
+                            if left_click_in(&mouse, app.layout.message_close.get()) {
+                                // The message frame's [x] button: it only hides
+                                // the message and changes no other state, like
+                                // in the main loop.
+                                app.status = None;
+                            }
+                            terminal.draw(|frame| ui::render(frame, app))?;
+                        }
+                        Some(Ok(_)) => {
+                            // Pastes, resizes and focus events are dropped like
+                            // the other keys; the redraw picks up a resize.
+                            terminal.draw(|frame| ui::render(frame, app))?;
+                        }
+                        // A closed or errored input stream detaches too,
+                        // matching the main loop's key arm.
+                        Some(Err(_)) | None => return Ok(true),
+                    },
+                    update = progress.message() => match update {
+                        Ok(Some(_)) => {
+                            // R20.8: the message keeps saying the engine is
+                            // restarting for the whole soft-stop phase -- the
+                            // engine's progress and Complete texts are not
+                            // shown here. Another client cancelling the soft
+                            // stop does not stop the restart either, since the
+                            // Now stop still follows. Re-assigning on every
+                            // update also re-shows a message hidden with [x],
+                            // like `shutdown_progress` does.
+                            app.status = Some(RESTART_PENDING.into());
+                            terminal.draw(|frame| ui::render(frame, app))?;
+                        }
+                        Ok(None) => break,
+                        Err(status) => {
+                            return Err(status)
+                                .context("lost the engine connection while restarting");
+                        }
+                    },
+                }
+            }
+            // The soft stop finished: the restart's detach button disappears
+            // before the Now stop and the spawn (T20.6).
+            app.run.stop_buttons = None;
+        } else {
+            while let Some(update) = progress
+                .message()
+                .await
+                .context("lost the engine connection while restarting")?
+            {
+                app.status = Some(update.message);
+                terminal.draw(|frame| ui::render(frame, app))?;
+            }
         }
     }
     app.status = Some("Starting a fresh engine...".into());
@@ -204,12 +323,16 @@ where
     let (mut fresh, fresh_updates) = attach(client).await?;
     fresh.run.completed = app.run.completed;
     fresh.status = Some("Engine restarted.".into());
+    // A restart is not a close path: the interactive session belongs to the
+    // shell, so it moves into the fresh app. The empty modal stack there
+    // keeps it minimized.
+    fresh.terminal = app.terminal.take();
     *app = fresh;
     *updates = fresh_updates;
     // The fresh engine may see a different project state; rescan before drawing.
     let dir = std::path::PathBuf::from(app.project.clone());
     app.project_status = probe_status(&dir).await;
-    Ok(())
+    Ok(false)
 }
 
 /// Scans the project's files off the render path; a failed scan leaves whatever
@@ -283,6 +406,8 @@ where
                 .await
                 .context("could not request engine shutdown")?
                 .into_inner();
+            // R20.9: the engine accepted the soft stop, so one is really pending.
+            shutdown_accepted(app, shutdown_request::Scope::Soft);
             Ok(ShutdownFlow::Pending(
                 shutdown_request::Scope::Soft,
                 Box::new(stream),
@@ -298,18 +423,40 @@ where
         Action::Interrupt => {
             app.status = Some(interrupt_status(app));
             match request(shutdown_request::Scope::Now).await {
-                Ok(stream) => Ok(ShutdownFlow::Pending(
-                    shutdown_request::Scope::Now,
-                    Box::new(stream.into_inner()),
-                )),
+                Ok(stream) => {
+                    // R20.9: an accepted NOW stop replaces any pending soft stop.
+                    shutdown_accepted(app, shutdown_request::Scope::Now);
+                    Ok(ShutdownFlow::Pending(
+                        shutdown_request::Scope::Now,
+                        Box::new(stream.into_inner()),
+                    ))
+                }
                 Err(status) => {
                     app.status = Some(format!("interrupt failed: {}", status.message()));
+                    // R20.9: the buttons follow the stop that is really
+                    // pending -- a soft stop the failed interrupt did not
+                    // replace keeps its buttons, an in-flight NOW stop has none.
+                    app.run.stop_buttons =
+                        app.run.soft_stop_pending.then_some(StopButtons::SoftStop);
                     Ok(ShutdownFlow::Keep)
                 }
             }
         }
         _ => Ok(ShutdownFlow::Keep),
     }
+}
+
+/// Records an accepted shutdown request (R20.9): a SOFT accept means a soft
+/// stop is really pending from now on, a NOW accept replaces it. Its own
+/// function so the transition is unit-testable -- tonic's `Streaming` has no
+/// public constructor, so the Ok paths of [`run_shutdown_family`] cannot run
+/// in tests.
+fn shutdown_accepted(app: &mut App, scope: shutdown_request::Scope) {
+    app.run.soft_stop_pending = scope == shutdown_request::Scope::Soft;
+    // D22.1: this shell now holds a shutdown stream of its own, so a
+    // `SoftStopChanged` that ends the stop must not clear its message
+    // before the stream's `Complete` update arrives.
+    app.run.own_shutdown_stream = true;
 }
 
 /// Whether the shared submit dispatch consumed the action.
@@ -365,6 +512,32 @@ where
     match crate::driver::submit(submit, action, "task change failed").await {
         Ok(()) => app.on_task_changed(id, change),
         Err(error) => app.status = Some(error),
+    }
+}
+
+/// Sends a profile command (T8.3) through the engine's existing profile
+/// command, modelled on [`change_task`]: a rejection lands on the overlay's
+/// status line (the status bar with the overlay closed), and on success the
+/// status clears; a `Select` also updates the app's profile right away, so a
+/// quick second keypress cycles from the new value instead of waiting for the
+/// engine's `ProfilesChanged` broadcast. The role rows follow through the
+/// existing `ConfigChanged` → `sync_readout` path.
+async fn change_profile<Req, Fut>(app: &mut App, action: ProfileAction, submit: Req)
+where
+    Req: FnOnce(CommandRequest) -> Fut,
+    Fut: std::future::Future<Output = CommandCall>,
+{
+    let Some(request) = patok_wire::profile_to_proto(action.clone()) else {
+        return;
+    };
+    match crate::driver::submit(submit, request, "profile change failed").await {
+        Ok(()) => {
+            app.overlay.status = None;
+            if let ProfileAction::Select(profile) = action {
+                app.profile = profile;
+            }
+        }
+        Err(error) => app.on_settings_rejected(error),
     }
 }
 
@@ -516,7 +689,7 @@ async fn event_loop(
     for warning in warnings {
         app.shell_notice(warning);
     }
-    app.tui = shell_settings.settings().clone();
+    mirror_shell_settings(app, &shell_settings);
     let mut ticks: u32 = 0;
     // Set in the shutdown arm when the stream completes (either scope: a SOFT
     // stop or a NOW interrupt): the stream is dropped after the `select!`
@@ -539,6 +712,11 @@ async fn event_loop(
         app.fit_terminal(Rect::new(0, 0, size.width, size.height));
         // The timer recomputes on every render: refresh the clock first.
         app.clock.now.set(Instant::now());
+        // T20.3: the async writers below (the update and shutdown-progress
+        // arms) assign `status` directly, outside every input dispatch; a
+        // focused message frame whose message they cleared returns the focus
+        // here, before the draw.
+        app.settle_focus();
         terminal.draw(|frame| ui::render(frame, app))?;
         shutdown_done = false;
         pty_done = false;
@@ -551,7 +729,7 @@ async fn event_loop(
                     for warning in warnings {
                         app.shell_notice(warning);
                     }
-                    app.tui = shell_settings.settings().clone();
+                    mirror_shell_settings(app, &shell_settings);
                 }
             }
             key = keys.next() => match key {
@@ -568,7 +746,9 @@ async fn event_loop(
                     // stop, so the loop continues with the next task; the
                     // pending SOFT shutdown stream delivers the cancelled
                     // Complete update that follows.
-                    Action::CancelSoftStop => cancel_soft_stop(client, app).await,
+                    Action::CancelSoftStop => {
+                        cancel_soft_stop(app, |command| client.submit_command(command)).await
+                    }
                     // The submit family (T144.1): the add-task dialog's
                     // Enter key -- and every mouse
                     // path that runs that key, the primary footer button's
@@ -582,7 +762,18 @@ async fn event_loop(
                         .await;
                     }
                     Action::Restart => {
-                        restart(terminal, app, client, &mut updates, spawn).await?;
+                        // T20.6: the restart reads the key and mouse stream
+                        // itself while it drains the soft stop, so its detach
+                        // button works; a detach leaves the shell here.
+                        if restart_with_input(terminal, app, client, &mut updates, spawn, &mut keys)
+                            .await?
+                        {
+                            return Ok(Outcome::Detached {
+                                completed: app.run.completed,
+                            });
+                        }
+                        // The restart replaced the app; give it the shell's settings.
+                        mirror_shell_settings(app, &shell_settings);
                         stopped_reason = None;
                     }
                     // The shutdown family (T143.1): the `d` key, the first and
@@ -645,6 +836,15 @@ async fn event_loop(
                     Action::ChangeTask { id, change } => {
                         change_task(app, &id, change, |c| client.submit_command(c)).await;
                     }
+                    // The Profile row's switch (T8.3): the engine's profile
+                    // command, sent at once.
+                    Action::Profile(action) => {
+                        change_profile(app, action, |c| client.submit_command(c)).await;
+                    }
+                    // A completed drag selection over the output (T23.1): the
+                    // copy is out of band -- OSC 52 plus the first available
+                    // helper tool -- and never touches the engine.
+                    Action::Copy(text) => crate::clipboard::copy(text),
                 },
                 Some(Ok(TermEvent::Paste(text))) => app.on_paste(&text),
                 // A click inside one of the two frames focuses it (T30.1);
@@ -666,6 +866,12 @@ async fn event_loop(
                     // longer a dialog submit.
                     Action::ResearchQueue(run) => {
                         research_queue(app, |command| client.submit_command(command), run).await
+                    }
+                    // Esc while a soft stop is pending, from the button bar's
+                    // resume chip (T20.6): the same dispatch the key arm takes;
+                    // the wildcard below would drop it silently.
+                    Action::CancelSoftStop => {
+                        cancel_soft_stop(app, |command| client.submit_command(command)).await
                     }
                     Action::SaveTheme(theme) => save_theme(&mut shell_settings, app, theme),
                     action @ (Action::SubmitTasks(_)
@@ -701,6 +907,14 @@ async fn event_loop(
                     Action::DiscoverModels(provider) => {
                         discover_models(app, &provider, |c| client.submit_command(c)).await;
                     }
+                    // The Profile row's switch (T8.3), dispatched like the key
+                    // arm's: the mouse arm's wildcard would silently drop it.
+                    Action::Profile(action) => {
+                        change_profile(app, action, |c| client.submit_command(c)).await;
+                    }
+                    // A completed drag selection over the output (T23.1): the
+                    // mouse arm's wildcard would silently drop it.
+                    Action::Copy(text) => crate::clipboard::copy(text),
                     _ => {}
                 },
                 Some(Ok(_)) => {}
@@ -783,6 +997,15 @@ pub fn shutdown_progress(
     // While a SOFT stop is pending, the two-keys message stays on screen for
     // the whole pending window; the engine's generic progress text does not
     // overwrite it. The Complete update still carries its own message.
+    //
+    // Each progress update re-assigns the text on purpose, and that stays
+    // correct now that the message frame's [x] button hides a message by
+    // clearing it (T20.2): every assignment counts as a next message, so it
+    // shows the frame again even after [x] hid it. The engine sends these
+    // updates only right when the stop starts -- the Started and, for a busy
+    // soft stop, the single InProgress update (patok-engine/src/server.rs
+    // `shutdown`) -- so a re-show is a genuine fresh report, not a stream of
+    // repeats fighting the button.
     if scope == shutdown_request::Scope::Soft
         && update.phase != shutdown_update::Phase::Complete as i32
     {
@@ -795,6 +1018,13 @@ pub fn shutdown_progress(
         // the shell stays open (a SOFT stop finishes the running task first,
         // a NOW interrupt cancels it).
         app.run.stopping = false;
+        // R20.9: no soft stop is pending anymore.
+        app.run.soft_stop_pending = false;
+        // T20.6: the state's buttons are over with the state.
+        app.run.stop_buttons = None;
+        // D22.1: the shell's own shutdown stream is done, so a later
+        // `SoftStopChanged` clears the message like any other shell's.
+        app.run.own_shutdown_stream = false;
     }
 }
 
@@ -822,7 +1052,10 @@ async fn next_pty(pty: &mut Option<tokio::sync::mpsc::Receiver<PtyEvent>>) -> Op
 async fn start_build(client: &mut EngineClient<Channel>, app: &mut App) {
     app.status = crate::driver::submit(
         |command| client.submit_command(command),
-        command_request::Action::StartBuild(StartBuild {}),
+        command_request::Action::StartBuild(StartBuild {
+            sprint: false,
+            profile: None,
+        }),
         "start failed",
     )
     .await
@@ -843,28 +1076,42 @@ async fn run_discovery(client: &mut EngineClient<Channel>, app: &mut App) {
     .err();
 }
 
-/// Cancels a pending soft stop (Esc while one is pending). The app state was
+/// Cancels a pending soft stop (Esc while one is pending), generic over the
+/// submit RPC like [`change_task`] so tests pass fakes. The app state was
 /// already cleared optimistically by the key handler; a rejection (no soft
 /// stop pending, e.g. a NOW stop or restart in flight) or a transport failure
-/// puts it back: the stop is still in flight and its stream finishes the
-/// cleanup.
-async fn cancel_soft_stop(client: &mut EngineClient<Channel>, app: &mut App) {
-    if let Err(error) = crate::driver::submit(
-        |command| client.submit_command(command),
+/// puts the stop flag and an error message back, and the button-bar buttons
+/// follow the stop that is really pending (R20.9): a soft stop the cancel did
+/// not end keeps its buttons, an in-flight NOW stop gets none -- the stop is
+/// still in flight and its stream finishes the cleanup. On success the
+/// pending flag clears: the stop is really cancelled.
+async fn cancel_soft_stop<Req, Fut>(app: &mut App, submit: Req)
+where
+    Req: FnOnce(CommandRequest) -> Fut,
+    Fut: std::future::Future<Output = CommandCall>,
+{
+    match crate::driver::submit(
+        submit,
         command_request::Action::CancelSoftStop(CancelSoftStop {}),
         "cancel failed",
     )
     .await
     {
-        app.run.stopping = true;
-        app.status = Some(error);
+        Ok(()) => app.run.soft_stop_pending = false,
+        Err(error) => {
+            app.run.stopping = true;
+            // R20.9: the buttons follow the real pending stop, not the key
+            // handler's optimistic clear.
+            app.run.stop_buttons = app.run.soft_stop_pending.then_some(StopButtons::SoftStop);
+            app.status = Some(error);
+        }
     }
 }
 
 /// Persists the theme picker's choice (T43.1): the same path the settings
 /// overlay's theme row takes -- validated exactly as an on-disk field, written
-/// to the user-local `config.local.toml` (the resolved layer of every tui
-/// field), re-merged -- with no engine round trip, since the theme is a
+/// to the user-local `config.local.toml`, re-merged -- with no engine round trip,
+/// since the theme is a
 /// tui-schema field. A failed write restores the theme the picker opened with,
 /// so the shell matches the file that is still on disk.
 pub fn save_theme(shell_settings: &mut ShellSettings, app: &mut App, theme: ThemeKey) {
@@ -873,7 +1120,7 @@ pub fn save_theme(shell_settings: &mut ShellSettings, app: &mut App, theme: Them
             for warning in warnings {
                 app.shell_notice(warning);
             }
-            app.tui = shell_settings.settings().clone();
+            mirror_shell_settings(app, shell_settings);
             app.on_theme_saved();
         }
         Err(error) => app.on_theme_save_failed(error),
@@ -945,7 +1192,7 @@ async fn change_setting<S: SettingsSubmit>(
                 for warning in warnings {
                     app.shell_notice(warning);
                 }
-                app.tui = shell_settings.settings().clone();
+                mirror_shell_settings(app, shell_settings);
                 app.on_settings_applied(schema, field, value);
                 true
             }
@@ -1027,11 +1274,13 @@ mod tests {
 
     use super::{
         Action, App, CommandCall, FrameFocus, Outcome, QueueRun, Schema, SettingsSubmit,
-        ShutdownCall, ShutdownFlow, SubmitFlow, change_task, discover_models, interrupt_status,
-        research_queue, run_shutdown_family, run_submit_family, save_settings,
+        ShutdownCall, ShutdownFlow, StopButtons, SubmitFlow, cancel_soft_stop, change_profile,
+        change_task, discover_models, interrupt_status, research_queue, run_shutdown_family,
+        run_submit_family, save_settings, shutdown_accepted, shutdown_progress,
     };
     use super::{ModifyOtherKeys, shutdown_request};
     use crate::app::TaskChange;
+    use patok_core::settings::ProfileAction;
 
     fn ansi(command: &ModifyOtherKeys) -> String {
         let mut bytes = String::new();
@@ -1051,15 +1300,19 @@ mod tests {
             Snapshot {
                 project_dir: "/home/user/demo".into(),
                 phase: Phase::Startup,
-                tasks: task::parse("## Phase 1\n- [ ] T1.1: scaffold the workspace\n"),
+                tasks: task::parse("## Group 1\n- [ ] T1.1: scaffold the workspace\n"),
                 current_task: None,
                 planning: false,
                 discovering: false,
                 provider: "claude".into(),
                 model: String::new(),
                 settings: BTreeMap::new(),
+                overrides: Default::default(),
+                profiles: vec![],
+                profile: None,
                 pipeline: PipelineState::today(),
                 model_catalog: Vec::new(),
+                soft_stop_pending: false,
                 recent: vec![],
             },
             "0.1.0".into(),
@@ -1142,7 +1395,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (settings, warnings) = ShellSettings::with_files(
             ConfigFiles {
-                user_global: None,
+                user_global: Some(dir.path().join("config.toml")),
                 user_local: Some(dir.path().join("config.local.toml")),
             },
             dir.path(),
@@ -1277,6 +1530,8 @@ mod tests {
             app.status.as_deref(),
             Some("interrupt failed: the engine is exiting")
         );
+        // R20.9: no soft stop was ever accepted, so no soft-stop buttons show.
+        assert_eq!(app.run.stop_buttons, None);
     }
 
     /// The interrupt status line is the true quit's stopping message while
@@ -1289,6 +1544,236 @@ mod tests {
             interrupt_status(&running()),
             "Interrupting -- the current task is cancelled and the app keeps running."
         );
+    }
+
+    /// A plain character key press, as `on_key` receives it.
+    fn key(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
+    }
+
+    /// R20.9: Esc during an in-flight NOW interrupt is rejected (no soft stop
+    /// is pending), and the failed cancel must not bring the soft-stop buttons
+    /// back -- the accepted NOW stop replaced the soft stop.
+    #[tokio::test]
+    async fn esc_during_a_now_interrupt_leaves_no_soft_stop_buttons() {
+        let mut app = running();
+        // The first q soft-stops; the engine accepts it.
+        assert_eq!(app.on_key(key('q')), Action::Quit);
+        shutdown_accepted(&mut app, shutdown_request::Scope::Soft);
+        assert!(app.run.soft_stop_pending);
+        // The second q interrupts; the engine accepts the NOW stop, which
+        // replaces the pending soft stop.
+        assert_eq!(app.on_key(key('q')), Action::Interrupt);
+        shutdown_accepted(&mut app, shutdown_request::Scope::Now);
+        assert!(!app.run.soft_stop_pending);
+        // Esc asks to cancel; the engine rejects it -- a NOW stop is in
+        // flight, no soft stop is pending.
+        assert_eq!(
+            app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+            Action::CancelSoftStop
+        );
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        cancel_soft_stop(
+            &mut app,
+            recording_submit(&commands, false, "no soft stop is pending"),
+        )
+        .await;
+        assert_eq!(
+            commands.lock().unwrap().as_slice(),
+            &[CommandRequest {
+                action: Some(command_request::Action::CancelSoftStop(
+                    patok_proto::CancelSoftStop {}
+                )),
+            }]
+        );
+        // The stop is still in flight, but it is the NOW stop: no buttons.
+        assert!(app.run.stopping);
+        assert_eq!(app.run.stop_buttons, None);
+        assert_eq!(app.status.as_deref(), Some("no soft stop is pending"));
+    }
+
+    /// R20.9: a failed interrupt during a pending soft stop leaves that stop
+    /// with its buttons -- the NOW request never replaced the soft stop.
+    #[tokio::test]
+    async fn a_failed_interrupt_keeps_the_pending_soft_stops_buttons() {
+        let mut app = running();
+        assert_eq!(app.on_key(key('q')), Action::Quit);
+        shutdown_accepted(&mut app, shutdown_request::Scope::Soft);
+        // The second q asks for a NOW interrupt; the key handler cleared the
+        // buttons optimistically, and the request fails.
+        assert_eq!(app.on_key(key('q')), Action::Interrupt);
+        assert_eq!(app.run.stop_buttons, None);
+        let scopes = Arc::new(Mutex::new(Vec::new()));
+        let flow = run_shutdown_family(
+            &mut app,
+            &Action::Interrupt,
+            failing_request(&scopes, "the engine is exiting"),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(flow, ShutdownFlow::Keep));
+        assert_eq!(*scopes.lock().unwrap(), vec![shutdown_request::Scope::Now]);
+        // The soft stop is still the real pending stop, so its buttons return.
+        assert!(app.run.stopping);
+        assert_eq!(app.run.stop_buttons, Some(StopButtons::SoftStop));
+        assert_eq!(
+            app.status.as_deref(),
+            Some("interrupt failed: the engine is exiting")
+        );
+    }
+
+    /// R20.9: a failed cancel of a real pending soft stop puts the stop flag
+    /// and the soft-stop buttons back.
+    #[tokio::test]
+    async fn a_failed_cancel_restores_the_real_pending_stops_buttons() {
+        let mut app = running();
+        assert_eq!(app.on_key(key('q')), Action::Quit);
+        shutdown_accepted(&mut app, shutdown_request::Scope::Soft);
+        assert_eq!(
+            app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+            Action::CancelSoftStop
+        );
+        // The key handler cleared the state optimistically; the cancel fails.
+        assert!(!app.run.stopping);
+        cancel_soft_stop(&mut app, failing_submit("gone")).await;
+        assert!(app.run.stopping);
+        assert_eq!(app.run.stop_buttons, Some(StopButtons::SoftStop));
+        assert!(
+            app.status
+                .as_deref()
+                .unwrap()
+                .starts_with("cancel failed: ")
+        );
+    }
+
+    /// R20.9: a successful cancel clears the pending flag -- the soft stop is
+    /// really cancelled.
+    #[tokio::test]
+    async fn a_successful_cancel_clears_the_pending_flag() {
+        let mut app = running();
+        assert_eq!(app.on_key(key('q')), Action::Quit);
+        shutdown_accepted(&mut app, shutdown_request::Scope::Soft);
+        assert!(app.run.soft_stop_pending);
+        assert_eq!(
+            app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+            Action::CancelSoftStop
+        );
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        cancel_soft_stop(&mut app, recording_submit(&commands, true, "")).await;
+        assert_eq!(commands.lock().unwrap().len(), 1);
+        assert!(!app.run.soft_stop_pending);
+        assert!(!app.run.stopping);
+        assert_eq!(app.run.stop_buttons, None);
+    }
+
+    /// R20.9: a Complete update through `shutdown_progress` clears the pending
+    /// flag -- the soft stop finished.
+    #[test]
+    fn a_completed_shutdown_clears_the_pending_flag() {
+        use patok_proto::{ShutdownUpdate, shutdown_update};
+
+        let mut app = running();
+        assert_eq!(app.on_key(key('q')), Action::Quit);
+        shutdown_accepted(&mut app, shutdown_request::Scope::Soft);
+        assert!(app.run.soft_stop_pending);
+        let update = ShutdownUpdate {
+            phase: shutdown_update::Phase::Complete as i32,
+            message: "Soft stop complete.".into(),
+        };
+        shutdown_progress(&mut app, shutdown_request::Scope::Soft, &update);
+        assert!(!app.run.soft_stop_pending);
+        assert!(!app.run.stopping);
+        assert_eq!(app.run.stop_buttons, None);
+    }
+
+    /// D22.1: after `q`, `q` with both scopes accepted, the shell is in its
+    /// own NOW interrupt; late soft-stop events must not alter that state.
+    #[test]
+    fn late_soft_stop_events_do_not_touch_an_own_now_interrupt() {
+        let mut app = running();
+        assert_eq!(app.on_key(key('q')), Action::Quit);
+        shutdown_accepted(&mut app, shutdown_request::Scope::Soft);
+        assert_eq!(app.on_key(key('q')), Action::Interrupt);
+        shutdown_accepted(&mut app, shutdown_request::Scope::Now);
+        assert!(app.run.stopping);
+        assert!(!app.run.soft_stop_pending);
+        assert!(app.run.own_shutdown_stream);
+
+        let status = app.status.clone();
+        app.apply(EngineEvent::SoftStopChanged { pending: true });
+        app.apply(EngineEvent::SoftStopChanged { pending: false });
+        assert!(app.run.stopping);
+        assert!(!app.run.soft_stop_pending);
+        assert_eq!(app.run.stop_buttons, None);
+        assert_eq!(app.status, status);
+    }
+
+    /// D22.1: a soft-stop end event clears the flags but keeps the message
+    /// while this shell's own shutdown stream is still on its way; the
+    /// stream's Complete update replaces the message.
+    #[test]
+    fn a_soft_stop_end_event_keeps_the_message_until_the_own_stream_completes() {
+        use patok_proto::{ShutdownUpdate, shutdown_update};
+
+        let mut app = running();
+        assert_eq!(app.on_key(key('q')), Action::Quit);
+        shutdown_accepted(&mut app, shutdown_request::Scope::Soft);
+        assert!(app.run.own_shutdown_stream);
+
+        // The engine ended the stop (another shell cancelled it, or the
+        // running task finished): the flags clear, but the message stays --
+        // a focused message frame must not lose focus before the shell's own
+        // Complete update arrives.
+        app.apply(EngineEvent::SoftStopChanged { pending: false });
+        assert!(!app.run.stopping);
+        assert!(!app.run.soft_stop_pending);
+        assert_eq!(app.run.stop_buttons, None);
+        assert_eq!(app.status.as_deref(), Some(crate::app::SOFT_STOP_PENDING));
+
+        let update = ShutdownUpdate {
+            phase: shutdown_update::Phase::Complete as i32,
+            message: "Soft stop cancelled -- the build keeps running.".into(),
+        };
+        shutdown_progress(&mut app, shutdown_request::Scope::Soft, &update);
+        assert_eq!(
+            app.status.as_deref(),
+            Some("Soft stop cancelled -- the build keeps running.")
+        );
+        assert!(!app.run.own_shutdown_stream);
+    }
+
+    /// D22.1: an idle quit and a restart state drive themselves, so both
+    /// ignore late soft-stop events.
+    #[test]
+    fn an_idle_quit_and_a_restart_ignore_soft_stop_events() {
+        // The idle quit: `q` while idle is the true quit, a NOW stop.
+        let mut app = app();
+        assert_eq!(app.on_key(key('q')), Action::Interrupt);
+        shutdown_accepted(&mut app, shutdown_request::Scope::Now);
+        assert!(app.run.stopping);
+        assert!(!app.run.soft_stop_pending);
+        let status = app.status.clone();
+        app.apply(EngineEvent::SoftStopChanged { pending: true });
+        app.apply(EngineEvent::SoftStopChanged { pending: false });
+        assert!(app.run.stopping);
+        assert!(!app.run.soft_stop_pending);
+        assert_eq!(app.run.stop_buttons, None);
+        assert_eq!(app.status, status);
+
+        // The restart: the `r` key on a version mismatch holds the restart
+        // state through its soft-stop phase.
+        let mut app = running();
+        app.check_version("0.2.0");
+        assert_eq!(app.on_key(key('r')), Action::Restart);
+        assert!(app.run.stopping);
+        assert_eq!(app.run.stop_buttons, Some(StopButtons::Restart));
+        let status = app.status.clone();
+        app.apply(EngineEvent::SoftStopChanged { pending: true });
+        app.apply(EngineEvent::SoftStopChanged { pending: false });
+        assert!(app.run.stopping);
+        assert!(!app.run.soft_stop_pending);
+        assert_eq!(app.run.stop_buttons, Some(StopButtons::Restart));
+        assert_eq!(app.status, status);
     }
 
     /// The model picker's discovery request (T8.1) carries the provider slug; a
@@ -1421,6 +1906,101 @@ mod tests {
             sent[0].action.as_ref().unwrap(),
             Proto::IndentTask(i) if i.id == "T2.1"
         ));
+    }
+
+    /// A profile switch sends the engine's profile command (T8.3); on accept
+    /// the overlay status clears and the app's profile follows at once, so a
+    /// quick second keypress cycles from the new value instead of waiting for
+    /// the engine's `ProfilesChanged` broadcast.
+    #[tokio::test]
+    async fn change_profile_sends_the_select_command_and_follows_the_profile() {
+        use patok_proto::command_request::Action as Proto;
+        use patok_proto::profile_command::Action as ProfileProto;
+        let mut app = app();
+        assert!(app.modals.push(crate::modal::Modal::Overlay));
+        app.overlay.status = Some(("stale".into(), StatusLevel::Info));
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        change_profile(
+            &mut app,
+            ProfileAction::Select(Some("cheap".into())),
+            recording_submit(&commands, true, ""),
+        )
+        .await;
+        let sent = commands.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        match sent[0].action.as_ref().unwrap() {
+            Proto::Profile(command) => match command.action.as_ref().unwrap() {
+                ProfileProto::Select(name) => assert_eq!(name, "cheap"),
+                other => panic!("unexpected profile action {other:?}"),
+            },
+            other => panic!("unexpected command {other:?}"),
+        }
+        assert_eq!(app.profile.as_deref(), Some("cheap"));
+        assert_eq!(app.overlay.status, None);
+    }
+
+    /// Selecting `default` is `Select(None)`, which the wire maps to the
+    /// proto's empty select; on accept the app's profile clears (T8.3).
+    #[tokio::test]
+    async fn change_profile_selecting_default_sends_the_empty_select() {
+        use patok_proto::command_request::Action as Proto;
+        use patok_proto::profile_command::Action as ProfileProto;
+        let mut app = app();
+        app.profile = Some("cheap".into());
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        change_profile(
+            &mut app,
+            ProfileAction::Select(None),
+            recording_submit(&commands, true, ""),
+        )
+        .await;
+        let sent = commands.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        match sent[0].action.as_ref().unwrap() {
+            Proto::Profile(command) => match command.action.as_ref().unwrap() {
+                ProfileProto::Select(name) => assert_eq!(name, ""),
+                other => panic!("unexpected profile action {other:?}"),
+            },
+            other => panic!("unexpected command {other:?}"),
+        }
+        assert_eq!(app.profile, None);
+    }
+
+    /// A rejection lands on the overlay's status line (the profile row lives
+    /// in the overlay) and leaves the app's profile unchanged; a transport
+    /// failure gets the prefix (T8.3).
+    #[tokio::test]
+    async fn change_profile_reports_a_rejection_on_the_overlay_status_line() {
+        let mut app = app();
+        assert!(app.modals.push(crate::modal::Modal::Overlay));
+        let reason = "profile 'cheap' does not exist";
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        change_profile(
+            &mut app,
+            ProfileAction::Select(Some("cheap".into())),
+            recording_submit(&commands, false, reason),
+        )
+        .await;
+        assert_eq!(
+            app.overlay.status.as_ref().map(|(text, _)| text.as_str()),
+            Some(reason)
+        );
+        assert_eq!(app.profile, None);
+        change_profile(
+            &mut app,
+            ProfileAction::Select(Some("cheap".into())),
+            failing_submit("gone"),
+        )
+        .await;
+        assert!(
+            app.overlay
+                .status
+                .as_ref()
+                .unwrap()
+                .0
+                .starts_with("profile change failed: ")
+        );
+        assert_eq!(app.profile, None);
     }
 
     /// Every other action keeps its own arm in the event loop: the shared

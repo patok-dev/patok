@@ -1,10 +1,13 @@
 use patok_config::daemon_readout;
-use patok_core::event::{AgentRole, EngineEvent, Snapshot};
+use patok_core::event::{AgentRole, AgentSlot, EngineEvent, Snapshot};
+use patok_core::rejection::{BUILD_ALREADY_RUNNING, NO_PENDING_TASKS, NO_TASK_FILE};
 use patok_providers::ProviderKind;
 use tokio_util::sync::CancellationToken;
 
 use super::state::{RunState, State};
 use super::{AttachError, Attachment, Engine};
+use crate::agents::Agent;
+use crate::context::SessionContext;
 use crate::session::{Session, SessionKind};
 use crate::task_list::EditFailure;
 use crate::taskfile::{MoveDirection, RemoveOutcome, TaskEditOutcome};
@@ -24,7 +27,7 @@ impl StartCommand {
     /// The rejection when a build session is active.
     pub(crate) fn running_rejection(self) -> &'static str {
         match self {
-            Self::Build => "a build is already running",
+            Self::Build => BUILD_ALREADY_RUNNING,
             _ => "a build is running; wait for it to finish",
         }
     }
@@ -75,12 +78,15 @@ impl Engine {
         // The display fields and the settings readout come from the central config: a
         // settings swap holds this lock only briefly and never the state lock inside it,
         // so they are consistent.
-        let (provider, model, settings) = {
+        let (provider, model, settings, overrides, profiles, profile) = {
             let central = self.central();
             (
                 central.provider_name.clone(),
                 central.model.clone(),
                 daemon_readout(&central.settings),
+                central.overrides.clone(),
+                central.profiles.clone(),
+                central.settings.profile.clone(),
             )
         };
         // A missing task file leaves the queue as it is; start_build reports it.
@@ -95,8 +101,14 @@ impl Engine {
             provider,
             model: model.unwrap_or_default(),
             settings,
+            overrides,
+            profiles,
+            profile,
             pipeline: state.pipeline.clone(),
             model_catalog: state.model_catalog.values().cloned().collect(),
+            // A shell that attaches while a soft stop is pending sees the
+            // same pending state as the shell that requested it (D22.1).
+            soft_stop_pending: state.stop.is_soft(),
             recent: state.recent.iter().cloned().collect(),
         };
         let events = self.inner.events.subscribe();
@@ -116,16 +128,53 @@ impl Engine {
     /// context. Errors are user-facing rejection reasons.
     pub fn start_build(&self) -> Result<(), String> {
         let cancel = CancellationToken::new();
-        let mut ctx = self.session_context(cancel.clone())?;
+        let ctx = self.session_context(cancel.clone())?;
+        self.start_build_session(ctx, cancel)
+    }
+
+    /// [`Engine::start_build`] with this one session in sprint mode; the saved and
+    /// central run mode stay as they are. With `profile`, the session runs on that
+    /// profile instead of the configured one (see
+    /// [`Engine::profile_session_context`]); nothing is persisted.
+    pub fn start_sprint_build(&self, profile: Option<&str>) -> Result<(), String> {
+        let cancel = CancellationToken::new();
+        let ctx = match profile {
+            Some(profile) => {
+                // A busy engine wins over every other refusal, including an
+                // unknown profile name: the running build is left alone.
+                Self::check_start(&self.state(), StartCommand::Build)?;
+                self.profile_session_context(profile, cancel.clone())?
+                    .with_sprint_mode()
+            }
+            None => self.session_context(cancel.clone())?.with_sprint_mode(),
+        };
+        self.start_build_session(ctx, cancel)
+    }
+
+    /// The shared body of the build starts, on the session context `ctx`.
+    fn start_build_session(
+        &self,
+        mut ctx: SessionContext,
+        cancel: CancellationToken,
+    ) -> Result<(), String> {
         let path = self.inner.task_list.path();
-        let pending = self
-            .inner
-            .task_list
-            .next_pending()
-            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        // The rejection is decided here but only returned after
+        // `check_start`, so a busy engine still wins over it.
+        let pending = match self.inner.task_list.next_pending() {
+            Ok(task) => task.ok_or_else(|| format!("{NO_PENDING_TASKS} in {TASK_FILE}")),
+            // A headless --profile run: the profile name is already
+            // validated, and a missing task file gets its own rejection so
+            // the driver can tell it apart from a file that was read and
+            // holds nothing runnable. Every other read error still fails
+            // the start.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && ctx.profile_pinned() => {
+                Err(format!("{NO_TASK_FILE}: {TASK_FILE} does not exist"))
+            }
+            Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+        };
         let mut state = self.state();
         Self::check_start(&state, StartCommand::Build)?;
-        let task = pending.ok_or_else(|| format!("no pending tasks in {TASK_FILE}"))?;
+        let task = pending?;
 
         // Create both directories before any state changes, so a filesystem
         // failure rejects the start without leaving a half-started session.
@@ -140,13 +189,20 @@ impl Engine {
         ctx = ctx.with_session_path(session_path.clone());
 
         state.cancel = cancel.clone();
-        // A new session starts a new batch-review group: the same leading number recurring after a different task ran
+        // A new session starts a new groupwise-review group: the same leading number recurring after a different task ran
         // starts a fresh group with a fresh base, and an interrupted group
         // resumes through the open-group record (see `BuildPipeline::note_group`).
         state.group_number = None;
         state.group_base = None;
         state.current_task = Some(task.id.clone());
         state.current_task_dir = Some(task_path.clone());
+        // Hold the session's profile for the discovery-schedule rule: while
+        // the build runs, a central profile change waits for the session's
+        // task or group boundary instead of reconfiguring the schedule now
+        // (T15.2). A pinned-profile session (a headless --profile run) holds
+        // nothing: the shared schedule keeps following the central profile,
+        // and build_ended must not apply the session's profile afterwards.
+        state.build_profile = (!ctx.profile_pinned()).then(|| ctx.settings().profile.clone());
 
         // Emit session open marker and run retention pruning before first event
         let retention_tasks = ctx.settings().history_retention_tasks;
@@ -231,6 +287,15 @@ impl Engine {
         // Set session path in context for task open/close markers
         ctx = ctx.with_session_path(session_path);
 
+        // Build the planner agent and its prompt before announcing (T12.1), so
+        // the announced prompt equals the sent one; the built prompt travels
+        // with the session kind so the step does not rebuild it.
+        let agent = crate::agents::AppendPlannerAgent::new(
+            request,
+            crate::task_list::file::last_group(&before),
+        );
+        let prompt = crate::step::agent_run::AgentPrompt::of(&agent);
+
         // The planner announces itself before the planning flag flips (T24.1),
         // so the shell's header and output frame title show the Planner from
         // the moment the run starts.
@@ -240,16 +305,17 @@ impl Engine {
             AgentRole::Planner,
             role_provider.slug(),
             role_model.as_deref(),
+            &prompt.prompt,
+            None,
         );
         state.run = state.run.planning_started();
         self.emit_locked(&mut state, EngineEvent::PlanningChanged { planning: true });
         drop(state);
 
-        let request = request.to_string();
         tokio::spawn(async move {
             Session::new(
                 SessionKind::AddTasks {
-                    request,
+                    prompt,
                     before,
                     start,
                 },
@@ -263,9 +329,7 @@ impl Engine {
 
     /// Starts one research queue-creation run (T69.1): the research agent
     /// investigates the project and appends the resulting tasks to the task
-    /// file. A fresh same-kind research report on disk is reused without a
-    /// session (the T68.1 reuse window covers the queue-creation reports).
-    /// Errors are user-facing rejection reasons.
+    /// file. Errors are user-facing rejection reasons.
     pub fn start_queue_creation(&self, kind: QueueCreation) -> Result<(), String> {
         let cancel = CancellationToken::new();
         let mut ctx = self.session_context(cancel.clone())?;
@@ -298,6 +362,17 @@ impl Engine {
         // Set session path in context for task open/close markers
         ctx = ctx.with_session_path(session_path);
 
+        // Compute slot before taking the guard to avoid deadlock
+        // In a fan-out, agent 1 was already announced, so its finished event matches.
+        let fanout = ctx.has_fanout(AgentRole::Research);
+        let slot = fanout.then_some(AgentSlot::Agent(1));
+
+        // Build the opening agent's prompt before announcing (T12.1), so the
+        // announced prompt equals the sent one. The same helper the step paths
+        // use keeps the two from drifting.
+        let opening = crate::step::queue_research::opening_agent(kind, fanout);
+        let opening_prompt = opening.user_prompt();
+
         // The research agent announces itself before the planning flag flips,
         // so the shell's header and output frame title show Research from the
         // moment the run starts (T24.1).
@@ -307,6 +382,8 @@ impl Engine {
             AgentRole::Research,
             role_provider.slug(),
             role_model.as_deref(),
+            &opening_prompt,
+            slot,
         );
         state.run = state.run.planning_started();
         self.emit_locked(&mut state, EngineEvent::PlanningChanged { planning: true });
@@ -440,7 +517,11 @@ impl Engine {
     /// session's commit step `write_progress` reporting a missing line, a
     /// documented no-op warning. Other pending tasks may be renumbered and a
     /// `## ` heading left empty is pruned; the reconcile that follows picks
-    /// up the new ids. Errors are user-facing rejection reasons.
+    /// up the new ids. An accepted removal during a planner, queue-creation
+    /// or discovery run survives that run's post-session append check and any
+    /// restore -- the run's recorded baseline and injected-chunk ledger are
+    /// rebased by the removal -- while the agent's own changes to existing
+    /// lines are still rejected. Errors are user-facing rejection reasons.
     pub async fn remove_task(&self, id: &str) -> Result<(), String> {
         let id = id.trim();
         if id.is_empty() {

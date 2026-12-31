@@ -12,8 +12,8 @@
 //!   `SessionCloseGuard`, `TaskOpen` from `begin_task` and the first-task path, `TaskClose`
 //!   after `TaskFinished`
 //! - **Files written elsewhere into the same dirs:** raw `-raw.jsonl` and `-result.json` from
-//!   `step::agent_run`, Markdown artifacts from `artifact::write_artifact`, batch review output
-//!   in the batch's last task dir (`OpenGroup::task_dirs`)
+//!   `step::agent_run`, Markdown artifacts from `artifact::write_artifact`, groupwise review output
+//!   in the group's last task dir (`OpenGroup::task_dirs`)
 //! - `open-group.json` lives outside the root in the project data dir
 //! - **Retention:** `prune` at session open removes task dirs beyond `history_retention_tasks`
 //!   OR older than `history_retention_days`, session dirs left empty after pruning, and

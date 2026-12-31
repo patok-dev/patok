@@ -26,9 +26,9 @@ use super::state::{Resolver, State};
 /// How long one harness gets to report its models.
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The six (field, provider, model) role settings, in the order of
+/// The five (field, provider, model) role settings, in the order of
 /// `model_selection_warnings` in `patok-config`, which this mirrors.
-fn role_models(s: &DaemonSettings) -> [(&'static str, ProviderName, &str); 6] {
+fn role_models(s: &DaemonSettings) -> [(&'static str, ProviderName, &str); 5] {
     [
         (
             "research_model",
@@ -55,16 +55,11 @@ fn role_models(s: &DaemonSettings) -> [(&'static str, ProviderName, &str); 6] {
             s.discovery_provider,
             s.discovery_model.as_deref().unwrap_or_default(),
         ),
-        (
-            "orchestrator_model",
-            s.orchestrator_provider,
-            s.orchestrator_model.as_deref().unwrap_or_default(),
-        ),
     ]
 }
 
-/// The six role provider settings, in the order of `role_models`.
-pub(super) fn role_providers(s: &DaemonSettings) -> [ProviderName; 6] {
+/// The five role provider settings, in the order of `role_models`.
+pub(super) fn role_providers(s: &DaemonSettings) -> [ProviderName; 5] {
     role_models(s).map(|(_, provider, _)| provider)
 }
 
@@ -181,9 +176,8 @@ fn failed(kind: ProviderKind, reason: &str) -> ProviderCatalog {
     }
 }
 
-/// The distinct providers in the `*_provider` settings that support model selection
-/// (Vibe never does: its catalog entry has no model selection, so there is nothing to
-/// discover or validate), in role order.
+/// The distinct providers in the `*_provider` settings that support model selection,
+/// in role order.
 fn model_selection_kinds(settings: &DaemonSettings) -> Vec<ProviderKind> {
     let mut kinds: Vec<ProviderKind> = vec![];
     for kind in role_models(settings)
@@ -192,6 +186,23 @@ fn model_selection_kinds(settings: &DaemonSettings) -> Vec<ProviderKind> {
         .filter(|kind| kind.info().supports_model_selection)
     {
         if !kinds.contains(&kind) {
+            kinds.push(kind);
+        }
+    }
+    // Also include providers from extra agents lists
+    for agent in [
+        &settings.research_extra_agents[..],
+        &settings.planner_extra_agents[..],
+        &settings.reviewer_extra_agents[..],
+        &settings.discovery_extra_agents[..],
+    ]
+    .iter()
+    .flat_map(|agents| agents.iter())
+    {
+        if let Some(kind) = agent.provider.kind()
+            && kind.info().supports_model_selection
+            && !kinds.contains(&kind)
+        {
             kinds.push(kind);
         }
     }
@@ -468,7 +479,6 @@ mod tests {
             builder_provider: provider,
             reviewer_provider: provider,
             discovery_provider: provider,
-            orchestrator_provider: provider,
             builder_model: Some(model.into()),
             ..Default::default()
         }
@@ -531,12 +541,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn vibe_is_never_asked() {
-        let vibe = mock(&[]);
+    async fn vibe_is_asked_and_an_unknown_model_warns() {
+        let vibe = mock(&["mistral-large"]);
         let r = resolver(mock(&[]), mock(&[]), vibe.clone());
         let settings = builder(ProviderName::Vibe, "nope");
-        assert!(validate(&settings, &r).await.is_empty());
-        assert_eq!(vibe.discovery_calls(), 0);
+        assert_eq!(
+            validate(&settings, &r).await,
+            [unknown("builder_model", "nope", "Vibe")]
+        );
+        assert_eq!(vibe.discovery_calls(), 1);
     }
 
     #[tokio::test]

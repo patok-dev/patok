@@ -8,7 +8,7 @@ use crate::pipeline::PipelineState;
 use crate::settings::{ApplyTiming, SettingValue};
 use crate::task::Task;
 
-use super::agent::AgentEvent;
+use super::agent::{AgentEvent, AgentSlot};
 
 /// Engine phases. Planning arrives with a later MVP.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +59,8 @@ pub enum EngineEvent {
     },
     Agent {
         event: AgentEvent,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slot: Option<AgentSlot>,
     },
     /// The engine's active agent changed: the plan stage's planner session, or the
     /// builder session running after it (T11.1). Replayed with the recent events so
@@ -74,11 +76,18 @@ pub enum EngineEvent {
     /// on and the configured model when one exists. Emitted before the session is
     /// created, so a run that later fails or is interrupted still leaves its
     /// starting line. Replayed with the recent events, so the pair with
-    /// [`EngineEvent::AgentFinished`] survives a reattach.
+    /// [`EngineEvent::AgentFinished`] survives a reattach. `prompt` (T12.1) is
+    /// the exact user prompt the session is sent: the shell prints it in the
+    /// notice colour directly after the started line, so the operator sees what
+    /// the agent was asked.
     AgentStarted {
         agent: String,
         provider: String,
         model: Option<String>,
+        #[serde(default)]
+        prompt: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slot: Option<AgentSlot>,
     },
     /// One agent session ended (T42.1): the agent type name, how it ended and the
     /// session's total duration. Replayed with the recent events, so a shell that
@@ -87,6 +96,8 @@ pub enum EngineEvent {
         agent: String,
         outcome: SessionOutcome,
         duration_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slot: Option<AgentSlot>,
     },
     /// The task list as read from disk after the engine changed it.
     TasksChanged {
@@ -99,6 +110,17 @@ pub enum EngineEvent {
     /// A discovery round started or finished.
     DiscoveryChanged {
         discovering: bool,
+    },
+    /// A soft stop started or ended (D22.1): `pending` is true while the
+    /// engine holds a cancellable soft stop. Emitted only when the soft-stop
+    /// state flips, so a shell that attached mid-stop -- or a second shell
+    /// while another requested the stop -- shows the same pending message
+    /// and soft-stop buttons as the requester, and clears them when the stop
+    /// is cancelled or completes. Replayed with the recent events; the
+    /// attach snapshot's `soft_stop_pending` field carries the current state
+    /// and wins over the replay.
+    SoftStopChanged {
+        pending: bool,
     },
     TaskFinished {
         id: String,
@@ -125,6 +147,26 @@ pub enum EngineEvent {
     ModelCatalogChanged {
         catalog: ProviderCatalog,
     },
+    /// The override source map changed: carries the full map of daemon field keys
+    /// to their override source names. Emitted when override sources change (e.g.,
+    /// when a config file is reloaded or environment variables change), even if
+    /// the effective values are unchanged. Replayed with recent events so a
+    /// reattaching shell sees the current override state.
+    OverridesChanged {
+        #[serde(default)]
+        overrides: BTreeMap<String, String>,
+    },
+    /// The profile list or active profile changed: emitted when profiles are
+    /// added, renamed, deleted, or the active profile is selected. Replayed
+    /// with recent events so a reattaching shell sees the current profile state.
+    ProfilesChanged {
+        /// All profile names, sorted.
+        #[serde(default)]
+        profiles: Vec<String>,
+        /// The currently active profile name, or `None` for the default profile.
+        #[serde(default)]
+        active: Option<String>,
+    },
     Notice {
         level: NoticeLevel,
         text: String,
@@ -144,10 +186,13 @@ impl EngineEvent {
             Self::TasksChanged { .. } => "tasks_changed",
             Self::PlanningChanged { .. } => "planning_changed",
             Self::DiscoveryChanged { .. } => "discovery_changed",
+            Self::SoftStopChanged { .. } => "soft_stop_changed",
             Self::TaskFinished { .. } => "task_finished",
             Self::ConfigChanged { .. } => "config_changed",
             Self::PipelineChanged { .. } => "pipeline_changed",
             Self::ModelCatalogChanged { .. } => "model_catalog_changed",
+            Self::OverridesChanged { .. } => "overrides_changed",
+            Self::ProfilesChanged { .. } => "profiles_changed",
             Self::Notice { .. } => "notice",
         }
     }
@@ -221,6 +266,17 @@ pub struct Snapshot {
     /// `ConfigChanged` events).
     #[serde(default)]
     pub settings: BTreeMap<String, SettingValue>,
+    /// Override sources for daemon settings: maps field keys to the source name
+    /// (the project's "patok.config.toml" or an environment variable name; the user
+    /// files `config.toml` and `config.local.toml` are never override sources).
+    #[serde(default)]
+    pub overrides: BTreeMap<String, String>,
+    /// All profile names defined across config files, sorted. Empty if no profiles exist.
+    #[serde(default)]
+    pub profiles: Vec<String>,
+    /// The currently active profile name, or `None` for the default profile.
+    #[serde(default)]
+    pub profile: Option<String>,
     /// The pipeline rail: the enabled stage tiles in order
     /// plus the three standalone tiles, as the engine computed it at attach time.
     #[serde(default)]
@@ -229,6 +285,12 @@ pub struct Snapshot {
     /// `ModelCatalogChanged`.
     #[serde(default)]
     pub model_catalog: Vec<ProviderCatalog>,
+    /// A soft stop is pending (D22.1): no new unit of work starts once the
+    /// running one ends, and the stop is cancellable. An attaching shell
+    /// shows the pending message and the soft-stop buttons from this flag,
+    /// so it sees the same state as the shell that requested the stop.
+    #[serde(default)]
+    pub soft_stop_pending: bool,
     /// Recent events (bounded), replayed so a reattaching shell sees the running agent's output.
     pub recent: Vec<EngineEvent>,
 }
@@ -255,6 +317,7 @@ mod tests {
                 name: "Bash".into(),
                 input: "ls".into(),
             },
+            slot: None,
         };
         assert_eq!(event.kind(), "agent");
         assert_eq!(
@@ -283,6 +346,7 @@ mod tests {
             agent: "builder".into(),
             outcome: SessionOutcome::Failed,
             duration_ms: 125_000,
+            slot: None,
         };
         assert_eq!(event.kind(), "agent_finished");
         assert_eq!(
@@ -304,6 +368,7 @@ mod tests {
             agent: "builder".into(),
             outcome: SessionOutcome::Finished,
             duration_ms: 1,
+            slot: None,
         };
         let json = String::from_utf8(agent.to_payload()).unwrap();
         assert!(json.contains(r#""outcome":"finished""#), "{json}");
@@ -348,6 +413,9 @@ mod tests {
             settings: [("run_mode".to_string(), SettingValue::Str("sprint".into()))]
                 .into_iter()
                 .collect(),
+            overrides: BTreeMap::new(),
+            profiles: vec![],
+            profile: None,
             pipeline: PipelineState::today(),
             model_catalog: vec![ProviderCatalog {
                 provider: "codex".into(),
@@ -359,6 +427,7 @@ mod tests {
                     listed: true,
                 }],
             }],
+            soft_stop_pending: false,
             recent: vec![],
         };
         let decoded = Snapshot::from_state(&snapshot.to_state()).unwrap();
@@ -398,6 +467,46 @@ mod tests {
         assert_eq!(snapshot.project_dir, "/p");
         assert!(snapshot.settings.is_empty());
         assert!(snapshot.model_catalog.is_empty());
+        assert!(!snapshot.soft_stop_pending);
+    }
+
+    #[test]
+    fn soft_stop_changed_round_trips_with_kind() {
+        for pending in [true, false] {
+            let event = EngineEvent::SoftStopChanged { pending };
+            assert_eq!(event.kind(), "soft_stop_changed");
+            assert_eq!(
+                EngineEvent::from_payload(&event.to_payload()).unwrap(),
+                event
+            );
+        }
+        let json =
+            String::from_utf8(EngineEvent::SoftStopChanged { pending: true }.to_payload()).unwrap();
+        assert!(json.contains(r#""kind":"soft_stop_changed""#), "{json}");
+        assert!(json.contains(r#""pending":true"#), "{json}");
+
+        // The snapshot field round-trips too, so an attach during a pending
+        // soft stop carries the state.
+        let snapshot = Snapshot {
+            project_dir: "/p".into(),
+            phase: Phase::Running,
+            tasks: vec![],
+            current_task: None,
+            planning: false,
+            discovering: false,
+            provider: String::new(),
+            model: String::new(),
+            settings: BTreeMap::new(),
+            overrides: BTreeMap::new(),
+            profiles: vec![],
+            profile: None,
+            pipeline: PipelineState::today(),
+            model_catalog: vec![],
+            soft_stop_pending: true,
+            recent: vec![],
+        };
+        let decoded = Snapshot::from_state(&snapshot.to_state()).unwrap();
+        assert!(decoded.soft_stop_pending);
     }
 
     #[test]
@@ -459,5 +568,58 @@ mod tests {
                 "{json}"
             );
         }
+    }
+
+    #[test]
+    fn profiles_changed_round_trips_with_kind() {
+        let event = EngineEvent::ProfilesChanged {
+            profiles: vec!["alpha".into(), "beta".into()],
+            active: Some("beta".into()),
+        };
+        assert_eq!(event.kind(), "profiles_changed");
+        assert_eq!(
+            EngineEvent::from_payload(&event.to_payload()).unwrap(),
+            event
+        );
+    }
+
+    #[test]
+    fn profiles_changed_with_empty_list_round_trips() {
+        let event = EngineEvent::ProfilesChanged {
+            profiles: vec![],
+            active: None,
+        };
+        assert_eq!(event.kind(), "profiles_changed");
+        assert_eq!(
+            EngineEvent::from_payload(&event.to_payload()).unwrap(),
+            event
+        );
+    }
+
+    #[test]
+    fn snapshot_round_trips_with_profile_fields() {
+        let snapshot = Snapshot {
+            project_dir: "/p".into(),
+            phase: Phase::Startup,
+            tasks: vec![],
+            current_task: None,
+            planning: false,
+            discovering: false,
+            provider: "claude".into(),
+            model: String::new(),
+            settings: [("run_mode".to_string(), SettingValue::Str("sprint".into()))]
+                .into_iter()
+                .collect(),
+            overrides: BTreeMap::new(),
+            profiles: vec!["alpha".into(), "beta".into()],
+            profile: Some("beta".into()),
+            pipeline: PipelineState::today(),
+            model_catalog: vec![],
+            soft_stop_pending: false,
+            recent: vec![],
+        };
+        let decoded = Snapshot::from_state(&snapshot.to_state()).unwrap();
+        assert_eq!(decoded.profiles, snapshot.profiles);
+        assert_eq!(decoded.profile, snapshot.profile);
     }
 }

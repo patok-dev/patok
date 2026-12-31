@@ -9,6 +9,6 @@ expression: screen
 │▶ T1.2  add the parser for task files    │
 │○ T1.3  wire the engine to the shell     │
 │                                         │
-│ a add · e edit · d delete · ↑↓ select   │
+│ a add · e edit · Space read · d delete  │
 └─────────────────────────────────────────┘
                   [ Esc ] stop  [ m ] menu

@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 anyhow.workspace = true
+futures.workspace = true
 patok-config.workspace = true
 patok-core.workspace = true
 patok-proto.workspace = true
@@ -15,7 +16,6 @@ patok-providers.workspace = true
 patok-wire.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-stream.workspace = true

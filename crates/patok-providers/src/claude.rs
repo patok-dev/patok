@@ -167,6 +167,14 @@ fn build_args(request: &SessionRequest) -> Vec<String> {
             .collect();
         args.extend(["--allowedTools".into(), tools.join(",")]);
     }
+    // `--allowedTools` only pre-approves; the user's own permission settings can allow more,
+    // so a read-only session also denies every tool that writes or runs commands.
+    if request.read_only {
+        args.extend([
+            "--disallowedTools".into(),
+            "Bash,Edit,Write,NotebookEdit".into(),
+        ]);
+    }
     args
 }
 
@@ -499,6 +507,34 @@ fn strip_escapes(line: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_read_only_session_denies_the_writing_tools() {
+        let (mut request, _rx) = crate::test_util::request("p", None, crate::REVIEWER_TOOLS);
+        assert!(!build_args(&request).contains(&"--disallowedTools".to_string()));
+        request.read_only = true;
+        let args = build_args(&request).join(" ");
+        assert!(args.contains("--allowedTools Read,Glob,Grep"), "{args}");
+        assert!(
+            args.contains("--disallowedTools Bash,Edit,Write,NotebookEdit"),
+            "{args}"
+        );
+    }
+
+    /// A solo discovery session writes the task file: its allowlist
+    /// pre-approves Edit and Write, and with read_only false no deny list
+    /// is passed.
+    #[test]
+    fn a_solo_discovery_session_preapproves_edit_and_write() {
+        let (request, _rx) = crate::test_util::request("p", None, crate::DISCOVERY_TOOLS);
+        assert!(!request.read_only);
+        let args = build_args(&request).join(" ");
+        assert!(
+            args.contains("--allowedTools Read,Glob,Grep,Edit,Write"),
+            "{args}"
+        );
+        assert!(!args.contains("--disallowedTools"), "{args}");
+    }
+
     use super::*;
 
     fn events(parser: &mut StreamParser, line: &str) -> Vec<AgentEvent> {

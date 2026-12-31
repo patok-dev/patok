@@ -17,10 +17,17 @@
       "$ref": "#/$defs/Theme"
     },
     "truecolor": {
-      "description": "`None` means auto-detect; `Some(true)` forces RGB, `Some(false)` forces 256-color.",
+      "description": "`None` means auto-detect; `Some(true)` forces RGB, `Some(false)` forces 256-color.\nA config file may also write the string `\"auto\"` to override a lower file's\nforced value with an explicit auto-detect.",
       "type": [
         "boolean",
+        "string",
         "null"
+      ],
+      "enum": [
+        true,
+        false,
+        "auto",
+        null
       ]
     },
     "update_channel": {

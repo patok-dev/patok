@@ -6,10 +6,10 @@
 //! by both an orchestrator [`Notice`](crate::event::EngineEvent::Notice) and
 //! an agent's `Stderr`/`Error` events.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
-use crate::event::{AgentEvent, EngineEvent, NoticeLevel, SessionOutcome, TaskOutcome};
+use crate::event::{AgentEvent, AgentSlot, EngineEvent, NoticeLevel, SessionOutcome, TaskOutcome};
 use crate::settings::ApplyTiming;
 
 /// Output lines kept; older ones scroll off for good.
@@ -59,6 +59,14 @@ pub struct Pane {
     pub lines: VecDeque<OutLine>,
     /// Whether the last line is a streaming line that deltas append to.
     open: bool,
+    /// Partial line buffers per slot for multi-agent streaming.
+    /// Buffering exists because interleaved deltas from different agents
+    /// would otherwise merge into one line. Headless output requires that
+    /// only the last line ever grows, so we buffer deltas per slot and
+    /// flush when a complete line is available.
+    partial: BTreeMap<AgentSlot, String>,
+    /// Number of lines evicted from the front due to OUTPUT_LIMIT.
+    evicted: usize,
 }
 
 impl Pane {
@@ -72,6 +80,11 @@ impl Pane {
         self.open
     }
 
+    /// Returns the number of evicted lines.
+    pub fn evicted(&self) -> usize {
+        self.evicted
+    }
+
     /// Pushes one completed line, closing the streaming line.
     pub fn push(&mut self, line: OutLine) {
         self.open = false;
@@ -81,6 +94,7 @@ impl Pane {
     fn add(&mut self, line: OutLine) {
         if self.lines.len() == OUTPUT_LIMIT {
             self.lines.pop_front();
+            self.evicted += 1;
         }
         self.lines.push_back(line);
     }
@@ -105,6 +119,133 @@ impl Pane {
             }
             self.open = true;
         }
+    }
+
+    /// Applies event output to the pane, handling per-slot buffering for multi-agent execution.
+    ///
+    /// - `slot == None`: push the lines and call `append`, exactly as before (backward compatible).
+    /// - `slot == Some`, delta: add it to `partial[slot]`, then push each completed line as a labelled
+    ///   `LineKind::Text` line with `LineOrigin::Agent`.
+    /// - `slot == Some`, lines: first flush `partial[slot]`. Then, for lines with `origin == Agent`,
+    ///   split on `\n` and push each piece with the label. Empty pieces are kept for
+    ///   `LineKind::Notice` lines (a prompt's blank lines, T12.1, show as a labelled
+    ///   blank row) and skipped for every other kind. `Orchestrator`-origin lines
+    ///   (started and finished status) already name the agent, so push them unprefixed.
+    pub fn apply(&mut self, out: EventLines) {
+        let slot = out.slot;
+
+        match slot {
+            None => {
+                // Original behavior: push lines and append delta
+                for line in out.lines {
+                    self.push(line);
+                }
+                if let Some(chunk) = out.append {
+                    self.append(LineOrigin::Agent, &chunk);
+                }
+            }
+            Some(slot) => {
+                // Multi-agent: buffer deltas and label lines
+
+                // First, flush any partial content for this slot if we have complete lines
+                if let Some(chunk) = out.append {
+                    // Take ownership of current partial content, if any
+                    let current = self.partial.remove(&slot);
+                    let new_content = format!("{}{}", current.as_deref().unwrap_or(""), chunk);
+
+                    // Check if the content contains newlines that complete lines
+                    let parts: Vec<&str> = new_content.split('\n').collect();
+                    if parts.len() > 1 {
+                        // We have completed lines
+                        let completed: Vec<String> = parts[..parts.len() - 1]
+                            .iter()
+                            .filter(|s| !s.is_empty())
+                            .map(|s| s.to_string())
+                            .collect();
+
+                        for line_text in completed {
+                            let labelled = Self::label_line(slot, &line_text);
+                            self.push(OutLine {
+                                kind: LineKind::Text,
+                                origin: LineOrigin::Agent,
+                                text: labelled,
+                            });
+                        }
+
+                        // Keep the last incomplete part
+                        let last_part = parts[parts.len() - 1].to_string();
+                        if !last_part.is_empty() {
+                            self.partial.insert(slot, last_part);
+                        }
+                    } else {
+                        // No newlines, buffer it
+                        self.partial.insert(slot, new_content);
+                    }
+                }
+
+                // Process completed lines from out.lines
+                for line in out.lines {
+                    // Flush any partial content for this slot first
+                    if let Some(partial_text) = self.partial.get(&slot) {
+                        if !partial_text.is_empty() {
+                            let labelled = Self::label_line(slot, partial_text);
+                            self.push(OutLine {
+                                kind: LineKind::Text,
+                                origin: LineOrigin::Agent,
+                                text: labelled,
+                            });
+                        }
+                        self.partial.remove(&slot);
+                    }
+
+                    // For Agent-origin lines, label them; Orchestrator lines already name the agent
+                    if line.origin == LineOrigin::Agent {
+                        // Split on newlines and push each piece. Notice lines
+                        // (a session's prompt, T12.1) keep their blank lines so
+                        // the prompt's shape survives; every other kind skips
+                        // them as before.
+                        let keep_blank = line.kind == LineKind::Notice;
+                        for piece in line.text.split('\n') {
+                            if keep_blank || !piece.is_empty() {
+                                let labelled = Self::label_line(slot, piece);
+                                self.push(OutLine {
+                                    kind: line.kind,
+                                    origin: LineOrigin::Agent,
+                                    text: labelled,
+                                });
+                            }
+                        }
+                    } else {
+                        // Orchestrator-origin lines (started/finished) already have the agent name
+                        self.push(line);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Flushes all partial buffers, writing any incomplete lines as-is.
+    /// Returns whether a line was pushed.
+    pub fn flush_partial(&mut self) -> bool {
+        let partial = std::mem::take(&mut self.partial);
+        let pushed = !partial.is_empty();
+        for (slot, text) in partial {
+            self.push(OutLine {
+                kind: LineKind::Text,
+                origin: LineOrigin::Agent,
+                text: Self::label_line(slot, &text),
+            });
+        }
+        pushed
+    }
+
+    /// Labels a line with the slot identifier: `[1] `, `[2] `, or `[orchestrator] `.
+    fn label_line(slot: AgentSlot, text: &str) -> String {
+        let prefix = match slot {
+            AgentSlot::Agent(n) => format!("[{n}] "),
+            AgentSlot::Orchestrator => "[orchestrator] ".to_string(),
+        };
+        format!("{prefix}{text}")
     }
 }
 
@@ -159,6 +300,46 @@ pub fn finished_line(agent: &str, outcome: SessionOutcome, duration: Duration) -
     )
 }
 
+/// The started line for multi-agent execution: includes the slot identifier
+/// when present (e.g., "Research 2 started (codex)").
+pub fn started_line_with_slot(
+    agent: &str,
+    provider: &str,
+    model: Option<&str>,
+    slot: Option<AgentSlot>,
+) -> String {
+    let name = match slot {
+        Some(AgentSlot::Agent(n)) => format!("{} {}", agent_display(agent), n),
+        Some(AgentSlot::Orchestrator) => format!("{} orchestrator", agent_display(agent)),
+        None => agent_display(agent),
+    };
+    match model {
+        Some(model) => format!("{name} started ({provider}, {model})"),
+        None => format!("{name} started ({provider})"),
+    }
+}
+
+/// The finished line for multi-agent execution: includes the slot identifier
+/// when present (e.g., "Research 2 finished in 5 sec").
+pub fn finished_line_with_slot(
+    agent: &str,
+    outcome: SessionOutcome,
+    duration: Duration,
+    slot: Option<AgentSlot>,
+) -> String {
+    let name = match slot {
+        Some(AgentSlot::Agent(n)) => format!("{} {}", agent_display(agent), n),
+        Some(AgentSlot::Orchestrator) => format!("{} orchestrator", agent_display(agent)),
+        None => agent_display(agent),
+    };
+    let word = match outcome {
+        SessionOutcome::Done | SessionOutcome::Finished => "finished",
+        SessionOutcome::Failed => "failed",
+        SessionOutcome::Cancelled => "cancelled",
+    };
+    format!("{} {word} in {}", name, human_duration(duration))
+}
+
 /// What one engine event adds to the output pane.
 #[derive(Debug, PartialEq, Eq)]
 pub struct EventLines {
@@ -171,6 +352,9 @@ pub struct EventLines {
     /// streaming line, an append keeps it open unless the chunk ends a
     /// line, and an event with no output leaves it alone.
     pub open: bool,
+    /// The slot this output belongs to, if any. Used for per-agent tabs and
+    /// labelled output in multi-agent execution.
+    pub slot: Option<AgentSlot>,
 }
 
 /// What one engine event adds to the output pane: the completed lines to
@@ -188,20 +372,49 @@ pub fn event_lines(event: &EngineEvent, open: bool) -> EventLines {
             agent,
             provider,
             model,
-        } => line(
-            LineOrigin::Orchestrator,
-            LineKind::Status,
-            started_line(agent, provider, model.as_deref()),
-        ),
+            prompt,
+            slot,
+        } => {
+            let mut result = line(
+                LineOrigin::Orchestrator,
+                LineKind::Status,
+                started_line_with_slot(agent, provider, model.as_deref(), *slot),
+            );
+            // T12.1: the full prompt follows the started line, one Notice line
+            // per prompt line, blank lines kept and nothing truncated. The
+            // lines carry the Agent origin so per-agent tabs and the slotted
+            // pane label pick them up, and orchestrator.log (which keeps only
+            // Orchestrator-origin lines) stays without them.
+            for prompt_line in prompt.lines() {
+                result.lines.push(OutLine {
+                    kind: LineKind::Notice,
+                    origin: LineOrigin::Agent,
+                    text: prompt_line.to_string(),
+                });
+            }
+            result.slot = *slot;
+            result
+        }
         EngineEvent::AgentFinished {
             agent,
             outcome,
             duration_ms,
-        } => line(
-            LineOrigin::Orchestrator,
-            LineKind::Status,
-            finished_line(agent, *outcome, Duration::from_millis(*duration_ms)),
-        ),
+            slot,
+            ..
+        } => {
+            let mut result = line(
+                LineOrigin::Orchestrator,
+                LineKind::Status,
+                finished_line_with_slot(
+                    agent,
+                    *outcome,
+                    Duration::from_millis(*duration_ms),
+                    *slot,
+                ),
+            );
+            result.slot = *slot;
+            result
+        }
         EngineEvent::TaskFinished {
             id,
             outcome,
@@ -244,7 +457,11 @@ pub fn event_lines(event: &EngineEvent, open: bool) -> EventLines {
             };
             line(LineOrigin::Orchestrator, kind, text.clone())
         }
-        EngineEvent::Agent { event } => agent_lines(event, open),
+        EngineEvent::Agent { event, slot } => {
+            let mut result = agent_lines(event, open);
+            result.slot = *slot;
+            result
+        }
         // The run-state events add no lines: phase, flags, the active agent,
         // the task list and the pipeline rail live in the caller's state.
         EngineEvent::PhaseChanged { .. }
@@ -252,8 +469,11 @@ pub fn event_lines(event: &EngineEvent, open: bool) -> EventLines {
         | EngineEvent::TasksChanged { .. }
         | EngineEvent::PlanningChanged { .. }
         | EngineEvent::DiscoveryChanged { .. }
+        | EngineEvent::SoftStopChanged { .. }
         | EngineEvent::PipelineChanged { .. }
-        | EngineEvent::ModelCatalogChanged { .. } => no_lines(open),
+        | EngineEvent::ModelCatalogChanged { .. }
+        | EngineEvent::OverridesChanged { .. }
+        | EngineEvent::ProfilesChanged { .. } => no_lines(open),
     }
 }
 
@@ -267,6 +487,7 @@ fn agent_lines(event: &AgentEvent, open: bool) -> EventLines {
             lines: vec![],
             append: Some(text.clone()),
             open: append_open(open, text),
+            slot: None,
         },
         AgentEvent::Text { text } => line(LineOrigin::Agent, LineKind::Text, text.clone()),
         AgentEvent::Thinking { text } => line(LineOrigin::Agent, LineKind::Thinking, text.clone()),
@@ -303,6 +524,7 @@ fn line(origin: LineOrigin, kind: LineKind, text: String) -> EventLines {
         lines: vec![OutLine { kind, origin, text }],
         append: None,
         open: false,
+        slot: None,
     }
 }
 
@@ -312,6 +534,7 @@ fn no_lines(open: bool) -> EventLines {
         lines: vec![],
         append: None,
         open,
+        slot: None,
     }
 }
 
@@ -343,6 +566,7 @@ mod tests {
             }],
             append: None,
             open: false,
+            slot: None,
         }
     }
 
@@ -511,6 +735,8 @@ mod tests {
             agent: "builder".into(),
             provider: "mock".into(),
             model: Some("m-brand".into()),
+            prompt: String::new(),
+            slot: None,
         };
         assert_eq!(
             event_lines(&started, false),
@@ -524,6 +750,7 @@ mod tests {
             agent: "builder".into(),
             outcome: SessionOutcome::Finished,
             duration_ms: 125_000,
+            slot: None,
         };
         assert_eq!(
             event_lines(&finished, false),
@@ -640,6 +867,7 @@ mod tests {
             event: AgentEvent::Stderr {
                 text: "agent blew up".into(),
             },
+            slot: None,
         };
         assert_eq!(
             event_lines(&stderr, false),
@@ -650,6 +878,7 @@ mod tests {
                 kind: ErrorKind::ModelNotLoaded { model: None },
                 text: "no model".into(),
             },
+            slot: None,
         };
         assert_eq!(
             event_lines(&error, false),
@@ -670,6 +899,7 @@ mod tests {
             EngineEvent::TasksChanged { tasks: vec![] },
             EngineEvent::PlanningChanged { planning: true },
             EngineEvent::DiscoveryChanged { discovering: true },
+            EngineEvent::SoftStopChanged { pending: true },
             EngineEvent::PipelineChanged {
                 state: PipelineState::today(),
             },
@@ -716,7 +946,7 @@ mod tests {
             ),
         ];
         for (event, kind, text) in cases {
-            let event = EngineEvent::Agent { event };
+            let event = EngineEvent::Agent { event, slot: None };
             assert_eq!(
                 event_lines(&event, false),
                 one(kind, LineOrigin::Agent, text),
@@ -731,10 +961,12 @@ mod tests {
             event: AgentEvent::Result {
                 text: String::new(),
             },
+            slot: None,
         };
         assert_eq!(event_lines(&empty, true), no_lines(true));
         let usage = EngineEvent::Agent {
             event: AgentEvent::Usage(Usage::default()),
+            slot: None,
         };
         assert_eq!(event_lines(&usage, false), no_lines(false));
     }
@@ -743,6 +975,7 @@ mod tests {
     fn a_text_delta_appends_and_tracks_the_open_flag() {
         let delta = |text: &str| EngineEvent::Agent {
             event: AgentEvent::TextDelta { text: text.into() },
+            slot: None,
         };
         // A chunk that does not end a line leaves the streaming line open.
         let out = event_lines(&delta("abc"), true);
@@ -777,22 +1010,28 @@ mod tests {
                 agent: "builder".into(),
                 provider: "mock".into(),
                 model: None,
+                prompt: String::new(),
+                slot: None,
             },
             EngineEvent::Agent {
                 event: AgentEvent::TextDelta { text: "Hel".into() },
+                slot: None,
             },
             EngineEvent::Agent {
                 event: AgentEvent::TextDelta { text: "lo".into() },
+                slot: None,
             },
             EngineEvent::Agent {
                 event: AgentEvent::Text {
                     text: "working on it".into(),
                 },
+                slot: None,
             },
             EngineEvent::AgentFinished {
                 agent: "builder".into(),
                 outcome: SessionOutcome::Finished,
                 duration_ms: 125_000,
+                slot: None,
             },
             EngineEvent::TaskFinished {
                 id: "T1.2".into(),
@@ -846,5 +1085,90 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// T12.1: an AgentStarted with a multi-line prompt yields the Status line
+    /// first, then exactly one Notice/Agent line per prompt line -- blank
+    /// lines kept, indentation kept, nothing truncated -- with the event's slot.
+    #[test]
+    fn agent_started_prompt_maps_to_notice_agent_lines_after_the_status_line() {
+        let long_line = "x".repeat(500);
+        let prompt = format!("line one\n\n  indented\n{long_line}\nlast");
+        let event = EngineEvent::AgentStarted {
+            agent: "builder".into(),
+            provider: "mock".into(),
+            model: None,
+            prompt: prompt.clone(),
+            slot: Some(AgentSlot::Agent(2)),
+        };
+        let out = event_lines(&event, false);
+        // The Status line comes first.
+        assert_eq!(out.lines[0].kind, LineKind::Status);
+        assert_eq!(out.lines[0].origin, LineOrigin::Orchestrator);
+        assert_eq!(out.lines[0].text, "Builder 2 started (mock)");
+        // Then one Notice/Agent line per prompt line, in order, untruncated.
+        let prompt_lines: Vec<&str> = prompt.lines().collect();
+        assert_eq!(out.lines.len(), 1 + prompt_lines.len());
+        for (i, expected) in prompt_lines.iter().enumerate() {
+            let line = &out.lines[i + 1];
+            assert_eq!(line.kind, LineKind::Notice, "line {i}");
+            assert_eq!(line.origin, LineOrigin::Agent, "line {i}");
+            assert_eq!(line.text, *expected, "line {i}");
+        }
+        // The slot travels with the output.
+        assert_eq!(out.slot, Some(AgentSlot::Agent(2)));
+    }
+
+    /// T12.1: an empty prompt yields only the started line.
+    #[test]
+    fn agent_started_with_an_empty_prompt_yields_only_the_status_line() {
+        let event = EngineEvent::AgentStarted {
+            agent: "builder".into(),
+            provider: "mock".into(),
+            model: None,
+            prompt: String::new(),
+            slot: None,
+        };
+        let out = event_lines(&event, false);
+        assert_eq!(out.lines.len(), 1);
+        assert_eq!(out.lines[0].kind, LineKind::Status);
+    }
+
+    /// T12.1: a Pane fed two slotted AgentStarted events keeps each prompt
+    /// directly after its own started line, labelled `[1] ` / `[2] `, with
+    /// blank prompt lines kept.
+    #[test]
+    fn slotted_pane_keeps_each_prompt_after_its_own_started_line() {
+        let mut pane = Pane::default();
+        for (n, prompt) in [(1u32, "alpha\n\nbeta"), (2u32, "gamma")] {
+            let event = EngineEvent::AgentStarted {
+                agent: "research".into(),
+                provider: "mock".into(),
+                model: None,
+                prompt: prompt.to_string(),
+                slot: Some(AgentSlot::Agent(n)),
+            };
+            let out = event_lines(&event, pane.is_open());
+            pane.apply(out);
+        }
+        let texts: Vec<&str> = pane.lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Research 1 started (mock)",
+                "[1] alpha",
+                "[1] ", // blank prompt line kept
+                "[1] beta",
+                "Research 2 started (mock)",
+                "[2] gamma",
+            ]
+        );
+        // The prompt lines carry the Notice kind and Agent origin.
+        for line in pane.lines.iter().skip(1) {
+            if line.text.starts_with("[1]") || line.text.starts_with("[2]") {
+                assert_eq!(line.kind, LineKind::Notice);
+                assert_eq!(line.origin, LineOrigin::Agent);
+            }
+        }
     }
 }

@@ -81,7 +81,12 @@ mod tests {
     use super::*;
 
     fn answer(query: &str) -> Vec<u8> {
-        let mut p = vt100::Parser::new_with_callbacks(24, 80, 0, Replies::default());
+        let mut p = vt100::Parser::new_with_callbacks(
+            std::num::NonZeroU16::new(24).unwrap(),
+            std::num::NonZeroU16::new(80).unwrap(),
+            0,
+            Replies::default(),
+        );
         p.process(query.as_bytes());
         p.callbacks_mut().take()
     }
@@ -124,7 +129,12 @@ mod tests {
 
     #[test]
     fn take_empties_the_queue() {
-        let mut p = vt100::Parser::new_with_callbacks(24, 80, 0, Replies::default());
+        let mut p = vt100::Parser::new_with_callbacks(
+            std::num::NonZeroU16::new(24).unwrap(),
+            std::num::NonZeroU16::new(80).unwrap(),
+            0,
+            Replies::default(),
+        );
         p.process(b"\x1b[c");
         assert!(!p.callbacks_mut().take().is_empty());
         assert!(p.callbacks_mut().take().is_empty());

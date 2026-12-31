@@ -7,11 +7,12 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use super::common::{
-    ENTRY_INDENT, base_style, group_header_line, render_modal_footer,
-    render_modal_footer_with_inactive, selected_row_style,
+    ENTRY_INDENT, base_style, collapsed_title_width, group_header_line, render_collapsed,
+    render_modal_footer, render_modal_footer_with_inactive, selected_row_style,
 };
 use super::modal::{ModalTitle, render_modal_frame};
 use crate::app::{App, DialogKind, menu_entries};
+use crate::hit::{button_line, maximize_button_rect, minimize_button_rect};
 use crate::interactive::{ScreenView, cursor_position};
 use crate::modal::{Modal, ModalLayer};
 use crate::overlay::Entry;
@@ -504,8 +505,11 @@ pub(crate) fn terminal_body(area: Rect) -> Rect {
 
 /// The embedded terminal: a large modal whose body is the child's screen,
 /// with the real cursor placed while the child runs. The close, body and
-/// footer rects are recorded for the mouse handling. The footer hints that Esc
-/// goes to the child while it runs and names the close chord after it exits.
+/// footer rects are recorded for the mouse handling. The title row carries a
+/// minimize button (T13.1) beside the close button; clicking it hides the
+/// window into the minimized line without ending the session. The footer
+/// hints that Esc goes to the child and names the minimize chord while it
+/// runs, and names the close chord after it exits.
 pub(crate) fn render_terminal(frame: &mut Frame, app: &App) {
     let Some(terminal) = app.terminal.as_ref() else {
         return;
@@ -514,6 +518,13 @@ pub(crate) fn render_terminal(frame: &mut Frame, app: &App) {
     let area = Modal::Terminal.area(app, frame.area());
     let title = format!(" {} ", terminal.kind.info().harness_name);
     let chrome = render_modal_frame(frame, theme, area, ModalTitle::Centered(&title));
+    // The minimize button (T13.1) sits immediately left of the close button,
+    // drawn after the chrome so it stays on top of the centred title on
+    // narrow terminals.
+    frame.render_widget(
+        Paragraph::new(button_line("↓", "", theme)),
+        minimize_button_rect(area),
+    );
     terminal.close.set(chrome.close);
     let body = terminal_body(area);
     let [_, footer] =
@@ -528,15 +539,59 @@ pub(crate) fn render_terminal(frame: &mut Frame, app: &App) {
             frame.set_cursor_position(position);
         }
     });
-    // While the child runs every key but the chord reaches it, Esc included,
-    // unlike every other modal, so the footer says so; after it exits the
-    // final screen stays up and the hint names the chord.
+    // While the child runs every key but the two chords reaches it, Esc
+    // included, unlike every other modal, so the footer says so and names the
+    // minimize chord (T26.1); after it exits the final screen stays up and
+    // the hint names the close chord.
     let exited = terminal
         .exit_code
         .map(|code| format!("[process exited (code {code})] — Ctrl+] to close"));
     let hints: Vec<&str> = match &exited {
         Some(line) => vec![line.as_str()],
-        None => vec!["Esc goes to the session"],
+        None => vec!["Esc goes to the session", "Ctrl+\\ minimizes"],
     };
     render_modal_footer(frame, footer, &hints, &Modal::Terminal.buttons(app), theme);
+}
+
+/// The minimized interactive session's one line (T13.1): a collapsed-frame
+/// line titled ` Interactive | <short name> ` -- the provider's short name,
+/// so `Claude` and not `Claude Code` -- with the `[ ↑ ]` maximize button at
+/// its right end, sitting directly below the Tasks frame and above the status
+/// bar. Always exactly one row, at every terminal size. The whole line's rect
+/// is recorded for the app's mouse hit-testing (T26.2): a left press anywhere
+/// on the line restores the session, the button included. The title is
+/// truncated to the collapsed line's title width because the shared collapsed
+/// renderer does not truncate, and the button is repainted into its own rect
+/// so it survives lines too narrow for the shared renderer to reach it.
+pub(crate) fn render_terminal_line(frame: &mut Frame, app: &App, area: Rect) {
+    let Some(terminal) = app.terminal.as_ref() else {
+        return;
+    };
+    let theme = app.theme();
+    let title = format!(" Interactive | {} ", terminal.kind.info().short_name);
+    let truncated: String = title
+        .chars()
+        .take(collapsed_title_width(area.width))
+        .collect();
+    render_collapsed(
+        frame,
+        area,
+        vec![Span::raw(truncated)],
+        Vec::new(),
+        "↑",
+        theme,
+    );
+    // T26.2: the whole line is the restore target; the button rect below is
+    // only for drawing the `[ ↑ ]` label.
+    terminal.line.set(area);
+    let button = maximize_button_rect(area);
+    if button.width > 0 {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "[ ↑ ]",
+                Style::new().fg(theme.highlighted_text),
+            ))),
+            button,
+        );
+    }
 }

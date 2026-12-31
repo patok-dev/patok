@@ -3,25 +3,19 @@
 //! builder so the streamed lines are exactly the ones the frame displays.
 
 use std::io::Write;
-use std::time::Duration;
 
 use crossterm::style::Stylize;
-use patok_config::{RunMode, SettingValue};
 use patok_core::event::{EngineEvent, Phase, TaskOutcome};
 use patok_core::output::{LineKind, OutLine};
+use patok_core::rejection::{BUILD_ALREADY_RUNNING, NO_PENDING_TASKS, NO_TASK_FILE};
 use patok_proto::engine_client::EngineClient;
-use patok_proto::{SettingsChange, StartBuild, command_request, engine_update};
+use patok_proto::{StartBuild, command_request};
 use tokio_util::sync::CancellationToken;
-use tonic::Streaming;
 use tonic::transport::Channel;
 
 use crate::app::App;
 use crate::driver::Update;
-use crate::settings::to_proto;
 use crate::theme::Theme;
-
-/// How long the run-mode restore waits for the engine's confirmation event.
-const RESTORE_CONFIRM: Duration = Duration::from_secs(5);
 
 /// How the headless run ended.
 #[derive(Debug, PartialEq, Eq)]
@@ -32,20 +26,37 @@ pub enum HeadlessOutcome {
     Failed(String),
     /// Interrupted (SIGINT/SIGTERM); the engine still needs stopping by the caller.
     Interrupted,
+    /// A build is already running on the engine, so the requested profile
+    /// cannot be applied; the running build and the engine are left alone
+    /// (the caller must not stop them). The message is for the operator.
+    Busy(String),
+    /// The engine refused the run (an unknown profile name, an engine too
+    /// old to know the profile field, ...); the message is for the operator.
+    Refused(String),
 }
 
-/// Attaches, forces the build loop into sprint mode, starts the build and streams the
+/// Attaches, starts the build in sprint mode and streams the
 /// agent output frame's content -- agent messages, task lines and agent lifecycle
 /// status lines -- to `out` line by line as it arrives. Ends once every task in the
 /// store is done, the build fails, an engine error stops it, or `interrupt` is
-/// cancelled. The previous run mode is restored on every exit path. With `color`,
+/// cancelled. Sprint mode applies to the started build session only and nothing is
+/// saved; a build already running at attach keeps its own mode. With `color`,
 /// the streamed lines wear the user's theme colours — the same kind-to-colour
 /// mapping the frame renders with; without it the output stays plain.
+///
+/// With `profile`, that one session runs on the named profile instead of the
+/// configured one (`default` means no profile): the engine builds the
+/// session's settings from a fresh config merge with the profile selected,
+/// writes nothing, and the profile stays in force for every task and role.
+/// An unknown name is refused before any task starts; a build already running
+/// when this run attaches ends the run as [`HeadlessOutcome::Busy`] instead of
+/// being followed, and the engine is left running.
 pub async fn run_until<W: Write>(
     mut client: EngineClient<Channel>,
     out: &mut W,
     interrupt: CancellationToken,
     color: bool,
+    profile: Option<String>,
 ) -> anyhow::Result<HeadlessOutcome> {
     // The same attach path the shell takes, so the snapshot decode and the recent-event
     // replay are identical: a headless run attaching mid-build shows the prior output
@@ -57,18 +68,22 @@ pub async fn run_until<W: Write>(
     };
     printer.drain(out, &app)?;
 
-    // Sprint while headless is active: the build loop must run the whole store down
-    // without waiting between tasks. Forced through the settings-change flow so it
-    // validates and persists like a user change, and put back on every exit path.
-    let mut restore = None;
-    if app.run_mode() != RunMode::Sprint.as_str() {
-        let previous = app.run_mode().to_string();
-        // A rejected forcing is an engine error that stops the build before it began.
-        if let Err(error) = set_run_mode(&mut client, RunMode::Sprint.as_str()).await {
-            printer.finish(out)?;
-            return Ok(HeadlessOutcome::Failed(error));
-        }
-        restore = Some(previous);
+    // An engine older than the profile field would silently ignore it, so
+    // the run must not start on one. A build already running wins over this
+    // guard: it is left alone either way (the advance below reports Busy).
+    if let Some(name) = profile.as_deref()
+        && app.version_mismatch
+        && app.run.phase != Phase::Running
+    {
+        let engine_version = app.engine_version.clone();
+        return Ok(exit(
+            out,
+            &mut app,
+            &mut printer,
+            HeadlessOutcome::Refused(format!(
+                "cannot apply profile \"{name}\": the running engine ({engine_version}) does not support --profile; stop it with `patok daemon stop` and run headless again"
+            )),
+        ));
     }
 
     // Locally recorded completions: the store's TasksChanged can lag the final
@@ -91,29 +106,17 @@ pub async fn run_until<W: Write>(
         &mut failed,
         &mut build_requested,
         build_started,
+        &profile,
     )
     .await
     {
-        return Ok(exit(
-            out,
-            &mut printer,
-            &mut client,
-            &mut app,
-            &mut updates,
-            restore,
-            outcome,
-        )
-        .await);
+        return Ok(exit(out, &mut app, &mut printer, outcome));
     }
 
     loop {
         tokio::select! {
             _ = interrupt.cancelled() => {
-                return Ok(exit(
-                    out, &mut printer, &mut client, &mut app, &mut updates, restore,
-                    HeadlessOutcome::Interrupted,
-                )
-                .await);
+                return Ok(exit(out, &mut app, &mut printer, HeadlessOutcome::Interrupted));
             }
             update = crate::driver::next_update(&mut updates) => match update {
                 Update::Event(event) => {
@@ -144,14 +147,11 @@ pub async fn run_until<W: Write>(
                         &mut failed,
                         &mut build_requested,
                         build_started,
+                        &profile,
                     )
                     .await
                     {
-                        return Ok(exit(
-                            out, &mut printer, &mut client, &mut app,
-                            &mut updates, restore, outcome,
-                        )
-                        .await);
+                        return Ok(exit(out, &mut app, &mut printer, outcome));
                     }
                 }
                 // The frame would show a status note; without one the run
@@ -172,15 +172,13 @@ pub async fn run_until<W: Write>(
                             "the engine stopped before the build completed".into()
                         }))
                     };
-                    return Ok(exit(
-                        out, &mut printer, &mut client, &mut app, &mut updates, restore,
-                        outcome,
-                    )
-                    .await);
+                    return Ok(exit(out, &mut app, &mut printer, outcome));
                 }
                 Update::ConnectionLost(message) => {
-                    // The connection is gone; the restore below cannot reach
-                    // the engine.
+                    // Flush partial buffers before exit
+                    if app.run.output.flush_partial() {
+                        printer.drain(out, &app)?;
+                    }
                     printer.finish(out)?;
                     return Ok(HeadlessOutcome::Failed(format!(
                         "lost the engine connection: {message}"
@@ -194,9 +192,18 @@ pub async fn run_until<W: Write>(
 /// The idle-state decision: complete when every task is done, fail when the build
 /// failed or already stopped with work pending, and start the build on a pending
 /// store -- once. A build already running at attach never passes through here until
-/// it ends, so headless follows it instead of starting a second one. `build_started`
-/// marks that the requested build's PhaseChanged has arrived; before it does, an
-/// idle-looking snapshot is the race above, not a stopped build.
+/// it ends, so headless follows it instead of starting a second one; with a
+/// `profile` it must not be followed at all -- the profile cannot be applied to it,
+/// so the run ends as [`HeadlessOutcome::Busy`] and the build is left running.
+/// `build_started` marks that the requested build's PhaseChanged has arrived; before
+/// it does, an idle-looking snapshot is the race above, not a stopped build.
+///
+/// With a `profile`, the StartBuild goes out even when the store is already all
+/// done: the engine validates the profile name before it looks for a pending
+/// task, so an unknown name is still refused. A valid name reads as
+/// [`HeadlessOutcome::Completed`] when there is no task file, or when there is
+/// nothing pending and every entry is done; an unfinished entry such as a
+/// malformed line reads as [`HeadlessOutcome::Failed`].
 async fn advance(
     client: &mut EngineClient<Channel>,
     app: &App,
@@ -204,11 +211,25 @@ async fn advance(
     failed: &mut Option<String>,
     build_requested: &mut bool,
     build_started: bool,
+    profile: &Option<String>,
 ) -> Option<HeadlessOutcome> {
+    // A profile cannot be applied to a build that is already running: not
+    // the one attached to, and not one another client starts while this run
+    // waits. The build and the engine are left alone.
+    if let Some(name) = profile.as_deref()
+        && !*build_requested
+        && app.run.phase == Phase::Running
+    {
+        return Some(HeadlessOutcome::Busy(format!(
+            "cannot apply profile \"{name}\": a build is already running on the engine; it is left running"
+        )));
+    }
     if !app.is_idle() {
         return None;
     }
-    if all_done(app, done) {
+    // With a profile and no build requested yet, an all-done store still
+    // submits StartBuild below, so the engine validates the profile name.
+    if all_done(app, done) && (profile.is_none() || *build_requested) {
         return Some(HeadlessOutcome::Completed);
     }
     if let Some(error) = failed.take() {
@@ -225,7 +246,10 @@ async fn advance(
     }
     match crate::driver::submit(
         |command| client.submit_command(command),
-        command_request::Action::StartBuild(StartBuild {}),
+        command_request::Action::StartBuild(StartBuild {
+            sprint: true,
+            profile: profile.clone(),
+        }),
         "command failed",
     )
     .await
@@ -234,7 +258,30 @@ async fn advance(
             *build_requested = true;
             None
         }
-        Err(error) => Some(HeadlessOutcome::Failed(error)),
+        Err(error) => {
+            if profile.is_none() {
+                // Without the option the behaviour is unchanged.
+                Some(HeadlessOutcome::Failed(error))
+            } else if error.starts_with(NO_TASK_FILE) {
+                // Nothing to run, whatever the (possibly stale) queue still lists.
+                Some(HeadlessOutcome::Completed)
+            } else if error.starts_with(NO_PENDING_TASKS) {
+                // The file was read, so the attach reconciled the queue with it:
+                // anything unfinished is a line the engine cannot run.
+                if all_done(app, done) {
+                    Some(HeadlessOutcome::Completed)
+                } else {
+                    Some(HeadlessOutcome::Failed(error))
+                }
+            } else if error == BUILD_ALREADY_RUNNING {
+                let name = profile.as_deref().unwrap_or_default();
+                Some(HeadlessOutcome::Busy(format!(
+                    "cannot apply profile \"{name}\": a build is already running on the engine; it is left running"
+                )))
+            } else {
+                Some(HeadlessOutcome::Refused(error))
+            }
+        }
     }
 }
 
@@ -250,81 +297,22 @@ fn all_done(app: &App, done: &[String]) -> bool {
             .all(|t| done.contains(&t.id))
 }
 
-/// The shared exit path: the last partial line is terminated, and the previous run
-/// mode is put back so the override never outlives the headless run. Best effort on
-/// the failure paths -- the engine may already be gone.
-async fn exit<W: Write>(
+/// The shared exit path: the last partial line is terminated, so whatever the caller
+/// prints next starts on a fresh line.
+fn exit<W: Write>(
     out: &mut W,
-    printer: &mut Printer,
-    client: &mut EngineClient<Channel>,
     app: &mut App,
-    updates: &mut Streaming<patok_proto::EngineUpdate>,
-    restore: Option<String>,
+    printer: &mut Printer,
     outcome: HeadlessOutcome,
 ) -> HeadlessOutcome {
-    // The restore first: its confirmation is the last streamed line, and the finish
-    // below terminates it so whatever the caller prints next starts on a fresh line.
-    if let Some(mode) = restore
-        && let Err(error) = restore_mode(client, app, out, printer, updates, &mode).await
-    {
-        eprintln!("headless: could not restore the `{mode}` run mode: {error}");
+    // Drain only when the flush added a line: `finish` (after a shutdown note)
+    // forgets the streamed tail, so an unconditional drain would repeat the
+    // last line.
+    if app.run.output.flush_partial() {
+        let _ = printer.drain(out, app);
     }
     let _ = printer.finish(out);
     outcome
-}
-
-/// One daemon-schema field change through the engine's settings flow.
-async fn set_run_mode(client: &mut EngineClient<Channel>, mode: &str) -> Result<(), String> {
-    let change = to_proto("run_mode", SettingValue::Str(mode.to_string()))?;
-    crate::driver::submit(
-        |command| client.submit_command(command),
-        command_request::Action::SettingsChange(SettingsChange {
-            change: Some(change),
-        }),
-        "command failed",
-    )
-    .await
-}
-
-/// Puts the previous run mode back and waits for the engine's confirmation event, so
-/// the restore surfaces as a notice line in the output like the forcing did. The
-/// engine may already be stopping (or gone), so every failure ends the wait quietly.
-async fn restore_mode<W: Write>(
-    client: &mut EngineClient<Channel>,
-    app: &mut App,
-    out: &mut W,
-    printer: &mut Printer,
-    updates: &mut Streaming<patok_proto::EngineUpdate>,
-    mode: &str,
-) -> Result<(), String> {
-    set_run_mode(client, mode).await?;
-    let deadline = tokio::time::Instant::now() + RESTORE_CONFIRM;
-    loop {
-        let update = match tokio::time::timeout_at(deadline, updates.message()).await {
-            Ok(Ok(Some(update))) => update,
-            _ => return Err("the engine did not confirm the run-mode restore".into()),
-        };
-        let Some(engine_update::Payload::Event(event)) = update.payload else {
-            continue;
-        };
-        let event = match EngineEvent::from_payload(&event.payload) {
-            Ok(event) => event,
-            Err(_) => continue,
-        };
-        let restored = matches!(
-            &event,
-            EngineEvent::ConfigChanged {
-                field,
-                value: SettingValue::Str(value),
-                ..
-            } if field == "run_mode" && value == mode
-        );
-        app.apply(event);
-        let _ = printer.drain(out, app);
-        if restored {
-            return Ok(());
-        }
-    }
 }
 
 /// Streams the output frame's lines to a writer as they are built: completed lines
@@ -338,7 +326,8 @@ async fn restore_mode<W: Write>(
 struct Printer {
     /// The theme whose colours wrap the output, or `None` for plain output.
     theme: Option<Theme>,
-    /// Lines already written whole, with their newline.
+    /// Lines already written whole, with their newline. This is an absolute index
+    /// (evicted + position) to handle the OUTPUT_LIMIT eviction correctly.
     printed: usize,
     /// What has already been written of the current (last) line, without a newline.
     /// Always the plain text: the colour escapes reach the writer but never this
@@ -352,16 +341,26 @@ impl Printer {
     /// `printed` is final once a newer one exists behind it.
     fn drain<W: Write>(&mut self, out: &mut W, app: &App) -> std::io::Result<()> {
         let lines = &app.run.output.lines;
-        if lines.len() < self.printed {
-            // The 5000-line limit dropped the front; the old lines scroll off, as
-            // in the frame.
-            self.printed = lines.len();
+        let evicted = app.run.output.evicted();
+
+        // Handle eviction: if printed < evicted, we've been evicted past our position
+        if self.printed < evicted {
+            self.printed = evicted;
             self.partial.clear();
         }
-        while self.printed + 1 < lines.len() {
-            self.complete(out, &lines[self.printed])?;
-            self.printed += 1;
+
+        // Convert absolute printed to relative index
+        let mut pos = self.printed.saturating_sub(evicted);
+
+        // Write all completed lines (all lines except the last one)
+        // Use the same logic as before but with relative indexing
+        while pos + 1 < lines.len() {
+            self.complete(out, &lines[pos])?;
+            pos += 1;
+            self.printed += 1; // Keep absolute index updated
         }
+
+        // Handle the streaming line (last line)
         if let Some(last) = lines.back() {
             let text = &last.text;
             let kind = last.kind;
@@ -410,8 +409,7 @@ impl Printer {
     }
 
     /// Terminates the still-streaming last line, so it is never left unflushed. The
-    /// line counts as printed from here on: a later drain (the restore confirmation)
-    /// must not write it again.
+    /// line counts as printed from here on: a later drain must not write it again.
     fn finish<W: Write>(&mut self, out: &mut W) -> std::io::Result<()> {
         if !self.partial.is_empty() {
             out.write_all(b"\n")?;
@@ -507,8 +505,12 @@ mod tests {
                 provider: String::new(),
                 model: String::new(),
                 settings: Default::default(),
+                overrides: Default::default(),
+                profiles: vec![],
+                profile: None,
                 pipeline: Default::default(),
                 model_catalog: Vec::new(),
+                soft_stop_pending: false,
                 recent: vec![],
             },
             "test".into(),
@@ -524,6 +526,7 @@ mod tests {
         for chunk in ["hello", " world", "!"] {
             app.apply(EngineEvent::Agent {
                 event: AgentEvent::TextDelta { text: chunk.into() },
+                slot: None,
             });
             printer.drain(&mut out, &app).unwrap();
         }
@@ -555,6 +558,7 @@ mod tests {
         for chunk in ["hello", " world", "!"] {
             app.apply(EngineEvent::Agent {
                 event: AgentEvent::TextDelta { text: chunk.into() },
+                slot: None,
             });
             printer.drain(&mut out, &app).unwrap();
         }
@@ -608,6 +612,8 @@ mod tests {
             agent: "builder".into(),
             provider: "mock".into(),
             model: None,
+            prompt: String::new(),
+            slot: None,
         });
         // Every built-in theme: the whole line is one kind-coloured piece and
         // the newline, so no agent-name colour appears anywhere.
@@ -637,5 +643,33 @@ mod tests {
         printer.drain(&mut out, &app).unwrap();
         printer.finish(&mut out).unwrap();
         assert_eq!(String::from_utf8(out).unwrap(), "Builder started (mock)\n");
+    }
+
+    /// Exit after a shutdown note must not repeat the last line, and a partial
+    /// multi-agent line still comes out.
+    #[test]
+    fn exit_flushes_partial_lines_without_repeating_printed_ones() {
+        let mut app = app_with_one_task();
+        let mut printer = Printer::default();
+        let mut out = Vec::new();
+        app.apply(EngineEvent::Agent {
+            event: AgentEvent::Text {
+                text: "done".into(),
+            },
+            slot: None,
+        });
+        printer.drain(&mut out, &app).unwrap();
+        printer.note(&mut out, "stopping".into()).unwrap();
+        exit(&mut out, &mut app, &mut printer, HeadlessOutcome::Completed);
+        assert_eq!(String::from_utf8_lossy(&out), "done\nstopping\n");
+
+        app.apply(EngineEvent::Agent {
+            event: AgentEvent::TextDelta {
+                text: "tail".into(),
+            },
+            slot: Some(patok_core::event::AgentSlot::Agent(2)),
+        });
+        exit(&mut out, &mut app, &mut printer, HeadlessOutcome::Completed);
+        assert_eq!(String::from_utf8_lossy(&out), "done\nstopping\n[2] tail\n");
     }
 }

@@ -20,9 +20,9 @@ use crate::TASK_FILE;
 /// reviewer sessions.
 const REVIEWER_SYSTEM: &str = "You are the Reviewer agent in an autonomous build loop. \
 Review and validate these claims. Find the gaps. \
-You are a fresh-context combined review-and-fix agent: you did not build this work, and nothing about it is trusted until you verified it. \
-You may read files, search the project, edit and write files and run shell commands. \
-Do not modify the spec file, the task list or the project instruction file, and write no file other than your review report. \
+You are a fresh-context reviewer that never changes code. You did not build this work, and nothing about it is trusted until you verified it. \
+You may only read files, search the project, and use glob patterns. You must not edit, write, run shell commands, or use any other tools. \
+The engine turns your findings into tasks; your report is your final message. \
 First pass: thorough validation. Second pass: assume bugs remain and find what was missed.";
 
 /// The review report every reviewer session must end its final message with
@@ -33,42 +33,35 @@ Verdict: PASS\n\n\
 {\"high\": [], \"medium\": [], \"low\": []}\n\
 ```\n\n\
 The verdict line is exactly `Verdict: PASS` when the work is validated and `Verdict: FAIL` when it is not. \
-The JSON block holds one array per severity: high, medium and low. Each finding carries its severity (the bucket it sits in), the file, the line, the issue, whether you fixed it (\"fixed\": true or false), a category, the source evidence and a confidence between 0.0 and 1.0. \
-An empty array is correct when you found nothing at that severity. The report is the last thing in your final message.";
+The JSON block holds one array per severity: high, medium and low. Each finding carries its severity (the bucket it sits in), the file, the line, the issue, a category, the source evidence and a confidence between 0.0 and 1.0. \
+An empty array is correct when you found nothing at that severity. Do not include a \"fixed\" field; the engine decides which findings qualify. \
+Each issue is one self-contained line saying what is wrong and what is expected, because it becomes a task that the builder sees alone. \
+Do not report work that a still-pending task in the task file already covers. The report is the last thing in your final message.";
 
 /// The reviewer's job in order and the severity calibration, shared by the reviewer prompt variants.
 const REVIEW_RULES: &str = "Your job, in order:\n\n\
 1. Read the build claims (the fallback above when they are missing) and verify every claim against the code. The builder's claims are untrusted assertions: check each one against what the code actually does.\n\
-2. Run the project's build and tests yourself, independently; never trust the builder's verification. Stack checks: Rust (cargo check, cargo clippy, cargo test), Python (compile and pytest), Node/TS (type-check and tests), Docker (config only, never start services); skip a check with a reason when the tool is unavailable.\n\
+2. Verify claims by reading the code and tests only. You cannot rerun the builder's verification; your verification results must come from what you can read.\n\
 3. Scrutinize the Gaps and Assumptions: uncertainties and untested edge cases are where bugs hide.\n\
-4. Fix every HIGH and MEDIUM issue you find, surgically, in the same pass: fix exactly the issue and nothing around it, no surrounding refactors, no separate fix loop. LOW issues are report-only.\n\
-5. Re-run the checks after fixing.\n\n\
-Severity calibration: HIGH (security holes, unhandled failures on external or user input, logic errors, crash paths) is always reported and fixed; MEDIUM (missing error handling at trust boundaries, resource leaks, off-by-one) is reported and fixed; LOW (style consistent with the codebase, local naming) is reported only. Borderlines: an unhandled error on user-controlled input is HIGH, not MEDIUM; an ignored return value with no production effect is LOW, not MEDIUM.\n\n\
-Report bugs, panics, security issues, logic errors, missing boundary error handling, claims that contradict the code, races and leaks. Skip style, minor naming, missing docs, conventions matching the project and theoretical improvements.";
+4. Check completeness against the task: work out everything the task (and the spec text it names) requires, including required tests and documentation, and confirm each item is in the code. Required work that is missing or only partly done is a HIGH finding. Work that belongs to a still-pending task is not missing.\n\
+5. Report every issue you find. Do not fix anything: the engine turns qualifying findings into R tasks.\n\n\
+Severity calibration: HIGH (security holes, unhandled failures on external or user input, logic errors, crash paths, missing or partly done required work) is always reported; MEDIUM (missing error handling at trust boundaries, resource leaks, off-by-one) is reported; LOW (style consistent with the codebase, local naming) is reported. Borderlines: an unhandled error on user-controlled input is HIGH, not MEDIUM; an ignored return value with no production effect is LOW, not MEDIUM.\n\n\
+Report bugs, panics, security issues, logic errors, missing boundary error handling, claims that contradict the code, races and leaks. Skip style, minor naming, missing docs the task does not require, conventions matching the project and theoretical improvements.";
 
-/// The user prompt of the review stage's reviewer session: a fresh-context combined review-and-fix agent. The
-/// user prompt carries the task, the build claims (with the plan and the
-/// changed-file list as the labelled fallback when the claims are missing),
-/// the git diff when it is non-empty and at most 50 KB (otherwise the
-/// changed-file list), the pass number and the spec and task file names.
+/// The user prompt of the review stage's reviewer session: a fresh-context read-only reviewer. The
+/// user prompt carries the task, the review material (the build claims, or the plan and the
+/// changed-file list as the labelled fallback when the claims are missing; for a group review,
+/// every covered task with its claims and every plan they were built from), the git diff when it
+/// is non-empty and at most 50 KB (otherwise the changed-file list), the pass number and the spec
+/// and task file names.
 fn reviewer(
     task: &Task,
-    claims: Option<&str>,
-    plan: Option<&str>,
+    material: &ReviewMaterial,
     changed_files: &[String],
     diff: Option<&str>,
     pass: u32,
 ) -> String {
-    let claims_block = match claims {
-        Some(claims) => format!(
-            "The build claims the builder wrote (untrusted; verify every claim):\n\n{claims}"
-        ),
-        None => format!(
-            "No build claims were found; the plan the builder worked from and the changed files are the fallback:\n\n{plan}\n\nChanged files:\n{files}",
-            plan = plan.unwrap_or("no plan was recorded"),
-            files = file_list(changed_files),
-        ),
-    };
+    let material_block = material_block(task, material, changed_files);
     let changes_block = match diff {
         Some(diff) => format!("The git diff of the work under review:\n\n```diff\n{diff}\n```"),
         None => format!(
@@ -80,7 +73,7 @@ fn reviewer(
         "Review and validate the work done for the task below.\n\n\
          Task {id}: {description}\n\n\
          The full task list is in {TASK_FILE} for context; treat it as read-only. The spec is {SPEC_FILE} when it exists in the project root.\n\n\
-         {claims_block}\n\n\
+         {material_block}\n\n\
          {changes_block}\n\n\
          Pass {pass}.\n\n\
          {REVIEW_RULES}\n\n\
@@ -90,14 +83,85 @@ fn reviewer(
     )
 }
 
+/// The claims and plan block of a review prompt, shared by the combined and
+/// the integration reviewer (SPEC section 10). Without a group scope it is
+/// the per-task block: the build claims, or the plan and the changed-file
+/// list as the labelled fallback; a group plan is included even when claims
+/// exist (the fallback already shows it, so it is not repeated there), with
+/// the note that entries of tasks not yet built are not missing. With a group
+/// scope it lists every covered task with its claims or that they are
+/// missing, every plan the tasks were built from, and the instruction to
+/// check each task and plan entry so nothing is lost between build sessions.
+fn material_block(task: &Task, material: &ReviewMaterial, changed_files: &[String]) -> String {
+    if let Some(group) = &material.group {
+        let mut block = String::from(
+            "This review covers the whole group, not only the current task. \
+             Every task the review covers, in build order, with its build claims:\n\n",
+        );
+        for covered in &group.tasks {
+            block.push_str(&format!("Task {}: {}\n", covered.id, covered.description));
+            match &covered.claims {
+                Some(claims) => block.push_str(&format!(
+                    "Build claims for {} (untrusted; verify every claim):\n\n{claims}\n\n",
+                    covered.id
+                )),
+                None => block.push_str(&format!("Build claims for {}: missing\n\n", covered.id)),
+            }
+        }
+        block.push_str("Every plan these tasks were built from (untrusted):\n\n");
+        if group.plans.is_empty() {
+            block.push_str("no plan was recorded\n\n");
+        } else {
+            for plan in &group.plans {
+                block.push_str(&format!("Plan {}:\n\n{}\n\n", plan.label, plan.text));
+            }
+        }
+        block.push_str(
+            "Check each listed task and each plan entry naming one of them, so nothing is \
+             lost between the build sessions. Missing or partly done work is a HIGH finding, \
+             and the finding's issue names the task ID. Where a later plan redoes an earlier \
+             one, the later wins for the tasks it covers. Entries for IDs not listed are not \
+             missing.",
+        );
+        block
+    } else {
+        let mut block = match &material.claims {
+            Some(claims) => format!(
+                "The build claims the builder wrote (untrusted; verify every claim):\n\n{claims}"
+            ),
+            None => format!(
+                "No build claims were found; the plan the builder worked from and the changed files are the fallback:\n\n{plan}\n\nChanged files:\n{files}",
+                plan = material.plan.as_deref().unwrap_or("no plan was recorded"),
+                files = file_list(changed_files),
+            ),
+        };
+        // A group plan reaches the reviewer even when claims exist; the
+        // fallback above already shows it, so it is not repeated there.
+        if material.group_plan
+            && let Some(plan) = &material.plan
+        {
+            if material.claims.is_some() {
+                block.push_str(&format!(
+                    "\n\nThe plan the builder worked from (it covers the whole group):\n\n{plan}"
+                ));
+            }
+            block.push_str(&format!(
+                "\n\nCheck every entry for {} completely; entries of tasks not yet built are not missing.",
+                task.id
+            ));
+        }
+        block
+    }
+}
+
 /// The per-file reviewer session of a multipass review: one file at a time, single-file concerns only, and report-only -- the
-/// integration session decides what gets fixed.
+/// engine turns qualifying findings into R tasks.
 fn reviewer_file(task: &Task, file: &str, pass: u32) -> String {
     format!(
         "Review one file of the work done for the task below.\n\n\
          Task {id}: {description}\n\n\
          The file to examine is exactly this one: {file}. Review it on its own merits: single-file concerns only (bugs, panics, security issues, logic errors, missing boundary error handling inside the file). Cross-file and integration concerns belong to the integration pass, not this one.\n\n\
-         Do not edit any file: this pass is report-only. Every finding you report carries \"fixed\": false.\n\n\
+         You are read-only: do not edit any file. Report only. Do not include a \"fixed\" field.\n\n\
          The spec is {SPEC_FILE} when it exists in the project root; the task list is {TASK_FILE}, both read-only.\n\n\
          Pass {pass}.\n\n\
          Report bugs, panics, security issues, logic errors and missing boundary error handling; skip style, minor naming, missing docs and conventions matching the project.\n\n\
@@ -108,20 +172,25 @@ fn reviewer_file(task: &Task, file: &str, pass: u32) -> String {
 }
 
 /// The integration reviewer session of a multipass review: it receives the merged, de-duplicated per-file findings and
+/// the same review material as a single reviewer (SPEC section 10), and
 /// focuses on what per-file passes cannot see -- cross-file issues -- before
 /// producing the final report.
 fn reviewer_integration(
     task: &Task,
+    material: &ReviewMaterial,
     findings_json: &str,
     changed_files: &[String],
     pass: u32,
 ) -> String {
+    let material_block = material_block(task, material, changed_files);
     format!(
         "Review the integration of the work done for the task below; you are the final pass.\n\n\
          Task {id}: {description}\n\n\
+         {material_block}\n\n\
          The per-file reviews already reported these findings (merged and de-duplicated):\n\n\
          ```json\n{findings_json}\n```\n\n\
          Do not re-report those findings; they are already recorded. Focus on what the per-file passes cannot see: cross-file issues, wiring, contracts between files, and anything in the gaps of the work.\n\n\
+         You are read-only. Report only; do not fix.\n\n\
          The changed files are:\n{files}\n\n\
          The spec is {SPEC_FILE} when it exists in the project root; the task list is {TASK_FILE}, both read-only.\n\n\
          Pass {pass}.\n\n\
@@ -152,8 +221,6 @@ pub(crate) struct Finding {
     pub line: Option<u64>,
     #[serde(default)]
     pub issue: String,
-    #[serde(default)]
-    pub fixed: bool,
     #[serde(default)]
     pub category: String,
     /// The source evidence the finding rests on.
@@ -313,29 +380,35 @@ pub(crate) struct QualifyingFinding {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct Verdict {
     pub passed: bool,
-    /// HIGH and MEDIUM findings at or above the confidence threshold.
+    /// Findings that qualify: severity >= min_severity and confidence >= threshold.
     pub qualifying: Vec<QualifyingFinding>,
-    /// Findings below the confidence threshold, logged for manual review.
-    pub below_threshold: Vec<QualifyingFinding>,
-    /// The number of HIGH findings counted (an absent or invalid findings
-    /// block is one).
+    /// Findings that do not qualify: either severity < min_severity or confidence < threshold.
+    /// These are only recorded in the report, not turned into tasks.
+    pub unqualified: Vec<QualifyingFinding>,
+    /// Whether the report was missing or had an invalid findings block.
+    pub report_missing: bool,
+    /// The number of HIGH findings counted.
     pub high: usize,
     /// The number of MEDIUM findings counted.
     pub medium: usize,
 }
 
-/// Computes the review's verdict: the review passes when its report says PASS,
-/// or when it holds zero HIGH and zero MEDIUM findings at or above the
-/// confidence threshold. A missing or empty report, or an absent or invalid
-/// findings JSON block, counts as one HIGH finding -- so only a PASS verdict
-/// can carry those. Findings below the threshold are excluded from the
-/// computation and returned for manual review, whatever their severity.
-pub(crate) fn compute_verdict(report: Option<&str>, threshold: f64) -> Verdict {
+/// Computes the review's verdict with severity and confidence filtering.
+/// A finding qualifies when `severity.at_least(min_severity) && confidence >= threshold`.
+/// With a valid findings block, `passed = qualifying.is_empty()`; the verdict line no longer
+/// overrides findings. Without a valid block, behaviour is unchanged: it fails unless the
+/// report says PASS, and it never creates tasks.
+pub(crate) fn compute_verdict(
+    report: Option<&str>,
+    min_severity: Severity,
+    threshold: f64,
+) -> Verdict {
     let Some(report) = report.filter(|report| !report.trim().is_empty()) else {
         return Verdict {
             passed: false,
             qualifying: vec![missing_report()],
-            below_threshold: Vec::new(),
+            unqualified: Vec::new(),
+            report_missing: true,
             high: 1,
             medium: 0,
         };
@@ -345,46 +418,68 @@ pub(crate) fn compute_verdict(report: Option<&str>, threshold: f64) -> Verdict {
         return Verdict {
             passed: parsed.verdict_pass == Some(true),
             qualifying: vec![missing_report()],
-            below_threshold: Vec::new(),
+            unqualified: Vec::new(),
+            report_missing: true,
             high: 1,
             medium: 0,
         };
     };
+    verdict_over(&findings, min_severity, threshold)
+}
+
+/// The verdict over a valid findings block: the review passes exactly when no
+/// finding qualifies. Multipass calls this over the union of all its passes.
+pub(crate) fn verdict_over(findings: &Findings, min_severity: Severity, threshold: f64) -> Verdict {
     let mut verdict = Verdict {
-        passed: parsed.verdict_pass == Some(true),
+        passed: false,
         qualifying: Vec::new(),
-        below_threshold: Vec::new(),
+        unqualified: Vec::new(),
+        report_missing: false,
         high: 0,
         medium: 0,
     };
-    for severity in [Severity::High, Severity::Medium] {
+    for severity in [Severity::High, Severity::Medium, Severity::Low] {
         for finding in findings.bucket(severity) {
             let counted = QualifyingFinding {
                 severity,
                 finding: finding.clone(),
             };
-            if finding.confidence >= threshold {
+            if severity.at_least(min_severity) && finding.confidence >= threshold {
                 verdict.qualifying.push(counted);
                 if severity == Severity::High {
                     verdict.high += 1;
-                } else {
+                } else if severity == Severity::Medium {
                     verdict.medium += 1;
                 }
             } else {
-                verdict.below_threshold.push(counted);
+                verdict.unqualified.push(counted);
             }
         }
     }
-    for finding in findings.bucket(Severity::Low) {
-        verdict.below_threshold.push(QualifyingFinding {
-            severity: Severity::Low,
-            finding: finding.clone(),
-        });
-    }
-    if verdict.high == 0 && verdict.medium == 0 {
-        verdict.passed = true;
-    }
+    verdict.passed = verdict.qualifying.is_empty();
     verdict
+}
+
+/// The one-line description of the R task for a qualifying finding. It is not
+/// truncated: the builder sees only this line.
+pub(crate) fn fix_description(found: &QualifyingFinding) -> String {
+    let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let finding = &found.finding;
+    let mut issue = one_line(&finding.issue);
+    if issue.is_empty() {
+        issue = one_line(&finding.category);
+    }
+    if issue.is_empty() {
+        issue = "unspecified issue".into();
+    }
+    let mut place = one_line(&finding.file);
+    if !place.is_empty() {
+        if let Some(line) = finding.line {
+            place = format!("{place}:{line}");
+        }
+        place.push_str(", ");
+    }
+    format!("Fix review finding: {issue} ({place}{})", found.severity)
 }
 
 /// Whether `file` is generated output (an insta snapshot or a lockfile): it
@@ -416,9 +511,8 @@ pub(crate) enum SkipReason {
     /// `review_in_loop` is off: the task is validated by the builder's own
     /// verification alone.
     ReviewInLoopOff,
-    /// Batch review defers the review of every task in a group to the group's
-    /// last task.
-    BatchDeferred,
+    /// Groupwise review defers the review to the group's last task.
+    GroupDeferred,
     /// A Simple task whose builder verification exited cleanly, under
     /// `skip_review_for_simple`.
     SimpleWithPassingBuild,
@@ -436,7 +530,7 @@ impl SkipReason {
             Self::ReviewInLoopOff => {
                 "review in loop is off; the task is validated by the builder's own verification"
             }
-            Self::BatchDeferred => "batch review defers the review to the group's last task",
+            Self::GroupDeferred => "groupwise review defers the review to the group's last task",
             Self::SimpleWithPassingBuild => {
                 "a simple task whose builder verification exited cleanly; skip review for simple"
             }
@@ -450,9 +544,9 @@ impl SkipReason {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct SkipInputs {
     pub review_in_loop: bool,
-    /// The task is deferred by batch review: a pending task after it shares its
+    /// The task is deferred by groupwise review: a pending task after it shares its
     /// leading task-ID number.
-    pub batch_deferred: bool,
+    pub group_deferred: bool,
     pub skip_review_for_simple: bool,
     pub complexity: Option<Complexity>,
     /// The builder's verification exited cleanly.
@@ -461,6 +555,14 @@ pub(crate) struct SkipInputs {
     /// The consecutive review passes of the matching learned-confidence cluster.
     pub confidence_consecutive_passes: Option<u32>,
     pub stage_enabled: bool,
+    /// The task is an R task that is the last fix task for its group. Such tasks
+    /// are never skipped, so they always run the review even if they would otherwise
+    /// be skipped by SimpleWithPassingBuild or LearnedConfidence.
+    pub last_fix_task: bool,
+    /// The review covers tasks deferred by groupwise review (SPEC section 10):
+    /// it is the only check of their work, so it is never skipped as simple or
+    /// by learned confidence.
+    pub covers_deferred: bool,
 }
 
 /// Decides whether the review runs, recording why when it does not.
@@ -468,18 +570,24 @@ pub(crate) fn skip_review(inputs: &SkipInputs) -> Option<SkipReason> {
     if !inputs.review_in_loop {
         return Some(SkipReason::ReviewInLoopOff);
     }
-    if inputs.batch_deferred {
-        return Some(SkipReason::BatchDeferred);
+    if inputs.group_deferred {
+        return Some(SkipReason::GroupDeferred);
     }
-    if inputs.skip_review_for_simple
+    // The group's last R task and a review covering deferred tasks are always
+    // reviewed, however simple or familiar they look: they are the only check
+    // of the fixes and of the deferred tasks' work.
+    let may_skip = !inputs.last_fix_task && !inputs.covers_deferred;
+    if may_skip
+        && inputs.skip_review_for_simple
         && inputs.complexity == Some(Complexity::Simple)
         && inputs.builder_clean
     {
         return Some(SkipReason::SimpleWithPassingBuild);
     }
-    if inputs
-        .complexity
-        .is_some_and(|tier| tier != Complexity::Complex)
+    if may_skip
+        && inputs
+            .complexity
+            .is_some_and(|tier| tier != Complexity::Complex)
         && inputs.review_confidence_threshold > 0
         && inputs.confidence_consecutive_passes.is_some_and(|passes| {
             passes >= u32::try_from(inputs.review_confidence_threshold).unwrap_or(u32::MAX)
@@ -679,19 +787,59 @@ pub(crate) struct ReviewOutcome {
     pub verdict: Verdict,
 }
 
+/// Everything a review prompt carries about the work under review (SPEC
+/// section 10): the current task's build claims and plan, whether the plan
+/// covers the whole group, and the group scope when the review covers the
+/// deferred tasks of the group.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ReviewMaterial {
+    /// The current task's gated build claims.
+    pub claims: Option<String>,
+    /// The plan the current task was built from.
+    pub plan: Option<String>,
+    /// The plan covers the whole group, not only the current task.
+    pub group_plan: bool,
+    /// The group scope: set when the review covers other tasks of the group.
+    pub group: Option<GroupScope>,
+}
+
+/// The group a review covers (SPEC section 10): every covered task with its
+/// build claims and every plan the tasks were built from.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct GroupScope {
+    /// Every covered task in build order, the current task last.
+    pub tasks: Vec<CoveredTask>,
+    /// Every plan the covered tasks were built from, oldest first.
+    pub plans: Vec<CoveredPlan>,
+}
+
+/// One task a group review covers, with its build claims when they exist.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CoveredTask {
+    pub id: String,
+    pub description: String,
+    pub claims: Option<String>,
+}
+
+/// One plan a group review covers, with the label that names it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CoveredPlan {
+    pub label: String,
+    pub text: String,
+}
+
 /// The kind of reviewer session one [`ReviewerAgent`] drives.
 enum ReviewKind {
-    /// The single-pass combined review-and-fix session, and the multipass
-    /// review's integration session.
+    /// The single-pass combined review session.
     Combined {
-        claims: Option<String>,
-        plan: Option<String>,
+        material: ReviewMaterial,
         changed: Vec<String>,
         diff: Option<String>,
     },
     /// The multipass review's integration session over the merged per-file
     /// findings.
     Integration {
+        material: ReviewMaterial,
         findings_json: String,
         changed: Vec<String>,
     },
@@ -705,29 +853,31 @@ pub(crate) struct ReviewerAgent {
     kind: ReviewKind,
     pass: u32,
     threshold: f64,
+    min_severity: Severity,
+    proposals: Option<String>,
 }
 
 impl ReviewerAgent {
     /// The single-pass combined reviewer (pass 1).
     pub(crate) fn combined(
         task: &Task,
-        claims: Option<&str>,
-        plan: Option<&str>,
+        material: &ReviewMaterial,
         changed: &[String],
         diff: Option<&str>,
         pass: u32,
-        threshold: f64,
+        (min_severity, threshold): (Severity, f64),
     ) -> Self {
         Self {
             task: task.clone(),
             kind: ReviewKind::Combined {
-                claims: claims.map(String::from),
-                plan: plan.map(String::from),
+                material: material.clone(),
                 changed: changed.to_vec(),
                 diff: diff.map(String::from),
             },
             pass,
             threshold,
+            min_severity,
+            proposals: None,
         }
     }
 
@@ -735,20 +885,55 @@ impl ReviewerAgent {
     /// de-duplicated per-file findings.
     pub(crate) fn integration(
         task: &Task,
+        material: &ReviewMaterial,
         findings_json: &str,
         changed: &[String],
         pass: u32,
-        threshold: f64,
+        (min_severity, threshold): (Severity, f64),
     ) -> Self {
         Self {
             task: task.clone(),
             kind: ReviewKind::Integration {
+                material: material.clone(),
                 findings_json: findings_json.into(),
                 changed: changed.to_vec(),
             },
             pass,
             threshold,
+            min_severity,
+            proposals: None,
         }
+    }
+
+    /// Creates a reviewer agent with proposals from multiple members.
+    /// The proposals will be appended to the user prompt.
+    pub(crate) fn with_proposals(mut self, proposals: &[(u32, String)]) -> Self {
+        let proposals_block = if proposals.is_empty() {
+            String::new()
+        } else {
+            let mut block = String::new();
+            block.push_str("\n\n");
+            block.push_str("---\n");
+            block.push_str("Multiple reviewers have reviewed this work independently. ");
+            block.push_str(
+                "You are the orchestrator. Below are their individual review reports.\n\n",
+            );
+
+            for (index, report) in proposals {
+                block.push_str(&format!("--- Agent {} ---\n", index));
+                block.push_str(report);
+                block.push_str("\n\n");
+            }
+
+            block.push_str("---\n");
+            block.push_str("Your report is the only one that takes effect, so list every finding you uphold in your findings JSON, including per-file ones. Anything you leave out is dropped.\n");
+            block.push_str("Merge duplicates, including the same problem worded differently, because each qualifying finding becomes a task.\n");
+            block.push_str("Verify findings against the code. You are read-only.\n");
+            block.push_str("End with the report in the format above.\n");
+            block
+        };
+        self.proposals = Some(proposals_block);
+        self
     }
 }
 
@@ -764,25 +949,22 @@ impl Agent for ReviewerAgent {
     }
 
     fn user_prompt(&self) -> String {
-        match &self.kind {
+        let mut prompt = match &self.kind {
             ReviewKind::Combined {
-                claims,
-                plan,
+                material,
                 changed,
                 diff,
-            } => reviewer(
-                &self.task,
-                claims.as_deref(),
-                plan.as_deref(),
-                changed,
-                diff.as_deref(),
-                self.pass,
-            ),
+            } => reviewer(&self.task, material, changed, diff.as_deref(), self.pass),
             ReviewKind::Integration {
+                material,
                 findings_json,
                 changed,
-            } => reviewer_integration(&self.task, findings_json, changed, self.pass),
+            } => reviewer_integration(&self.task, material, findings_json, changed, self.pass),
+        };
+        if let Some(ref proposals) = self.proposals {
+            prompt.push_str(proposals);
         }
+        prompt
     }
 
     fn label(&self) -> String {
@@ -793,9 +975,13 @@ impl Agent for ReviewerAgent {
         REVIEWER_TOOLS
     }
 
+    fn read_only(&self) -> bool {
+        true
+    }
+
     fn validate(&self, events: &[AgentEvent]) -> Result<Self::Session, String> {
         let report = captured_text(events);
-        let verdict = compute_verdict(Some(&report), self.threshold);
+        let verdict = compute_verdict(Some(&report), self.min_severity, self.threshold);
         Ok(ReviewOutcome { report, verdict })
     }
 }
@@ -842,6 +1028,10 @@ impl Agent for FileReviewerAgent {
         REVIEWER_TOOLS
     }
 
+    fn read_only(&self) -> bool {
+        true
+    }
+
     fn validate(&self, events: &[AgentEvent]) -> Result<Self::Session, String> {
         Ok(parse_report(&captured_text(events)).findings)
     }
@@ -864,24 +1054,28 @@ mod tests {
     fn the_reviewer_system_prompt_states_the_stage_rules() {
         // The reviewer framing.
         assert!(REVIEWER_SYSTEM.contains("Review and validate these claims. Find the gaps."));
-        assert!(REVIEWER_SYSTEM.contains("fresh-context combined review-and-fix agent"));
+        assert!(REVIEWER_SYSTEM.contains("fresh-context reviewer that never changes code"));
         // The two passes: thorough validation, then assuming bugs remain.
         assert!(REVIEWER_SYSTEM.contains("First pass: thorough validation"));
         assert!(
             REVIEWER_SYSTEM.contains("Second pass: assume bugs remain and find what was missed")
         );
-        // The tool surface and the no-modify rules.
-        assert!(REVIEWER_SYSTEM.contains("run shell commands"));
-        assert!(REVIEWER_SYSTEM.contains("Do not modify the spec file, the task list"));
+        // The read-only tool surface and the no-modify rules.
+        assert!(REVIEWER_SYSTEM.contains("only read files, search the project"));
+        assert!(REVIEWER_SYSTEM.contains("must not edit, write, run shell commands"));
+        assert!(REVIEWER_SYSTEM.contains("your report is your final message"));
     }
 
     #[test]
     fn the_reviewer_prompt_carries_the_claims_the_diff_and_the_rules() {
         let claims = "## Files Changed\nCREATE a.txt\n\n## Claims\n- [ ] it works";
+        let material = ReviewMaterial {
+            claims: Some(claims.into()),
+            ..ReviewMaterial::default()
+        };
         let p = reviewer(
             &test_task(),
-            Some(claims),
-            None,
+            &material,
             &["src/a.rs".into(), "src/b.rs".into()],
             Some("+++ b/src/a.rs\n+hello"),
             1,
@@ -895,32 +1089,28 @@ mod tests {
         assert!(p.contains("Pass 1."));
         // The spec and task file names.
         assert!(p.contains(SPEC_FILE) && p.contains(TASK_FILE));
-        // The verify-independently, surgical-fix and no-separate-fix-loop rules.
-        assert!(p.contains("never trust the builder's verification"));
-        assert!(p.contains("independently"));
-        assert!(p.contains("surgically, in the same pass"));
-        assert!(p.contains("no separate fix loop"));
-        assert!(p.contains("no surrounding refactors"));
+        // The read-only verification and report-only rules.
+        assert!(p.contains("Verify claims by reading the code and tests only"));
+        assert!(p.contains("cannot rerun the builder's verification"));
+        assert!(p.contains("Report every issue you find"));
+        assert!(p.contains("Do not fix anything"));
         // The verdict line and the findings JSON contract.
         assert!(p.contains("Verdict: PASS"));
         assert!(p.contains("Verdict: FAIL"));
         assert!(p.contains("{\"high\": [], \"medium\": [], \"low\": []}"));
         assert!(p.contains("confidence between 0.0 and 1.0"));
-        assert!(p.contains("whether you fixed it"));
+        assert!(!p.contains("whether you fixed it"));
         // The format rules are real newlines, not literal escape sequences.
         assert!(!p.contains("\\n"));
     }
 
     #[test]
     fn the_reviewer_prompt_falls_back_to_the_plan_and_the_file_list() {
-        let p = reviewer(
-            &test_task(),
-            None,
-            Some("## File Operations\nCREATE a.txt"),
-            &["src/a.rs".into()],
-            None,
-            2,
-        );
+        let material = ReviewMaterial {
+            plan: Some("## File Operations\nCREATE a.txt".into()),
+            ..ReviewMaterial::default()
+        };
+        let p = reviewer(&test_task(), &material, &["src/a.rs".into()], None, 2);
         assert!(p.contains("No build claims were found"));
         assert!(p.contains("## File Operations\nCREATE a.txt"));
         assert!(p.contains("- src/a.rs"));
@@ -934,9 +1124,10 @@ mod tests {
         assert!(p.contains("Task T8.1: Add the per-task plan stage"));
         assert!(p.contains("exactly this one: src/a.rs"));
         assert!(p.contains("single-file concerns only"));
-        // Report-only: no edits, every finding fixed false.
-        assert!(p.contains("Do not edit any file: this pass is report-only"));
-        assert!(p.contains("\"fixed\": false"));
+        // Read-only: no edits, no fixed field.
+        assert!(p.contains("You are read-only: do not edit any file"));
+        assert!(p.contains("Report only"));
+        assert!(!p.contains("\"fixed\": false"));
         assert!(p.contains("Verdict: PASS"));
         assert!(p.contains(SPEC_FILE) && p.contains(TASK_FILE));
         assert!(!p.contains("verify every claim"));
@@ -944,21 +1135,244 @@ mod tests {
 
     #[test]
     fn the_integration_prompt_carries_the_merged_findings() {
+        let material = ReviewMaterial {
+            claims: Some("## Build Claims\nCREATE a.txt".into()),
+            ..ReviewMaterial::default()
+        };
         let p = reviewer_integration(
             &test_task(),
+            &material,
             "{\"high\": [\"a leak\"], \"medium\": [], \"low\": []}",
             &["src/a.rs".into()],
             2,
         );
         assert!(p.contains("Task T8.1: Add the per-task plan stage"));
+        // The same material block a single reviewer gets (SPEC section 10).
+        assert!(p.contains("## Build Claims\nCREATE a.txt"));
         assert!(p.contains("{\"high\": [\"a leak\"], \"medium\": [], \"low\": []}"));
         assert!(p.contains("Do not re-report those findings"));
         assert!(p.contains("cross-file issues"));
         assert!(p.contains("- src/a.rs"));
-        // It reviews and fixes like the main pass: the shared rules travel along.
-        assert!(p.contains("never trust the builder's verification"));
-        assert!(p.contains("no separate fix loop"));
+        // Read-only: report only, no fixing.
+        assert!(p.contains("You are read-only. Report only; do not fix."));
         assert!(p.contains("Verdict: PASS"));
+    }
+
+    /// SPEC section 10: every review prompt but the per-file one requires the
+    /// completeness check, and missing or partly done required work is HIGH.
+    #[test]
+    fn the_completeness_check_is_required_and_high_in_every_review_prompt() {
+        let completeness = "Check completeness against the task";
+        let high_wording = "Required work that is missing or only partly done is a HIGH finding";
+        let pending = "Work that belongs to a still-pending task is not missing";
+        let high_list = "crash paths, missing or partly done required work";
+        let docs_qualified = "missing docs the task does not require";
+
+        // The combined (single-pass) reviewer prompt.
+        let material = ReviewMaterial {
+            claims: Some("## Claims\n- [ ] it works".into()),
+            ..ReviewMaterial::default()
+        };
+        let p = reviewer(&test_task(), &material, &["src/a.rs".into()], None, 1);
+        for expected in [
+            completeness,
+            high_wording,
+            pending,
+            high_list,
+            docs_qualified,
+        ] {
+            assert!(p.contains(expected), "combined prompt misses: {expected}");
+        }
+
+        // The multipass integration reviewer prompt.
+        let p = reviewer_integration(
+            &test_task(),
+            &material,
+            "{\"high\": [], \"medium\": [], \"low\": []}",
+            &["src/a.rs".into()],
+            2,
+        );
+        for expected in [
+            completeness,
+            high_wording,
+            pending,
+            high_list,
+            docs_qualified,
+        ] {
+            assert!(
+                p.contains(expected),
+                "integration prompt misses: {expected}"
+            );
+        }
+
+        // The orchestrator prompt: a combined reviewer with member proposals.
+        let agent = ReviewerAgent::combined(
+            &test_task(),
+            &material,
+            &["src/a.rs".into()],
+            None,
+            1,
+            (Severity::Medium, 0.5),
+        )
+        .with_proposals(&[(1, "report one".to_string()), (2, "report two".to_string())]);
+        let p = agent.user_prompt();
+        assert!(p.contains("Multiple reviewers have reviewed this work independently"));
+        for expected in [
+            completeness,
+            high_wording,
+            pending,
+            high_list,
+            docs_qualified,
+        ] {
+            assert!(
+                p.contains(expected),
+                "orchestrator prompt misses: {expected}"
+            );
+        }
+
+        // SPEC section 10 limits per-file reviewers to their one file and gives
+        // the completeness check to the integration review, so the per-file
+        // prompt must not carry it.
+        let p = reviewer_file(&test_task(), "src/a.rs", 1);
+        assert!(!p.contains(completeness));
+        assert!(!p.contains(high_wording));
+        assert!(!p.contains(high_list));
+    }
+
+    /// The group review material the group prompt tests share: two covered
+    /// tasks (one with claims, one without) plus the current task, and two
+    /// plans -- a redone group plan keeping both entries.
+    fn group_material() -> ReviewMaterial {
+        ReviewMaterial {
+            claims: Some("## Build Claims\nCREATE third.txt".into()),
+            plan: Some("## File Operations\n- T8.1: create third.txt".into()),
+            group_plan: true,
+            group: Some(GroupScope {
+                tasks: vec![
+                    CoveredTask {
+                        id: "T1.1".into(),
+                        description: "add the first file".into(),
+                        claims: Some("## Build Claims\nCREATE first.txt".into()),
+                    },
+                    CoveredTask {
+                        id: "T1.2".into(),
+                        description: "add the second file".into(),
+                        claims: None,
+                    },
+                    CoveredTask {
+                        id: "T8.1".into(),
+                        description: "Add the per-task plan stage".into(),
+                        claims: Some("## Build Claims\nCREATE third.txt".into()),
+                    },
+                ],
+                plans: vec![
+                    CoveredPlan {
+                        label: "group-1-plan-100".into(),
+                        text: "## File Operations\n- T1.1: create first.txt".into(),
+                    },
+                    CoveredPlan {
+                        label: "group-1-plan-200".into(),
+                        text: "## File Operations\n- T1.1: create first.txt\n- T1.2: create second.txt".into(),
+                    },
+                ],
+            }),
+        }
+    }
+
+    /// SPEC section 10: a group review's combined, integration and
+    /// orchestrator prompts list every covered ID and description, each
+    /// task's claims or that they are missing, and every plan.
+    #[test]
+    fn the_group_review_prompts_list_every_task_claims_and_plan() {
+        let material = group_material();
+        let expected = [
+            "covers the whole group, not only the current task",
+            "Task T1.1: add the first file",
+            "Task T1.2: add the second file",
+            "Task T8.1: Add the per-task plan stage",
+            "Build claims for T1.1 (untrusted; verify every claim):\n\n## Build Claims\nCREATE first.txt",
+            "Build claims for T1.2: missing",
+            "Plan group-1-plan-100:",
+            "Plan group-1-plan-200:",
+            "- T1.1: create first.txt\n- T1.2: create second.txt",
+            "Check each listed task and each plan entry naming one of them",
+            "Missing or partly done work is a HIGH finding, and the finding's issue names the task ID",
+            "the later wins for the tasks it covers",
+            "Entries for IDs not listed are not missing",
+        ];
+        // The combined prompt.
+        let p = reviewer(&test_task(), &material, &["src/a.rs".into()], None, 1);
+        for text in expected {
+            assert!(p.contains(text), "combined prompt misses: {text}");
+        }
+        // The integration prompt.
+        let p = reviewer_integration(
+            &test_task(),
+            &material,
+            "{\"high\": [], \"medium\": [], \"low\": []}",
+            &["src/a.rs".into()],
+            2,
+        );
+        for text in expected {
+            assert!(p.contains(text), "integration prompt misses: {text}");
+        }
+        // The orchestrator prompt: a combined reviewer with member proposals.
+        let agent = ReviewerAgent::combined(
+            &test_task(),
+            &material,
+            &["src/a.rs".into()],
+            None,
+            1,
+            (Severity::Medium, 0.5),
+        )
+        .with_proposals(&[(1, "report one".to_string())]);
+        let p = agent.user_prompt();
+        for text in expected {
+            assert!(p.contains(text), "orchestrator prompt misses: {text}");
+        }
+        assert!(p.contains("Multiple reviewers have reviewed this work independently"));
+    }
+
+    /// SPEC section 10: a single task with a group plan checks that task's
+    /// entries completely; entries of tasks not yet built are not missing.
+    #[test]
+    fn a_single_task_with_a_group_plan_shows_the_plan_and_the_not_yet_built_note() {
+        let plan = "## File Operations\n- T8.1: create a.txt\n- T8.2: create b.txt";
+        // With claims, the plan is included even so, plus the note.
+        let material = ReviewMaterial {
+            claims: Some("## Build Claims\nCREATE a.txt".into()),
+            plan: Some(plan.into()),
+            group_plan: true,
+            group: None,
+        };
+        let p = reviewer(&test_task(), &material, &["src/a.rs".into()], None, 1);
+        assert!(p.contains("## Build Claims\nCREATE a.txt"));
+        assert!(p.contains("The plan the builder worked from (it covers the whole group)"));
+        assert!(p.contains("- T8.2: create b.txt"));
+        assert!(p.contains(
+            "Check every entry for T8.1 completely; entries of tasks not yet built are not missing."
+        ));
+        // Without claims the fallback already shows the plan, so it is not
+        // repeated; the note still appears.
+        let material = ReviewMaterial {
+            claims: None,
+            ..material
+        };
+        let p = reviewer(&test_task(), &material, &["src/a.rs".into()], None, 1);
+        assert!(p.contains("No build claims were found"));
+        assert_eq!(p.matches("- T8.2: create b.txt").count(), 1);
+        assert!(p.contains(
+            "Check every entry for T8.1 completely; entries of tasks not yet built are not missing."
+        ));
+        // A per-task plan with claims shows neither the plan nor the note.
+        let material = ReviewMaterial {
+            group_plan: false,
+            claims: Some("## Build Claims\nCREATE a.txt".into()),
+            ..material
+        };
+        let p = reviewer(&test_task(), &material, &["src/a.rs".into()], None, 1);
+        assert!(!p.contains("- T8.2: create b.txt"));
+        assert!(!p.contains("not yet built"));
     }
 
     #[test]
@@ -1005,62 +1419,67 @@ mod tests {
 
     #[test]
     fn an_empty_report_is_one_high_finding_and_fails() {
-        let verdict = compute_verdict(Some("   "), 0.5);
+        // With Severity::Medium as min, missing report counts as one HIGH qualifying finding.
+        let verdict = compute_verdict(Some("   "), Severity::Medium, 0.5);
         assert!(!verdict.passed);
         assert_eq!(verdict.high, 1);
-        let verdict = compute_verdict(None, 0.5);
+        let verdict = compute_verdict(None, Severity::Medium, 0.5);
         assert!(!verdict.passed);
         assert_eq!(verdict.high, 1);
     }
 
     #[test]
     fn an_absent_findings_block_counts_as_one_high() {
-        let verdict = compute_verdict(Some("Verdict: FAIL\nprose only"), 0.5);
+        // With Severity::Medium as min, missing findings block counts as one HIGH qualifying finding.
+        let verdict = compute_verdict(Some("Verdict: FAIL\nprose only"), Severity::Medium, 0.5);
         assert!(!verdict.passed);
         assert_eq!(verdict.high, 1);
-        // A pass verdict carries it: verdict says PASS wins.
-        let verdict = compute_verdict(Some("Verdict: PASS\nprose only"), 0.5);
+        // With missing findings block, behaviour is unchanged: it passes if the report says PASS.
+        let verdict = compute_verdict(Some("Verdict: PASS\nprose only"), Severity::Medium, 0.5);
         assert!(verdict.passed);
+        assert_eq!(verdict.high, 1);
+        assert!(verdict.report_missing);
     }
 
     #[test]
-    fn the_verdict_passes_on_zero_qualifying_highs_and_mediums() {
+    fn the_verdict_passes_on_zero_qualifying_findings() {
+        // With Severity::Medium as min, LOW findings don't qualify, so this passes.
         let report = "Verdict: FAIL\n{\"high\": [], \"medium\": [], \"low\": [{\"issue\": \"style\", \"confidence\": 1.0}]}";
-        assert!(compute_verdict(Some(report), 0.5).passed);
-        // A pass verdict with a leftover qualifying finding still passes.
+        assert!(compute_verdict(Some(report), Severity::Medium, 0.5).passed);
+        // A pass verdict with a qualifying finding: now the findings override, so it fails.
         let report = "Verdict: PASS\n{\"high\": [{\"issue\": \"x\", \"confidence\": 1.0}]}";
-        assert!(compute_verdict(Some(report), 0.5).passed);
+        assert!(!compute_verdict(Some(report), Severity::Medium, 0.5).passed);
     }
 
     #[test]
     fn qualifying_highs_and_mediums_fail_the_review() {
-        // A pass verdict with a leftover qualifying finding still passes (the
-        // verdict line ORs with the findings), so the fail cases carry one.
+        // With Severity::Medium as min, both HIGH and MEDIUM qualify.
         let report =
             "Verdict: FAIL\n{\"high\": [{\"issue\": \"x\", \"confidence\": 0.9}], \"medium\": []}";
-        let verdict = compute_verdict(Some(report), 0.5);
+        let verdict = compute_verdict(Some(report), Severity::Medium, 0.5);
         assert!(!verdict.passed);
         assert_eq!(verdict.high, 1);
         let report = "Verdict: FAIL\n{\"medium\": [{\"issue\": \"x\", \"confidence\": 0.9}]}";
-        let verdict = compute_verdict(Some(report), 0.5);
+        let verdict = compute_verdict(Some(report), Severity::Medium, 0.5);
         assert!(!verdict.passed);
         assert_eq!(verdict.medium, 1);
         // With no verdict line, the qualifying findings alone decide.
         let report = "{\"high\": [{\"issue\": \"x\", \"confidence\": 0.9}]}";
-        let verdict = compute_verdict(Some(report), 0.5);
+        let verdict = compute_verdict(Some(report), Severity::Medium, 0.5);
         assert!(!verdict.passed);
         assert_eq!(verdict.high, 1);
     }
 
     #[test]
     fn findings_below_the_threshold_do_not_count_and_are_returned() {
+        // With Severity::Medium as min, HIGH below threshold goes to unqualified.
         let report = "Verdict: FAIL\n{\"high\": [{\"issue\": \"weak\", \"confidence\": 0.2}], \"medium\": [], \"low\": [{\"issue\": \"style\", \"confidence\": 1.0}]}";
-        let verdict = compute_verdict(Some(report), 0.5);
+        let verdict = compute_verdict(Some(report), Severity::Medium, 0.5);
         assert!(verdict.passed);
         assert_eq!(verdict.high, 0);
-        assert_eq!(verdict.below_threshold.len(), 2);
-        assert_eq!(verdict.below_threshold[0].severity, Severity::High);
-        assert_eq!(verdict.below_threshold[1].severity, Severity::Low);
+        assert_eq!(verdict.unqualified.len(), 2);
+        assert_eq!(verdict.unqualified[0].severity, Severity::High);
+        assert_eq!(verdict.unqualified[1].severity, Severity::Low);
     }
 
     #[test]
@@ -1075,30 +1494,32 @@ mod tests {
         assert!(findings.medium.is_empty());
         assert!(findings.low.is_empty());
         // With no qualifying finding, the verdict passes.
-        assert!(compute_verdict(Some(report), 0.5).passed);
+        assert!(compute_verdict(Some(report), Severity::Medium, 0.5).passed);
     }
 
     #[test]
     fn the_skip_rules_fire_in_precedence_order() {
         let base = SkipInputs {
             review_in_loop: true,
-            batch_deferred: false,
+            group_deferred: false,
             skip_review_for_simple: true,
             complexity: Some(Complexity::Simple),
             builder_clean: true,
             review_confidence_threshold: 0,
             confidence_consecutive_passes: None,
             stage_enabled: true,
+            last_fix_task: false,
+            covers_deferred: false,
         };
         // Review in loop off wins over everything.
         let mut inputs = base;
         inputs.review_in_loop = false;
-        inputs.batch_deferred = true;
+        inputs.group_deferred = true;
         assert_eq!(skip_review(&inputs), Some(SkipReason::ReviewInLoopOff));
-        // Batch review beats the simple rule.
+        // Groupwise review beats the simple rule.
         let mut inputs = base;
-        inputs.batch_deferred = true;
-        assert_eq!(skip_review(&inputs), Some(SkipReason::BatchDeferred));
+        inputs.group_deferred = true;
+        assert_eq!(skip_review(&inputs), Some(SkipReason::GroupDeferred));
         // The simple rule fires for a clean simple build.
         assert_eq!(skip_review(&base), Some(SkipReason::SimpleWithPassingBuild));
         // A failed builder verification means the review runs.
@@ -1131,7 +1552,7 @@ mod tests {
         // Every reason is recorded as a non-empty string.
         for reason in [
             SkipReason::ReviewInLoopOff,
-            SkipReason::BatchDeferred,
+            SkipReason::GroupDeferred,
             SkipReason::SimpleWithPassingBuild,
             SkipReason::LearnedConfidence,
             SkipReason::StageDisabled,
@@ -1290,5 +1711,86 @@ mod tests {
         findings.medium.push(finding("a.rs", "a leak"));
         merge_findings(&mut merged, findings);
         assert_eq!(merged.medium.len(), 1);
+    }
+
+    #[test]
+    fn a_fix_description_is_one_line_and_omits_absent_parts() {
+        let mut found = QualifyingFinding {
+            severity: Severity::High,
+            finding: Finding {
+                file: "src/a.rs".into(),
+                line: Some(7),
+                issue: "the handle\n  leaks".into(),
+                ..Finding::default()
+            },
+        };
+        assert_eq!(
+            fix_description(&found),
+            "Fix review finding: the handle leaks (src/a.rs:7, high)"
+        );
+        found.finding = Finding {
+            line: Some(7),
+            category: "race".into(),
+            ..Finding::default()
+        };
+        assert_eq!(fix_description(&found), "Fix review finding: race (high)");
+    }
+
+    #[test]
+    fn the_last_fix_task_is_never_skipped_as_simple_or_familiar() {
+        let inputs = SkipInputs {
+            review_in_loop: true,
+            skip_review_for_simple: true,
+            complexity: Some(Complexity::Simple),
+            builder_clean: true,
+            review_confidence_threshold: 1,
+            confidence_consecutive_passes: Some(5),
+            stage_enabled: true,
+            last_fix_task: true,
+            ..SkipInputs::default()
+        };
+        assert_eq!(skip_review(&inputs), None);
+        assert_eq!(
+            skip_review(&SkipInputs {
+                stage_enabled: false,
+                ..inputs
+            }),
+            Some(SkipReason::StageDisabled)
+        );
+    }
+
+    #[test]
+    fn a_review_covering_deferred_tasks_is_never_skipped_as_simple_or_learned() {
+        // Simple and learned confidence would both fire for these inputs.
+        let inputs = SkipInputs {
+            review_in_loop: true,
+            skip_review_for_simple: true,
+            complexity: Some(Complexity::Simple),
+            builder_clean: true,
+            review_confidence_threshold: 1,
+            confidence_consecutive_passes: Some(5),
+            stage_enabled: true,
+            last_fix_task: false,
+            covers_deferred: true,
+            ..SkipInputs::default()
+        };
+        // The review runs: it is the only check of the deferred tasks' work.
+        assert_eq!(skip_review(&inputs), None);
+        // Review in loop off still skips it.
+        assert_eq!(
+            skip_review(&SkipInputs {
+                review_in_loop: false,
+                ..inputs
+            }),
+            Some(SkipReason::ReviewInLoopOff)
+        );
+        // A disabled stage still skips it.
+        assert_eq!(
+            skip_review(&SkipInputs {
+                stage_enabled: false,
+                ..inputs
+            }),
+            Some(SkipReason::StageDisabled)
+        );
     }
 }

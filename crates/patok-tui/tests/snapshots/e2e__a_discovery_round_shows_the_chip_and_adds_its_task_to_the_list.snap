@@ -4,14 +4,14 @@ expression: screen
 ---
 ─ Running ─ continuous ─── [ R ] > [ P ] > [ B ] > [ R ]   [ D ] ─────── 00:00 ─
 ┌ Builder | mock ─────────────────────────────────────────────────────── 00:00 ┐
-│── T1.1: add hello                                                            │
-│Builder started (mock)                                                        │
+│                                                                              │
+│## Gaps and Assumptions                                                       │
+│The uncertainties, untested edge cases and deviations from the plan or task.  │
 │Builder finished in 0 sec                                                     │
 │Review skipped for T1.1: review in loop is off; the task is validated by the b│
 │uilder's own verification.                                                    │
 │Not committed (not a git repository, nothing to commit, or the commit failed).│
-│✔ T1.1 done                                                                   │
-│                                                                              │
+│✔ T1.1 done                                                                   ┃
 │ ↑↓ scroll · PgUp/PgDn page · End follow · Tab tasks                          │
 └──────────────────────────────────────────────────────────────────────────────┘
 ─ Tasks | 1/1 - 0 left ───────────────────────────────────────────────── [ ↑ ] ─

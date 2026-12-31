@@ -4,7 +4,7 @@
 mod agent;
 mod engine;
 
-pub use agent::{AgentEvent, AgentRole, ErrorKind, Usage, classify_error, preview};
+pub use agent::{AgentEvent, AgentRole, AgentSlot, ErrorKind, Usage, classify_error, preview};
 pub use engine::{
     CatalogModel, EngineEvent, ModelCatalogStatus, NoticeLevel, Outcome, Phase, ProviderCatalog,
     SessionOutcome, Snapshot, TaskOutcome,

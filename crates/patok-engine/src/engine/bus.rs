@@ -1,6 +1,8 @@
 use std::time::Instant;
 
-use patok_core::event::{AgentEvent, AgentRole, EngineEvent, NoticeLevel, SessionOutcome};
+use patok_core::event::{
+    AgentEvent, AgentRole, AgentSlot, EngineEvent, NoticeLevel, SessionOutcome,
+};
 
 use super::Engine;
 use super::state::State;
@@ -17,11 +19,15 @@ impl Engine {
             (
                 EngineEvent::Agent {
                     event: AgentEvent::TextDelta { text },
+                    slot,
+                    ..
                 },
                 Some(EngineEvent::Agent {
                     event: AgentEvent::TextDelta { text: last },
+                    slot: last_slot,
+                    ..
                 }),
-            ) => last.push_str(text),
+            ) if *slot == *last_slot => last.push_str(text),
             _ => {
                 if state.recent.len() == RECENT_LIMIT {
                     state.recent.pop_front();
@@ -64,16 +70,18 @@ impl Engine {
     }
 
     /// Announces `role`'s agent as the engine's active agent, carrying the session's
-    /// engine-recorded start (T42.1), and returns the instant the session's
-    /// duration is measured from.
+    /// engine-recorded start (T42.1) and its exact user prompt (T12.1), and
+    /// returns the instant the session's duration is measured from.
     pub(crate) fn announce_session(
         &self,
         role: AgentRole,
         provider: &str,
         model: Option<&str>,
+        prompt: &str,
+        slot: Option<AgentSlot>,
     ) -> Instant {
         let mut state = self.state();
-        self.announce_session_locked(&mut state, role, provider, model)
+        self.announce_session_locked(&mut state, role, provider, model, prompt, slot)
     }
 
     /// [`Engine::announce_session`] under an already-held state lock: announces
@@ -81,13 +89,17 @@ impl Engine {
     /// shell can label the run from the moment it starts. The starting line
     /// (T78.1) names the provider and model the run itself uses, so a settings
     /// change mid-run cannot mislabel a later run. The wire boundary: the
-    /// event's `agent` field carries the role's spelling.
+    /// event's `agent` field carries the role's spelling. `prompt` (T12.1) is
+    /// the exact user prompt the session is sent; the shell prints it in the
+    /// notice colour directly after the started line.
     pub(crate) fn announce_session_locked(
         &self,
         state: &mut State,
         role: AgentRole,
         provider: &str,
         model: Option<&str>,
+        prompt: &str,
+        slot: Option<AgentSlot>,
     ) -> Instant {
         self.emit_locked(
             state,
@@ -95,6 +107,8 @@ impl Engine {
                 agent: role.as_str().to_string(),
                 provider: provider.to_string(),
                 model: model.map(str::to_string),
+                prompt: prompt.to_string(),
+                slot,
             },
         );
         let started_ms = artifact::unix_now().as_millis() as u64;
@@ -111,11 +125,18 @@ impl Engine {
     /// Pushes one agent session's end to the attached shells and the replayed
     /// recent events: the agent type name, how it ended and the total duration
     /// measured from `start` (T42.1).
-    pub(crate) fn finish_session(&self, role: AgentRole, start: Instant, outcome: SessionOutcome) {
+    pub(crate) fn finish_session(
+        &self,
+        role: AgentRole,
+        start: Instant,
+        outcome: SessionOutcome,
+        slot: Option<AgentSlot>,
+    ) {
         self.emit(EngineEvent::AgentFinished {
             agent: role.as_str().to_string(),
             outcome,
             duration_ms: start.elapsed().as_millis() as u64,
+            slot,
         });
     }
 }

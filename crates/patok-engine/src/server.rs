@@ -88,7 +88,18 @@ impl EngineApi for Service {
         request: Request<CommandRequest>,
     ) -> Result<Response<CommandResponse>, Status> {
         let response = match request.into_inner().action {
-            Some(command_request::Action::StartBuild(_)) => outcome(self.engine.start_build()),
+            Some(command_request::Action::StartBuild(start)) => {
+                // A profile selection only makes sense on a sprint build (the
+                // headless `--profile` run); a plain start rejects it rather
+                // than silently ignoring the field.
+                outcome(if start.sprint {
+                    self.engine.start_sprint_build(start.profile.as_deref())
+                } else if start.profile.is_some() {
+                    Err("a profile needs a sprint build".to_string())
+                } else {
+                    self.engine.start_build()
+                })
+            }
             Some(command_request::Action::AddTasks(add)) => {
                 // Which agent runs the append (T69.1): the planner expands a
                 // user request; the two research kinds run the research
@@ -189,6 +200,14 @@ impl EngineApi for Service {
                 self.engine
                     .discover_models(patok_wire::discover_models_from_proto(&discover)),
             ),
+            // Profile management: select, add, rename or delete a profile.
+            // The action is parsed from the wire format and applied to the engine.
+            Some(command_request::Action::Profile(profile_cmd)) => {
+                match patok_wire::profile_from_proto(&profile_cmd) {
+                    Some(action) => outcome(self.engine.apply_profile_action(action)),
+                    None => rejected("empty profile command".into()),
+                }
+            }
             Some(_) => rejected("this command is not supported yet".into()),
             None => return Err(Status::invalid_argument("empty command")),
         };
@@ -315,14 +334,14 @@ fn move_direction(direction: i32) -> Option<MoveDirection> {
     }
 }
 
-/// A settings change applied by the engine: every daemon-schema field resolves to the
-/// project-local `patok.config.toml` today.
+/// A settings change applied by the engine: every change is written to the user-local
+/// `config.local.toml`.
 fn settings_accepted(timing: settings_change_result::ApplyTiming) -> CommandResponse {
     CommandResponse {
         accepted: true,
         error: String::new(),
         settings_change_result: Some(SettingsChangeResult {
-            written_layer: settings_change_result::Layer::ProjectLocal as i32,
+            written_layer: settings_change_result::Layer::UserLocal as i32,
             apply_timing: timing as i32,
         }),
     }

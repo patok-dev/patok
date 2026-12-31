@@ -7,7 +7,7 @@ use patok_core::event::{AgentEvent, AgentRole};
 use patok_core::task::Task;
 use patok_providers::{RESEARCH_TOOLS, Tool};
 
-use super::{Agent, SPEC_FILE, append_guidelines, captured_text};
+use super::{Agent, FanoutMode, SPEC_FILE, append_guidelines, captured_text, proposals_block};
 use crate::TASK_FILE;
 
 /// Appended to the CLI's own system prompt for per-task research sessions (T68.1).
@@ -17,23 +17,107 @@ read-only shell commands, but you must not edit any project files. \
 Return your research report as your final message, opening with the investigation questions \
 you pursued and then the answers to them.";
 
-fn research(task: &Task) -> String {
+/// Appended to the CLI's own system prompt for queue-creation research proposer sessions.
+const RESEARCH_QUEUE_PROPOSER_SYSTEM: &str = "You are one of several Research queue-creation proposing agents in an autonomous build loop. \
+Your role is to investigate the project and return your proposals for the initial task queue. \
+You may read files, search the project and use web tools, but you must not edit or write any file, including TASKS.md. \
+Return your proposed task lines and research report as your final message. \
+An orchestrator will review all proposals and decide what gets appended.";
+
+/// Tools available to research queue proposers (no Write or Bash).
+const RESEARCH_QUEUE_PROPOSER_TOOLS: &[Tool] = &[
+    Tool::Read,
+    Tool::Glob,
+    Tool::Grep,
+    Tool::WebFetch,
+    Tool::WebSearch,
+];
+
+/// Appended to the CLI's own system prompt for per-task research proposer sessions.
+const RESEARCH_PROPOSER_SYSTEM: &str = "You are one of several Research proposing agents in an autonomous build loop. \
+You investigate a task before it is planned and return your research report as a proposal. \
+You may read files, search the project and use web tools, but you must not edit or write any file. \
+Do not edit or write any file, including TASKS.md. Return your research report as your final message, opening with the investigation questions you pursued and then the answers to them. \
+An orchestrator will review all proposals and decide on the final report.";
+
+/// Tools available to per-task research proposers (no Write, Bash, or Shell).
+const RESEARCH_PROPOSER_TOOLS: &[Tool] = &[
+    Tool::Read,
+    Tool::Glob,
+    Tool::Grep,
+    Tool::WebFetch,
+    Tool::WebSearch,
+];
+
+/// The solo question rule (item 1 of the report rules): 3 to 5 questions about
+/// what the codebase does, not how to implement.
+const QUESTION_RULE_SOLO: &str = "1. Open with a numbered list of 3 to 5 investigation questions you pursued -- \
+questions about what the codebase currently does (existing conventions, the files and modules \
+the task touches, test and build conventions), not about how to implement the task, and each \
+answerable from this project alone.";
+
+/// The shared tail of the report rules (items 2, 3 and the closing line):
+/// answers with citations, additional findings, and the closing instruction.
+const REPORT_TAIL: &str = "2. Answer every question with what exists today, citing the file paths and lines your \
+answer rests on. Answer \"not found\" when the project has nothing to show; never speculate.\n\
+3. End with a brief additional-findings section: anything worth knowing that no \
+question captured.\n\n\
+Report what exists, not what should exist. The report is your final message.";
+
+/// The solo report rules: the solo question rule plus the shared tail.
+/// Byte-identical to the pre-split `REPORT_RULES`.
+fn report_rules_solo() -> String {
+    format!("{QUESTION_RULE_SOLO}\n{REPORT_TAIL}")
+}
+
+/// The group question rule (item 1 for a group research prompt, SPEC section
+/// 10): at least one question per task and at least `min_questions` in total,
+/// every task investigated, and every question, answer and additional finding
+/// labelled with the task ID(s) it applies to or `shared:`.
+fn question_rule_group(min_questions: usize) -> String {
+    format!(
+        "1. Open with a numbered list of investigation questions you pursued -- at least one per \
+task and at least {min_questions} in total. Questions are about what the codebase currently \
+does (existing conventions, the files and modules the tasks touch, test and build \
+conventions), not about how to implement the tasks, and each answerable from this project \
+alone. Investigate every task listed above. Start every question, every answer and every \
+additional finding with the task ID(s) it applies to, or with \"shared:\" when it applies to \
+the whole group."
+    )
+}
+
+pub(crate) fn research(task: &Task) -> String {
     format!(
         "Investigate the task below and return a research report for the planner who will plan it.\n\n\
          Task {id}: {description}\n\n\
          The full task list is in {TASK_FILE} for context; treat it as read-only.\n\n\
-         Your report, returned as your final message:\n\
-         1. Open with a numbered list of 3 to 5 investigation questions you pursued -- \
-questions about what the codebase currently does (existing conventions, the files and modules \
-the task touches, test and build conventions), not about how to implement the task, and each \
-answerable from this project alone.\n\
-         2. Answer every question with what exists today, citing the file paths and lines your \
-answer rests on. Answer \"not found\" when the project has nothing to show; never speculate.\n\
-         3. End with a brief additional-findings section: anything worth knowing that no \
-question captured.\n\n\
-         Report what exists, not what should exist. The report is your final message.",
+         Your report, returned as your final message:\n\n{rules}",
         id = task.id,
         description = task.description,
+        rules = report_rules_solo(),
+    )
+}
+
+/// The group research prompt: one report covering all pending tasks of the group.
+/// Per SPEC section 10, the report labels findings by task ID (or `shared:`)
+/// and investigates every task: at least one question per task and at least
+/// `max(3, tasks.len())` in total.
+pub(crate) fn group_research(tasks: &[Task]) -> String {
+    let task_lines: String = tasks
+        .iter()
+        .map(|t| format!("{}: {}", t.id, t.description))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let min_questions = 3usize.max(tasks.len());
+    let rules = format!("{}\n{}", question_rule_group(min_questions), REPORT_TAIL);
+    format!(
+        "Investigate the group of tasks below and return a research report for the planner.\n\n\
+         Tasks:\n\
+         {task_lines}\n\n\
+         The full task list is in {TASK_FILE} for context; treat it as read-only.\n\n\
+         Your report, returned as your final message, covers all tasks of the group at once,\n         for planners who will take them one at a time.\n\n{rules}",
+        task_lines = task_lines,
+        rules = rules,
     )
 }
 
@@ -96,13 +180,49 @@ fn research_queue_scan() -> String {
 /// report the planner receives as prior art (T68.1). The empty-report
 /// warning stays in the stage, so this agent's own gate is trivial
 /// acceptance.
+#[derive(Clone)]
 pub(crate) struct ResearchAgent {
-    task: Task,
+    tasks: Vec<Task>,
+    mode: FanoutMode,
 }
 
 impl ResearchAgent {
     pub(crate) fn new(task: &Task) -> Self {
-        Self { task: task.clone() }
+        Self {
+            tasks: vec![task.clone()],
+            mode: FanoutMode::Solo,
+        }
+    }
+
+    /// Creates a research agent for a group of tasks. The agent investigates
+    /// all tasks together and produces one report covering all of them.
+    pub(crate) fn group(tasks: Vec<Task>) -> Self {
+        Self {
+            tasks,
+            mode: FanoutMode::Solo,
+        }
+    }
+
+    /// Creates a research agent in proposer mode.
+    pub(crate) fn proposing(self) -> Self {
+        Self {
+            tasks: self.tasks,
+            mode: FanoutMode::Proposer,
+        }
+    }
+
+    /// Creates a research agent in orchestrator mode with the given proposals.
+    pub(crate) fn orchestrating(mut self, proposals: &[(u32, String)]) -> Self {
+        self.mode = FanoutMode::Orchestrator(proposals_block(proposals));
+        self
+    }
+
+    /// Returns a clone of this agent with Solo mode (for reuse in retry).
+    pub(crate) fn clone_or_rebuild(&self) -> Self {
+        Self {
+            tasks: self.tasks.clone(),
+            mode: FanoutMode::Solo,
+        }
     }
 }
 
@@ -114,11 +234,35 @@ impl Agent for ResearchAgent {
     }
 
     fn system_prompt(&self) -> &'static str {
-        RESEARCH_SYSTEM
+        match &self.mode {
+            FanoutMode::Solo => RESEARCH_SYSTEM,
+            FanoutMode::Proposer => RESEARCH_PROPOSER_SYSTEM,
+            FanoutMode::Orchestrator(_) => RESEARCH_SYSTEM,
+        }
     }
 
     fn user_prompt(&self) -> String {
-        research(&self.task)
+        let base = if self.tasks.len() == 1 {
+            research(&self.tasks[0])
+        } else {
+            group_research(&self.tasks)
+        };
+        match &self.mode {
+            FanoutMode::Solo => base,
+            FanoutMode::Proposer => {
+                // Proposer mode: modify prompt to say not to edit files
+                format!(
+                    "{}\n\nDo not edit or write any file. Return your research report as your final message.",
+                    base
+                )
+            }
+            FanoutMode::Orchestrator(proposals) => {
+                format!(
+                    "{}\n\n{}\n\nMultiple agents have worked independently on this assignment. You are the orchestrator. Your final answer alone will take effect.",
+                    base, proposals
+                )
+            }
+        }
     }
 
     fn label(&self) -> String {
@@ -126,7 +270,14 @@ impl Agent for ResearchAgent {
     }
 
     fn tools(&self) -> &'static [Tool] {
-        RESEARCH_TOOLS
+        match &self.mode {
+            FanoutMode::Proposer => RESEARCH_PROPOSER_TOOLS,
+            _ => RESEARCH_TOOLS,
+        }
+    }
+
+    fn read_only(&self) -> bool {
+        matches!(self.mode, FanoutMode::Proposer)
     }
 
     fn validate(&self, events: &[AgentEvent]) -> Result<Self::Session, String> {
@@ -138,19 +289,48 @@ impl Agent for ResearchAgent {
 /// the project and appends the resulting tasks. The appended tasks pass the
 /// file-based append validation engine-side; the session's own payload is the
 /// research report saved on a pass.
+/// The research queue agent's mode: Solo, Proposer or Orchestrator.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ResearchQueueMode {
+    /// Single agent mode - byte-identical to today's behavior.
+    Solo(bool), // true for bootstrap, false for scan
+    /// Proposer mode - read-only, returns proposals as final message.
+    Proposer(bool), // true for bootstrap, false for scan
+    /// Orchestrator mode - receives proposals from multiple agents and makes final decision.
+    Orchestrator(bool, String), // bootstrap flag, proposals block
+}
+
 pub(crate) struct ResearchQueueAgent {
-    bootstrap: bool,
+    mode: ResearchQueueMode,
 }
 
 impl ResearchQueueAgent {
     /// The NeedsQueue bootstrap run (the shell's main-screen Enter, T5.5).
     pub(crate) fn bootstrap() -> Self {
-        Self { bootstrap: true }
+        Self {
+            mode: ResearchQueueMode::Solo(true),
+        }
     }
 
     /// The QueueComplete scenario's queue-creation run.
     pub(crate) fn scan() -> Self {
-        Self { bootstrap: false }
+        Self {
+            mode: ResearchQueueMode::Solo(false),
+        }
+    }
+
+    /// Creates a research queue agent in proposer mode.
+    pub(crate) fn proposing(bootstrap: bool) -> Self {
+        Self {
+            mode: ResearchQueueMode::Proposer(bootstrap),
+        }
+    }
+
+    /// Creates a research queue agent in orchestrator mode with the given proposals.
+    pub(crate) fn orchestrating(bootstrap: bool, proposals: &[(u32, String)]) -> Self {
+        Self {
+            mode: ResearchQueueMode::Orchestrator(bootstrap, proposals_block(proposals)),
+        }
     }
 }
 
@@ -162,14 +342,33 @@ impl Agent for ResearchQueueAgent {
     }
 
     fn system_prompt(&self) -> &'static str {
-        RESEARCH_QUEUE_SYSTEM
+        match &self.mode {
+            ResearchQueueMode::Solo(_) => RESEARCH_QUEUE_SYSTEM,
+            ResearchQueueMode::Proposer(_) => RESEARCH_QUEUE_PROPOSER_SYSTEM,
+            ResearchQueueMode::Orchestrator(_, _) => RESEARCH_QUEUE_SYSTEM,
+        }
     }
 
     fn user_prompt(&self) -> String {
-        if self.bootstrap {
-            research_queue_bootstrap()
-        } else {
-            research_queue_scan()
+        match &self.mode {
+            ResearchQueueMode::Solo(bootstrap) | ResearchQueueMode::Proposer(bootstrap) => {
+                if *bootstrap {
+                    research_queue_bootstrap()
+                } else {
+                    research_queue_scan()
+                }
+            }
+            ResearchQueueMode::Orchestrator(bootstrap, proposals) => {
+                let base_prompt = if *bootstrap {
+                    research_queue_bootstrap()
+                } else {
+                    research_queue_scan()
+                };
+                format!(
+                    "{}\n\n{}\n\nThe proposers' lines are not in {TASK_FILE} and their numbers are placeholders. Verify the proposals, merge duplicates, drop weak ones, number the tasks by the guidelines above and append them yourself. Only what you append takes effect.",
+                    base_prompt, proposals
+                )
+            }
         }
     }
 
@@ -178,7 +377,14 @@ impl Agent for ResearchQueueAgent {
     }
 
     fn tools(&self) -> &'static [Tool] {
-        RESEARCH_TOOLS
+        match &self.mode {
+            ResearchQueueMode::Proposer(_) => RESEARCH_QUEUE_PROPOSER_TOOLS,
+            _ => RESEARCH_TOOLS,
+        }
+    }
+
+    fn read_only(&self) -> bool {
+        matches!(self.mode, ResearchQueueMode::Proposer(_))
     }
 
     fn validate(&self, events: &[AgentEvent]) -> Result<Self::Session, String> {
@@ -274,5 +480,160 @@ Finish with your research report as your final message, opening with the investi
             assert!(p.contains(&queue_guidelines()));
             assert!(!p.contains("<M+1>"));
         }
+    }
+
+    #[test]
+    fn the_group_research_prompt_lists_all_tasks_and_asks_for_one_report() {
+        let tasks = vec![
+            Task {
+                id: "T1.1".into(),
+                origin: Some('T'),
+                description: "first description".into(),
+                done: false,
+                line: 1,
+                raw: "- [ ] T1.1: first description".into(),
+            },
+            Task {
+                id: "T1.2".into(),
+                origin: Some('T'),
+                description: "second description".into(),
+                done: false,
+                line: 2,
+                raw: "- [ ] T1.2: second description".into(),
+            },
+        ];
+        let p = group_research(&tasks);
+        assert!(p.contains("Tasks:"));
+        assert!(p.contains("T1.1: first description"));
+        assert!(p.contains("T1.2: second description"));
+        assert!(p.contains("covers all tasks of the group at once"));
+        assert!(p.contains("for planners who will take them one at a time"));
+        // SPEC section 10: at least one question per task, at least 3 total
+        // (max(3, 2) = 3), every task investigated, findings labelled by ID.
+        assert!(p.contains("at least one per task"));
+        assert!(p.contains("at least 3 in total"));
+        assert!(p.contains("Investigate every task"));
+        assert!(p.contains("task ID(s) it applies to"));
+        assert!(p.contains("\"shared:\""));
+        // Keeps the "what the codebase does, not how to implement" wording.
+        assert!(p.contains("what the codebase currently does"));
+        assert!(p.contains("not about how to implement"));
+        // Must not say "3 to 5" (that is the solo rule).
+        assert!(!p.contains("3 to 5"));
+        // The shared tail is still present.
+        assert!(p.contains("citing the file paths and lines"));
+        assert!(p.contains("additional-findings section"));
+        assert!(!p.contains("\\n"));
+        // Ensure no doubled T prefix
+        assert!(!p.contains("TT1.1"));
+        assert!(!p.contains("TT1.2"));
+    }
+
+    #[test]
+    fn the_group_research_prompt_scales_the_question_minimum_with_task_count() {
+        // Four tasks: at least max(3, 4) = 4 questions in total.
+        let tasks: Vec<Task> = (1..=4)
+            .map(|i| Task {
+                id: format!("T1.{i}"),
+                origin: Some('T'),
+                description: format!("description {i}"),
+                done: false,
+                line: i,
+                raw: format!("- [ ] T1.{i}: description {i}"),
+            })
+            .collect();
+        let p = group_research(&tasks);
+        assert!(p.contains("at least one per task"));
+        assert!(p.contains("at least 4 in total"));
+        assert!(!p.contains("3 to 5"));
+        // Two tasks: at least max(3, 2) = 3 questions in total.
+        let two_tasks: Vec<Task> = tasks.into_iter().take(2).collect();
+        let p2 = group_research(&two_tasks);
+        assert!(p2.contains("at least 3 in total"));
+        assert!(!p2.contains("at least 4 in total"));
+        // The solo prompt still says "3 to 5".
+        let solo = research(&test_task());
+        assert!(solo.contains("3 to 5 investigation questions"));
+    }
+
+    #[test]
+    fn report_rules_are_shared() {
+        // The solo rules keep the "3 to 5" question rule and the shared tail.
+        let solo = report_rules_solo();
+        assert!(solo.contains("3 to 5 investigation questions"));
+        assert!(solo.contains("citing the file paths and lines"));
+        assert!(solo.contains("additional-findings section"));
+        // The shared tail is byte-identical between solo and group prompts.
+        assert!(solo.contains(REPORT_TAIL));
+        let group = format!("{}\n{}", question_rule_group(3), REPORT_TAIL);
+        assert!(group.contains(REPORT_TAIL));
+        // The solo prompt is byte-identical to the pre-split REPORT_RULES.
+        let expected_solo = "1. Open with a numbered list of 3 to 5 investigation questions you pursued -- \
+questions about what the codebase currently does (existing conventions, the files and modules \
+the task touches, test and build conventions), not about how to implement the task, and each \
+answerable from this project alone.\n\
+2. Answer every question with what exists today, citing the file paths and lines your \
+answer rests on. Answer \"not found\" when the project has nothing to show; never speculate.\n\
+3. End with a brief additional-findings section: anything worth knowing that no \
+question captured.\n\n\
+Report what exists, not what should exist. The report is your final message.";
+        assert_eq!(solo, expected_solo);
+    }
+
+    #[test]
+    fn the_research_proposer_system_prompt_states_read_only() {
+        // Proposer must not promise shell commands and must say to edit or write no files
+        assert!(RESEARCH_PROPOSER_SYSTEM.contains("must not edit or write any file"));
+        assert!(RESEARCH_PROPOSER_SYSTEM.contains("including TASKS.md"));
+        assert!(
+            RESEARCH_PROPOSER_SYSTEM.contains("Return your research report as your final message")
+        );
+        assert!(RESEARCH_PROPOSER_SYSTEM.contains("An orchestrator will review all proposals"));
+    }
+
+    #[test]
+    fn the_research_proposer_tools_exclude_write_and_bash() {
+        use patok_providers::Tool;
+        // RESEARCH_PROPOSER_TOOLS should not include Write or Bash
+        assert!(!RESEARCH_PROPOSER_TOOLS.contains(&Tool::Write));
+        assert!(!RESEARCH_PROPOSER_TOOLS.contains(&Tool::Bash));
+        // But should include read-only tools
+        assert!(RESEARCH_PROPOSER_TOOLS.contains(&Tool::Read));
+        assert!(RESEARCH_PROPOSER_TOOLS.contains(&Tool::Glob));
+        assert!(RESEARCH_PROPOSER_TOOLS.contains(&Tool::Grep));
+        assert!(RESEARCH_PROPOSER_TOOLS.contains(&Tool::WebFetch));
+        assert!(RESEARCH_PROPOSER_TOOLS.contains(&Tool::WebSearch));
+    }
+
+    #[test]
+    fn research_agent_proposing_mode_is_read_only() {
+        let task = test_task();
+        let agent = ResearchAgent::new(&task).proposing();
+        assert!(agent.read_only());
+        assert_eq!(agent.tools(), RESEARCH_PROPOSER_TOOLS);
+    }
+
+    #[test]
+    fn research_agent_orchestrating_mode_carries_proposals() {
+        let task = test_task();
+        let proposals = vec![
+            (1, "First proposal".to_string()),
+            (2, "Second proposal".to_string()),
+        ];
+        let agent = ResearchAgent::new(&task).orchestrating(&proposals);
+        let prompt = agent.user_prompt();
+        assert!(prompt.contains("--- Agent 1 ---"));
+        assert!(prompt.contains("First proposal"));
+        assert!(prompt.contains("--- Agent 2 ---"));
+        assert!(prompt.contains("Second proposal"));
+        assert!(prompt.contains("Multiple agents have worked independently"));
+        assert!(prompt.contains("Your final answer alone will take effect"));
+    }
+
+    #[test]
+    fn research_agent_solo_mode_is_not_read_only() {
+        let task = test_task();
+        let agent = ResearchAgent::new(&task);
+        assert!(!agent.read_only());
     }
 }
