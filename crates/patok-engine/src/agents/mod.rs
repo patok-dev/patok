@@ -121,7 +121,7 @@ const SPEC_FILE: &str = "SPEC.md";
 
 /// The ID-format bullet of the queue-creation prompts: every appended task
 /// opens a new group.
-const T_ID_RULE: &str = "Each task is a single line in exactly this format: `- [ ] T<N>.1: <description>`, where <N> is the next unused number after the highest T number in the task list (for example `- [ ] T4.1: Add ...`). Use a new number for each task you append, always with the `.1` suffix, and always the `T` prefix, never an `H` or `D` prefix.";
+const T_ID_RULE: &str = "Each task is a single line in exactly this format: `- [ ] T<N>.1: <description>`, where <N> is the next unused number after the highest task group number in the task list, counting T, R and D tasks alike (for example `- [ ] T4.1: Add ...`). Use a new number for each task you append, always with the `.1` suffix, and always the `T` prefix, never an `H` or `D` prefix.";
 
 /// The task-append guideline bullets of the two queue-creation prompts, with
 /// the [`T_ID_RULE`] ID bullet; see [`append_guidelines_with`].

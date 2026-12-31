@@ -26,23 +26,27 @@ An orchestrator will review all proposals and decide what gets appended.";
 fn discovery_investigation() -> String {
     format!(
         "1. If {SPEC_FILE} exists in the project root, read it for context.\n\
-         2. Read the last 20 lines of {TASK_FILE} to find the highest D number in use, so you can pick the next number.\n\
+         2. Read the last 20 lines of {TASK_FILE} to see the most recent tasks, so you do not repeat them.\n\
          3. Scan the project for follow-up work that is genuinely worth doing: bugs, missing pieces and rough edges left by the build work, not padding or nice-to-haves.",
     )
 }
 
-/// The shared task-line format rules for discovery.
-fn discovery_format_rules() -> String {
-    "- Prefer one or a few substantial tasks. Each task should deliver working software that a builder can implement and verify in one session, not scaffolding, stubs or documentation.\n\
-     - Do not modify existing tasks, their text, their order or their checkbox state.\n\
-     - Each task is a single line in exactly this format: `- [ ] D<N>.1: <description>`, where <N> is the next unused number after the highest D number in the task list (for example `- [ ] D4.1: Add ...`). Use a new number for each task you append, always with the `.1` suffix, and always the `D` prefix, never a `T` or `H` prefix.\n\
-     - Write the description as plain text on one line: no markdown, no backticks, no bold or italics, no links, no nested lists and no line breaks inside a task line.\n\
-     - Make the description specific enough to implement without further questions: what to build, where it plugs in, and how to tell it works.\n\
-     - If you find nothing worth doing, add no task."
-        .to_string()
+/// The shared task-line format rules for discovery. `next` is the first
+/// group number the engine computed for this round, one past the highest
+/// `T`, `R` or `D` group in the task list, so the agent no longer works the
+/// number out from the file itself.
+fn discovery_format_rules(next: usize) -> String {
+    format!(
+        "- Prefer one or a few substantial tasks. Each task should deliver working software that a builder can implement and verify in one session, not scaffolding, stubs or documentation.\n\
+         - Do not modify existing tasks, their text, their order or their checkbox state.\n\
+         - Each task is a single line in exactly this format: `- [ ] D<N>.1: <description>`. Group numbers are shared by all tasks (T, R and D), so for your first task <N> is {next}, and it goes up by one for each further task (for example `- [ ] D{next}.1: Add ...`). Always use the `.1` suffix and the `D` prefix, never a `T` or `H` prefix.\n\
+         - Write the description as plain text on one line: no markdown, no backticks, no bold or italics, no links, no nested lists and no line breaks inside a task line.\n\
+         - Make the description specific enough to implement without further questions: what to build, where it plugs in, and how to tell it works.\n\
+         - If you find nothing worth doing, add no task."
+    )
 }
 
-fn discovery_solo() -> String {
+fn discovery_solo(next: usize) -> String {
     format!(
         "Scan the project for worthwhile follow-up work and append one or a few tasks to {TASK_FILE}.\n\n\
          Steps:\n\
@@ -51,11 +55,11 @@ fn discovery_solo() -> String {
          Guidelines:\n\n{}\n\n\
          Finish with a one-line summary of the tasks you added.",
         discovery_investigation(),
-        discovery_format_rules(),
+        discovery_format_rules(next),
     )
 }
 
-fn discovery_proposer() -> String {
+fn discovery_proposer(next: usize) -> String {
     format!(
         "Scan the project for worthwhile follow-up work and return your proposed task lines.\n\n\
          Steps:\n\
@@ -64,7 +68,7 @@ fn discovery_proposer() -> String {
          Guidelines:\n\n{}\n\n\
          Return your proposed task lines as your final message, or a statement that there are none.",
         discovery_investigation(),
-        discovery_format_rules(),
+        discovery_format_rules(next),
     )
 }
 
@@ -79,29 +83,34 @@ pub(crate) enum DiscoveryMode {
     Orchestrator(String), // proposals block
 }
 
-/// One discovery round's agent.
+/// One discovery round's agent. `next` is the first group number the engine
+/// computed for the round, written into the prompt's format rules.
 pub(crate) struct DiscoveryAgent {
     mode: DiscoveryMode,
+    next: usize,
 }
 
 impl DiscoveryAgent {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(next: usize) -> Self {
         Self {
             mode: DiscoveryMode::Solo,
+            next,
         }
     }
 
     /// Creates a discovery agent in proposer mode.
-    pub(crate) fn proposing() -> Self {
+    pub(crate) fn proposing(next: usize) -> Self {
         Self {
             mode: DiscoveryMode::Proposer,
+            next,
         }
     }
 
     /// Creates a discovery agent in orchestrator mode with the given proposals.
-    pub(crate) fn orchestrating(proposals: &[(u32, String)]) -> Self {
+    pub(crate) fn orchestrating(proposals: &[(u32, String)], next: usize) -> Self {
         Self {
             mode: DiscoveryMode::Orchestrator(proposals_block(proposals)),
+            next,
         }
     }
 }
@@ -123,10 +132,10 @@ impl Agent for DiscoveryAgent {
 
     fn user_prompt(&self) -> String {
         match &self.mode {
-            DiscoveryMode::Solo => discovery_solo(),
-            DiscoveryMode::Proposer => discovery_proposer(),
+            DiscoveryMode::Solo => discovery_solo(self.next),
+            DiscoveryMode::Proposer => discovery_proposer(self.next),
             DiscoveryMode::Orchestrator(proposals) => {
-                format!("{}\n\n{}", discovery_solo(), proposals)
+                format!("{}\n\n{}", discovery_solo(self.next), proposals)
             }
         }
     }
@@ -157,9 +166,10 @@ mod tests {
 
     #[test]
     fn discovery_prompt_carries_format_rules() {
-        let p = discovery_solo();
+        let p = discovery_solo(5);
         assert!(p.contains(TASK_FILE) && p.contains(SPEC_FILE));
-        assert!(p.contains("highest D number"));
+        assert!(p.contains("<N> is 5"));
+        assert!(p.contains("- [ ] D5.1:"));
         assert!(p.contains("- [ ] D<N>.1: <description>"));
         assert!(p.contains("Do not modify existing tasks"));
     }
@@ -170,8 +180,8 @@ mod tests {
     #[test]
     fn solo_and_orchestrator_sessions_may_write_the_task_file() {
         for agent in [
-            DiscoveryAgent::new(),
-            DiscoveryAgent::orchestrating(&[(1, "x".to_string())]),
+            DiscoveryAgent::new(5),
+            DiscoveryAgent::orchestrating(&[(1, "x".to_string())], 5),
         ] {
             let tools = agent.tools();
             assert!(tools.contains(&Tool::Edit), "{tools:?}");
@@ -197,7 +207,7 @@ mod tests {
     /// read-only flag and the unchanged prompt.
     #[test]
     fn proposer_sessions_stay_read_only() {
-        let agent = DiscoveryAgent::proposing();
+        let agent = DiscoveryAgent::proposing(5);
         assert_eq!(agent.tools(), PLAN_TOOLS);
         assert!(agent.read_only());
         assert!(

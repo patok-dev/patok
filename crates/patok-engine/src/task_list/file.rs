@@ -220,15 +220,18 @@ pub fn append_line(path: &Path, line: &str) -> io::Result<String> {
     Ok(chunk)
 }
 
-/// `R` tasks (review findings) share their group's numbering with `T` tasks.
+/// `R` (review findings) and `D` (discovery) tasks share their group's
+/// numbering with `T` tasks; only `H` lines, bare numbers and malformed
+/// lines don't count.
 fn is_numbered_origin(origin: Option<char>) -> bool {
-    matches!(origin, Some('T' | 'R'))
+    matches!(origin, Some('T' | 'R' | 'D'))
 }
 
-/// The next unused `T` or `R` number for an injected line (T77.1): one past the
-/// highest major number of a well-formed `T`- or `R`-prefixed task line in `file`,
-/// or 1 when the file has none. Completed and pending lines count alike;
-/// `H`-, `D`- and bare-numbered and malformed lines are ignored.
+/// The next unused group number for an injected or discovered line (T77.1):
+/// one past the highest major number of a well-formed `T`-, `R`- or
+/// `D`-prefixed task line in `file`, or 1 when the file has none. Completed
+/// and pending lines count alike; `H`- and bare-numbered and malformed lines
+/// are ignored.
 pub fn next_task_number(file: &str) -> usize {
     task::parse(file)
         .iter()
@@ -242,8 +245,8 @@ pub fn next_task_number(file: &str) -> usize {
         .map_or(1, |highest| highest + 1)
 }
 
-/// The last task group of a task file (T1.1): the well-formed `T` and `R` tasks
-/// sharing the highest major number, in file order.
+/// The last task group of a task file (T1.1): the well-formed `T`, `R` and
+/// `D` tasks sharing the highest major number, in file order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LastGroup {
     /// The group's leading number `N`.
@@ -257,10 +260,10 @@ pub struct LastGroup {
 }
 
 /// Summarizes the last group of `file` (T1.1): the group with the highest
-/// major number of a well-formed `T`- or `R`-prefixed task line, the same number
-/// [`next_task_number`] counts past. `None` when `file` has no well-formed
-/// `T` or `R` task. `H`-, `D`- and bare-numbered and malformed lines are ignored, as
-/// in [`next_task_number`].
+/// major number of a well-formed `T`-, `R`- or `D`-prefixed task line, the
+/// same number [`next_task_number`] counts past. `None` when `file` has no
+/// well-formed `T`, `R` or `D` task. `H`- and bare-numbered and malformed
+/// lines are ignored, as in [`next_task_number`].
 pub fn last_group(file: &str) -> Option<LastGroup> {
     let numbered: Vec<(usize, usize, Task)> = task::parse(file)
         .into_iter()
@@ -291,9 +294,11 @@ fn t_id_numbers(id: &str) -> Option<(usize, usize)> {
 /// Normalizes the add dialog's confirmed plain-add input (T77.1) into a
 /// well-formed unchecked task line: the trimmed text gains the
 /// `- [ ] ` checkbox when it does not already start with it, and a fresh
-/// `T<N>.1: ` or `R<N>.1: ` id -- with `N` from [`next_task_number`] over `file` -- when
+/// `T<N>.1: ` or `R<N>.1: ` id -- with `N` from [`next_task_number`] over
+/// `file`, which counts `T`, `R` and `D` groups alike -- when
 /// the checkbox-stripped remainder does not already start with a
-/// well-formed `T`- or `R`-prefixed id. A text that already carries both is
+/// well-formed `T`- or `R`-prefixed id (a `D`-prefixed one is treated as
+/// description text and wrapped in a fresh `T` id). A text that already carries both is
 /// returned with only the whitespace trimming, and a text with other text
 /// before them is treated as a plain description and gains a fresh id.
 /// Never reads or writes the file; the caller reads it under the
@@ -304,7 +309,9 @@ pub fn normalize_injected(text: &str, file: &str) -> String {
         Some((_, rest)) => rest,
         None => trimmed,
     };
-    let has_id = split_id(rest).is_some_and(|(_, origin, _)| is_numbered_origin(origin));
+    // Only a `T` or `R` id already starting the text is kept; a `D` id is
+    // description text and gains a fresh `T` id (T28.1).
+    let has_id = split_id(rest).is_some_and(|(_, origin, _)| matches!(origin, Some('T' | 'R')));
     if has_id {
         return format!("{UNCHECKED}{rest}");
     }
@@ -1694,13 +1701,17 @@ mod tests {
             validate_append_ids("", "- [ ] T1.1: a\n- [ ] T2.1: b\n"),
             Ok(vec!["T1.1".to_string(), "T2.1".to_string()])
         );
-        // H and D lines do not count as groups.
+        // Only `H` lines do not count as groups: with `D5.1` in the file the
+        // next group is 6, and reusing an older number is rejected.
         let other = "# T\n- [x] H1.1: a\n- [ ] D5.1: b\n";
-        let after = format!("{other}- [ ] T1.1: c\n");
+        let after = format!("{other}- [ ] T6.1: c\n");
         assert_eq!(
             validate_append_ids(other, &after),
-            Ok(vec!["T1.1".to_string()])
+            Ok(vec!["T6.1".to_string()])
         );
+        let after = format!("{other}- [ ] T1.1: c\n");
+        let err = validate_append_ids(other, &after).unwrap_err();
+        assert!(err.contains("reused"), "{err}");
     }
 
     /// T2.1: an appended task reusing an older group number rejects the run.
@@ -2136,8 +2147,8 @@ mod tests {
     }
 
     /// T77.1: plain text gains the checkbox and a fresh id, one past the
-    /// highest `T` number in the file; an empty or prose-only file starts
-    /// at 1.
+    /// highest group number in the file (`T`, `R` and `D` count); an empty
+    /// or prose-only file starts at 1.
     #[test]
     fn normalize_injected_adds_checkbox_and_fresh_id_to_plain_text() {
         assert_eq!(
@@ -2221,10 +2232,15 @@ mod tests {
             normalize_injected("- [ ] D2.1: x", "# T\n- [x] T1.1: a\n"),
             "- [ ] T2.1: D2.1: x"
         );
+        // Plain text numbers past a `D` group too (T28.1).
+        assert_eq!(
+            normalize_injected("new text", "- [ ] D4.1: a\n"),
+            "- [ ] T5.1: new text"
+        );
     }
 
-    /// T77.1: the scan counts the major numbers of well-formed `T` lines
-    /// only -- completed and pending alike -- ignoring prose, `H`, `D`,
+    /// T77.1: the scan counts the major numbers of well-formed `T`, `R` and
+    /// `D` lines -- completed and pending alike -- ignoring prose, `H`,
     /// bare-numbered and malformed lines.
     #[test]
     fn next_task_number_scans_the_highest_t_line_completed_or_pending() {
@@ -2238,14 +2254,15 @@ mod tests {
                      - [ ] D7.1: f\n\
                      - [ ] 9.1: g\n\
                      - [ ] no id\n";
-        assert_eq!(next_task_number(mixed), 5);
+        assert_eq!(next_task_number(mixed), 8);
         assert_eq!(next_task_number(""), 1);
         assert_eq!(next_task_number("# Tasks\n\nSome prose.\n"), 1);
-        assert_eq!(next_task_number("- [ ] D9.1: only discovery\n"), 1);
+        assert_eq!(next_task_number("- [ ] D9.1: only discovery\n"), 10);
     }
 
     /// T1.1: a partly done last group is summarized with its tasks in file
-    /// order; `H`, `D`, bare-numbered and malformed lines are ignored.
+    /// order; `H`, bare-numbered and malformed lines are ignored, `D` tasks
+    /// count.
     #[test]
     fn last_group_of_a_partly_done_group() {
         let file = "# Tasks\n\
@@ -2254,17 +2271,17 @@ mod tests {
                     - [x] T2.1: b\n\
                     - [ ] T2.2: c\n\
                     - [x] H9.1: d\n\
-                    - [ ] D7.1: e\n\
+                    - [ ] D2.3: e\n\
                     - [ ] 9.1: f\n\
                     - [ ] no id\n";
         let group = last_group(file).unwrap();
         assert_eq!(group.number, 2);
         let ids: Vec<&str> = group.tasks.iter().map(|t| t.id.as_str()).collect();
-        assert_eq!(ids, ["T2.1", "T2.2"]);
+        assert_eq!(ids, ["T2.1", "T2.2", "D2.3"]);
         let done: Vec<bool> = group.tasks.iter().map(|t| t.done).collect();
-        assert_eq!(done, [true, false]);
-        assert_eq!(group.highest_minor, 2);
-        assert_eq!(group.pending, 1);
+        assert_eq!(done, [true, false, false]);
+        assert_eq!(group.highest_minor, 3);
+        assert_eq!(group.pending, 2);
     }
 
     /// T1.1: a fully done last group has no pending tasks.
@@ -2293,12 +2310,14 @@ mod tests {
         assert_eq!(group.pending, 1);
     }
 
-    /// T1.1: a file without well-formed `T` tasks has no last group.
+    /// T1.1: a file without well-formed numbered tasks has no last group;
+    /// a lone `D` task does count (T28.1).
     #[test]
     fn last_group_is_none_without_t_tasks() {
         assert_eq!(last_group(""), None);
         assert_eq!(last_group("# Tasks\n\nSome prose.\n"), None);
-        assert_eq!(last_group("- [ ] D9.1: x\n- [x] H2.1: y\n"), None);
+        assert_eq!(last_group("- [x] H2.1: y\n"), None);
+        assert_eq!(last_group("- [ ] D9.1: x\n").unwrap().number, 9);
     }
 
     #[test]

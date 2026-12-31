@@ -263,7 +263,7 @@ fn planner(request: &str, last: Option<&LastGroup>) -> String {
 /// with the concrete IDs worked out so the planner does not compute them.
 fn last_group_block(last: Option<&LastGroup>) -> String {
     let Some(group) = last else {
-        return format!("{TASK_FILE} has no T tasks yet: open the first group at T1.1.");
+        return format!("{TASK_FILE} has no numbered tasks yet: open the first group at T1.1.");
     };
     let (n, m) = (group.number, group.highest_minor);
     let mut block = format!(

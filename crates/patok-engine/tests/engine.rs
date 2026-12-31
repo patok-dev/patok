@@ -3150,7 +3150,7 @@ async fn a_discovery_round_appends_valid_d_tasks_and_the_queue_reconciles() {
     let sessions = provider.sessions();
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].label, "discovery");
-    assert!(sessions[0].prompt.contains("highest D number"));
+    assert!(sessions[0].prompt.contains("- [ ] D2.1:"));
     assert!(
         sessions[0]
             .system_prompt
