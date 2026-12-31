@@ -512,9 +512,9 @@ the main stream); it also appears in `patok headless`, in replayed events on
 reattach, and in the history `output.log` and `events.jsonl`, but not
 `orchestrator.log`. The TUI shows no prefix; headless output and `output.log`
 keep the `[n]` prefix of the owning agent. The system prompt is not shown;
-Codex and Vibe prepend it inside the provider. The 5000-line output limit
-still applies, so a long prompt pushes older lines out sooner; `events.jsonl`
-keeps everything.
+Codex and Vibe prepend it inside the provider. The output line limit
+(`output_line_limit`, default 10000) still applies, so a long prompt pushes
+older lines out sooner; `events.jsonl` keeps everything.
 
 ## Messages
 
