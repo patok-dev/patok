@@ -572,7 +572,11 @@ mod tests {
 
     #[test]
     fn modes_from_screen() {
-        let mut parser = vt100::Parser::new(24, 80, 0);
+        let mut parser = vt100::Parser::new(
+            std::num::NonZeroU16::new(24).unwrap(),
+            std::num::NonZeroU16::new(80).unwrap(),
+            0,
+        );
         parser.process(b"\x1b[?1h\x1b=\x1b[?2004h\x1b[?1002h\x1b[?1006h");
         assert_eq!(
             InputModes::from_screen(parser.screen()),

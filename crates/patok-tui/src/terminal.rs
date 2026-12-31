@@ -286,7 +286,10 @@ impl App {
     #[cfg(any(test, feature = "test-support"))]
     pub fn terminal_size(&self) -> Option<(u16, u16)> {
         let terminal = self.terminal.as_ref()?;
-        Some(terminal.session.with_screen(|s| s.size()))
+        Some(terminal.session.with_screen(|s| {
+            let (r, c) = s.size();
+            (r.get(), c.get())
+        }))
     }
 }
 

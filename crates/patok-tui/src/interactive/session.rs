@@ -1,6 +1,7 @@
 //! A child process on a PTY, its output parsed into a vt100 screen.
 
 use std::io::{Read, Write};
+use std::num::NonZeroU16;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -59,6 +60,8 @@ impl PtySession {
         rows: u16,
         cols: u16,
     ) -> anyhow::Result<(Self, tokio::sync::mpsc::Receiver<PtyEvent>)> {
+        let rows_nz = NonZeroU16::new(rows).context("pty rows must be non-zero")?;
+        let cols_nz = NonZeroU16::new(cols).context("pty cols must be non-zero")?;
         let program = cmd.get_argv().first().map_or_else(
             || "<empty>".to_string(),
             |a| a.to_string_lossy().into_owned(),
@@ -80,8 +83,8 @@ impl PtySession {
         drop(pair.slave);
 
         let parser = Arc::new(Mutex::new(vt100::Parser::new_with_callbacks(
-            rows,
-            cols,
+            rows_nz,
+            cols_nz,
             SCROLLBACK,
             Replies::default(),
         )));
@@ -187,9 +190,11 @@ impl PtySession {
         if (rows, cols) == self.size {
             return Ok(());
         }
+        let rows_nz = NonZeroU16::new(rows).context("pty rows must be non-zero")?;
+        let cols_nz = NonZeroU16::new(cols).context("pty cols must be non-zero")?;
         // Emulator first, deliberately: output the child redraws after
         // SIGWINCH is then parsed at the new size.
-        lock(&self.parser).screen_mut().set_size(rows, cols);
+        lock(&self.parser).screen_mut().set_size(rows_nz, cols_nz);
         self.master
             .resize(PtySize {
                 rows,
@@ -384,7 +389,8 @@ mod tests {
         let (mut s, mut rx) =
             PtySession::spawn(cmd("sh", &["-c", "read _; stty size"]), 24, 80).unwrap();
         s.resize(30, 100).unwrap();
-        assert_eq!(s.with_screen(|sc| sc.size()), (30, 100));
+        let (r, c) = s.with_screen(|sc| sc.size());
+        assert_eq!((r.get(), c.get()), (30, 100));
         s.write(b"\r").unwrap();
         wait_until(&s, &mut rx, |sc| sc.contents().contains("30 100")).await;
     }

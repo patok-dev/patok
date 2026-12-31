@@ -34,6 +34,7 @@ impl<'a> ScreenView<'a> {
 impl Widget for ScreenView<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let (rows, cols) = self.screen.size();
+        let (rows, cols) = (rows.get(), cols.get());
         for y in 0..area.height {
             for x in 0..area.width {
                 let cell = &mut buf[(area.x + x, area.y + y)];
@@ -135,9 +136,14 @@ fn color(c: vt100::Color) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::num::NonZeroU16;
 
     fn render(bytes: &[u8], rows: u16, cols: u16, area: Rect, w: u16, h: u16) -> Buffer {
-        let mut parser = vt100::Parser::new(rows, cols, 0);
+        let mut parser = vt100::Parser::new(
+            NonZeroU16::new(rows).unwrap(),
+            NonZeroU16::new(cols).unwrap(),
+            0,
+        );
         parser.process(bytes);
         let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
         ScreenView::new(parser.screen()).render(area, &mut buf);
@@ -230,7 +236,8 @@ mod tests {
 
     #[test]
     fn renders_at_area_offset_and_clears_outside_screen() {
-        let mut parser = vt100::Parser::new(2, 4, 0);
+        let mut parser =
+            vt100::Parser::new(NonZeroU16::new(2).unwrap(), NonZeroU16::new(4).unwrap(), 0);
         parser.process(b"abcd\r\nefgh");
         let mut buf = Buffer::empty(Rect::new(0, 0, 10, 5));
         for y in 0..5 {
@@ -262,7 +269,8 @@ mod tests {
 
     #[test]
     fn cursor_hidden_by_dectcem() {
-        let mut parser = vt100::Parser::new(2, 4, 0);
+        let mut parser =
+            vt100::Parser::new(NonZeroU16::new(2).unwrap(), NonZeroU16::new(4).unwrap(), 0);
         parser.process(b"ab\x1b[?25l");
         let mut buf = Buffer::empty(full(2, 4));
         ScreenView::new(parser.screen()).render(full(2, 4), &mut buf);
@@ -280,7 +288,8 @@ mod tests {
 
     #[test]
     fn cursor_paints_reversed_and_can_be_disabled() {
-        let mut parser = vt100::Parser::new(1, 4, 0);
+        let mut parser =
+            vt100::Parser::new(NonZeroU16::new(1).unwrap(), NonZeroU16::new(4).unwrap(), 0);
         parser.process(b"ab");
         let mut buf = Buffer::empty(full(1, 4));
         ScreenView::new(parser.screen()).render(full(1, 4), &mut buf);
@@ -301,7 +310,8 @@ mod tests {
 
     #[test]
     fn cursor_position_offsets_and_bounds() {
-        let mut parser = vt100::Parser::new(3, 5, 0);
+        let mut parser =
+            vt100::Parser::new(NonZeroU16::new(3).unwrap(), NonZeroU16::new(5).unwrap(), 0);
         parser.process(b"a\r\nbc");
         let area = Rect::new(4, 2, 5, 3);
         assert_eq!(
@@ -320,7 +330,8 @@ mod tests {
 
     #[test]
     fn cursor_hidden_in_scrollback() {
-        let mut parser = vt100::Parser::new(2, 5, 10);
+        let mut parser =
+            vt100::Parser::new(NonZeroU16::new(2).unwrap(), NonZeroU16::new(5).unwrap(), 10);
         parser.process(b"1\r\n2\r\n3\r\n4");
         parser.screen_mut().set_scrollback(1);
         assert_eq!(cursor_position(parser.screen(), full(2, 5)), None);
