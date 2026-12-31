@@ -207,13 +207,16 @@ impl App {
     }
 
     /// One key for the terminal: everything goes to the child except
-    /// `Ctrl+]`, which closes it.
+    /// `Ctrl+]`, which closes it, and `Ctrl+\`, which minimizes it into the
+    /// minimized line (T26.1) -- both chords work after the child has exited
+    /// too, since they never reach the child.
     pub(crate) fn terminal_key(&mut self, key: KeyEvent) -> Action {
         let Some(modes) = self.terminal_modes() else {
             return Action::None;
         };
         match encode_key(&key, &modes) {
             KeyInput::Exit => self.close_terminal(),
+            KeyInput::Minimize => self.minimize_terminal(),
             KeyInput::Forward(bytes) => self.terminal_write(&bytes),
             KeyInput::Ignore => {}
         }

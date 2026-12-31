@@ -22,13 +22,17 @@ A provider whose program is not on `PATH` is shown disabled ("not found on
 PATH"). If a build is running, the picker warns that the session shares its
 files, but does not block.
 
-Inside the session every key goes to the CLI, Esc included. `Ctrl+]` closes
-the modal and ends the session (the whole process group is killed); quitting
-or detaching patok does the same. When the CLI exits by itself, its final
+Inside the session every key goes to the CLI, Esc included, except two
+chords: `Ctrl+]` closes the modal and ends the session (the whole process
+group is killed), and `Ctrl+\` minimizes the window into the line below
+without ending the session (`Ctrl+4` sends the same byte, which helps layouts
+where `\` needs AltGr). The child never receives `Ctrl+\` — in a cooked tty
+that byte is SIGQUIT — but agent CLIs rarely bind it. Quitting or detaching
+patok ends the session too. When the CLI exits by itself, its final
 screen stays up with a `[process exited (code N)] — Ctrl+] to close` line.
 
 The window's title row carries a `[ ↓ ]` minimize button beside the `[ x ]`
-close button. Clicking it hides the window into a one-line
+close button; `Ctrl+\` does the same from the keyboard. Clicking it hides the window into a one-line
 `Interactive | <provider>` bar directly above the status bar — named with the
 provider's short name, so `Interactive | Claude`, not `Claude Code` — and the
 CLI keeps running: its output keeps being processed while minimized. The
@@ -38,7 +42,9 @@ Interactive entry while a session is minimized restores it too, instead of
 starting a second one. While minimized the window is not modal: keys, paste
 and mouse events go to patok's main view as if no interactive window were
 open, nothing is forwarded to the child, and Tab switches between the Tasks,
-agent output and -- while one shows -- Message frames. `Ctrl+]` and `[ x ]` still end the session.
+agent output and -- while one shows -- Message frames. Neither `Ctrl+]` nor
+`[ x ]` works while minimized; once the session is restored they end it as
+usual.
 Restarting the engine after a version mismatch (`r`) is not a close path: the
 session moves into the fresh app, still minimized, or keeps its final screen
 if the CLI has already exited. While the restart runs, the message frame says

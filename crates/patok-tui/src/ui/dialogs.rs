@@ -508,8 +508,8 @@ pub(crate) fn terminal_body(area: Rect) -> Rect {
 /// footer rects are recorded for the mouse handling. The title row carries a
 /// minimize button (T13.1) beside the close button; clicking it hides the
 /// window into the minimized line without ending the session. The footer
-/// hints that Esc goes to the child while it runs and names the close chord
-/// after it exits.
+/// hints that Esc goes to the child and names the minimize chord while it
+/// runs, and names the close chord after it exits.
 pub(crate) fn render_terminal(frame: &mut Frame, app: &App) {
     let Some(terminal) = app.terminal.as_ref() else {
         return;
@@ -539,15 +539,16 @@ pub(crate) fn render_terminal(frame: &mut Frame, app: &App) {
             frame.set_cursor_position(position);
         }
     });
-    // While the child runs every key but the chord reaches it, Esc included,
-    // unlike every other modal, so the footer says so; after it exits the
-    // final screen stays up and the hint names the chord.
+    // While the child runs every key but the two chords reaches it, Esc
+    // included, unlike every other modal, so the footer says so and names the
+    // minimize chord (T26.1); after it exits the final screen stays up and
+    // the hint names the close chord.
     let exited = terminal
         .exit_code
         .map(|code| format!("[process exited (code {code})] — Ctrl+] to close"));
     let hints: Vec<&str> = match &exited {
         Some(line) => vec![line.as_str()],
-        None => vec!["Esc goes to the session"],
+        None => vec!["Esc goes to the session", "Ctrl+\\ minimizes"],
     };
     render_modal_footer(frame, footer, &hints, &Modal::Terminal.buttons(app), theme);
 }

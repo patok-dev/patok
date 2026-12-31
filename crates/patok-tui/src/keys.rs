@@ -71,7 +71,7 @@ impl App {
         self.run.new_tasks.clear();
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         // The embedded terminal takes every key first: Ctrl+C belongs to its
-        // child, and Ctrl+] closes it.
+        // child, Ctrl+] closes it and Ctrl+\ minimizes it (T26.1).
         if self.modals.top() == Some(Modal::Terminal) {
             return self.terminal_key(key);
         }

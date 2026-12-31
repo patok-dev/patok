@@ -1,7 +1,10 @@
 //! T2.3, T2.4, T4.1, T13.1: the embedded terminal -- the picker's Enter opens a PTY-backed
 //! modal in the project dir, keys, paste and mouse reach the child, the modal
-//! spans the full width, the size follows the screen, and Ctrl+] closes it. An exited child keeps its screen
-//! with a close hint, the running footer hints that Esc reaches the child, and closing or dropping the app kills the child's whole
+//! spans the full width, the size follows the screen, and Ctrl+] closes it.
+//! T26.1 adds the Ctrl+\ hotkey (both its kitty and legacy 0x1C forms), which
+//! minimizes the window without reaching the child. An exited child keeps its screen
+//! with a close hint, the running footer hints that Esc reaches the child and
+//! names the minimize chord, and closing or dropping the app kills the child's whole
 //! process group. T13.1 adds the minimizable window: the title row's `[ ↓ ]`
 //! button hides it into a one-line `Interactive | <provider>` bar above the
 //! status bar without ending the session, the line's `[ ↑ ]` button (or `I`,
@@ -164,6 +167,43 @@ async fn ctrl_bracket_closes_and_kills_in_both_forms() {
 }
 
 #[tokio::test]
+async fn ctrl_backslash_minimizes_without_reaching_the_child() {
+    // Both forms of the chord (T26.1): `Char('\\')` + CONTROL from kitty or
+    // modifyOtherKeys terminals, and the legacy byte 0x1C, which crossterm
+    // reports as `Char('4')` + CONTROL.
+    for chord in [
+        key(KeyCode::Char('\\'), KeyModifiers::CONTROL),
+        key(KeyCode::Char('4'), KeyModifiers::CONTROL),
+    ] {
+        let mut f = open(r#"echo "pid=$$"; exec cat"#);
+        wait_for(&f.app, &mut f.rx, |c| c.contains("pid=")).await;
+        let pid = printed_pid(&f.app, "pid=");
+        assert!(alive(&pid));
+
+        assert_eq!(f.app.on_key(chord), Action::None);
+        assert!(f.app.open_modals().is_empty(), "the window is minimized");
+        assert!(f.app.terminal_open(), "the session survives");
+
+        // A forwarded 0x1C would SIGQUIT `cat` in its cooked tty; the chord
+        // must be swallowed by the app, not written to the child.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(alive(&pid), "the chord reached the child");
+
+        // `I` restores the same session, like the button does.
+        press(&mut f.app, KeyCode::Char('I'));
+        assert_eq!(f.app.open_modals(), vec![Modal::Terminal]);
+        assert!(
+            f.app
+                .terminal_contents()
+                .unwrap()
+                .contains(&format!("pid={pid}")),
+            "the same session comes back"
+        );
+        assert!(alive(&pid));
+    }
+}
+
+#[tokio::test]
 async fn size_follows_the_area() {
     let mut f = open("stty size; exec cat");
     let body = |w, h| {
@@ -256,6 +296,7 @@ async fn a_running_child_hints_that_esc_reaches_it() {
     let screen = draw(&f.app, 100, 30);
     assert!(screen.contains("Esc goes to the session"), "{screen}");
     assert!(screen.contains("Ctrl+]"), "{screen}");
+    assert!(screen.contains("Ctrl+\\"), "{screen}");
 }
 
 #[tokio::test]
